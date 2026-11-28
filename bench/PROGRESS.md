@@ -1,3 +1,22 @@
+## 2026-11-28: pool10-late (bench/prereg_pool10l.md) — dev70 ships; dev70 ties-or-beats CC at 0.57x cost, slower
+- Runs p10l1 46179587952, p10l2 46185432436, p10l3 46191346683 (one at a time, parallel 10): dev68 vs dev70 vs
+  Claude Code 2.1.329, Haiku 5.5, 2 attempts, 29 fresh FAIR pool10 ids in 3 seeded batches; all infra gates PASS
+  (3 concurrency 429s, retried; 0 usage-limit). Task 545 dropped for all arms (its runner died, no artifact).
+- FAIR solves (28 tasks): dev68 18.0, dev70 20.0, CC 16.5. cost/solve $0.0253 / $0.0217 / $0.0382.
+- **C (ship dev70): SHIP.** dev70 - dev68 +7.1 pp [-5.4, +21.4]; cost/solve 0.86x [0.64, 1.13]; geo wall 1.04x.
+- **A1 (dev68 leads CC): NO** (+5.4 pp [-8.9, +17.9]). **A2 (cheaper, upper < 0.85): NO** (0.66x [0.50, 0.93]).
+- Secondary dev70 - CC: +12.5 pp [+0.0, +26.8], cost/solve 0.57x [0.40, 0.80]. Wall: KaroX slower than CC on the
+  same runner load (dev68 1.33x [1.15, 1.58], dev70 1.38x [1.07, 1.87]): speed is the open weakness.
+- Spend $3.37 at audit prices (dev68 0.91, dev70 0.87, CC 1.26, interview 0.33) incl. preflight pf10l $0.012.
+- R2 (dev70 + OpenCode on these ids) replaced before it ran by the pool11 trio (prereg_pool11.md): all three CLIs
+  under the same runner load, on a new fresh pool.
+
+## 2026-11-28: pool11 collected and audited
+- collect_fresh windows 2026-04-10..05-10 (90 candidates, 49 RED/GREEN-valid) and 2026-03-10..04-10 (94, 44):
+  night ids 608-700 (bench commit fa674b9), frozen in pool11_frozen.json. Blind fairness audit, Codex gpt-6.2-sol +
+  gpt-6.1-sol, merge rule as pools 7-10 (637 re-asked: the first 6.2 pass skipped it): 39 FAIR / 14 PARTIAL /
+  39 UNFAIR / 1 DISPUTED.
+
 ## 2026-11-27: pool10 (bench/prereg_pool10.md) — INVALID: Anthropic API usage limit reached mid-run
 - Runs 45940508653 (tag p10: dev68 + dev69 + CC) and 45940511720 (tag p10oc: dev68 + OpenCode), 114 fresh tasks
   x 2 attempts, launched in parallel. From 04:35 UTC the API returned "concurrent requests across all models exceeded"
