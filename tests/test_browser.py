@@ -34,10 +34,13 @@ def test_console_lines_come_from_the_browser_log():
         "[1:2:1128/091525.790:WARNING:gpu_init.cc(1)] unrelated\n"
         '[1:2:1128/091525.799:INFO:CONSOLE(12)] "Uncaught ReferenceError: f is not defined",'
         " source: http://localhost:5173/main.js (12)\n"
+        '[1:2:1128/091525.801:INFO:CONSOLE:7] "said ", source: x then\r\n'
+        '  at f (page.html:7)", source: file:///C:/x/page.html (7)\r\n'
     )
     assert browser.console_lines(log) == [
         "boom  [page.html (5)]",
         "Uncaught ReferenceError: f is not defined  [main.js (12)]",
+        'said ", source: x then | at f (page.html:7)  [page.html (7)]',
     ]
 
 

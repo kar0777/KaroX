@@ -57,6 +57,7 @@ EVENTS = ("PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop", "SessionStart
 FILE_NAME = "hooks.json"
 DEFAULT_TIMEOUT_S = 60.0
 MAX_OUTPUT_CHARS = 10_000
+PIPE_GRACE_S = 2.0  # after the hook ends, for output still in its pipes
 _CLAUDE_NAMES = {
     "bash": "Bash",
     "read": "Read",
@@ -305,7 +306,7 @@ class Hooks:
             )
         except OSError as exc:
             return 1, "", f"cannot start: {exc}"
-        talk = asyncio.ensure_future(proc.communicate(data))
+        talk = asyncio.ensure_future(_talk(proc, data))
         try:
             out, err = await asyncio.wait_for(asyncio.shield(talk), hook.timeout_s)
         except TimeoutError:
@@ -314,7 +315,56 @@ class Hooks:
         except asyncio.CancelledError:
             await asyncio.shield(_stop(proc, talk))
             raise
+        _close(proc)
         return proc.returncode, _text(out), _text(err)
+
+
+async def _talk(proc: asyncio.subprocess.Process, data: bytes) -> tuple[bytes, bytes]:
+    """Send the event, read the answer, return once the hook has ended. Not
+    ``communicate()``: that also waits for the pipes, which a process the hook left
+    running (``server &``) holds open, so a finished hook would run into its timeout."""
+    tasks = [
+        asyncio.ensure_future(_write(proc.stdin, data)),
+        asyncio.ensure_future(_read(proc.stdout)),
+        asyncio.ensure_future(_read(proc.stderr)),
+    ]
+    try:
+        while proc.returncode is None:
+            await asyncio.sleep(0.05)
+        # Output still in the pipes arrives at once; a leftover child keeps them open.
+        await asyncio.wait(tasks[1:], timeout=PIPE_GRACE_S)
+    finally:
+        for task in tasks:
+            task.cancel()
+        results = await asyncio.gather(*tasks, return_exceptions=True)
+    out, err = (r if isinstance(r, bytes) else b"" for r in results[1:])
+    return out, err
+
+
+async def _write(stdin: asyncio.StreamWriter | None, data: bytes) -> bytes:
+    """The event on the hook's stdin; a hook that does not read it is fine."""
+    if stdin is None:
+        return b""
+    with contextlib.suppress(OSError):
+        stdin.write(data)
+        await stdin.drain()
+    with contextlib.suppress(OSError):
+        stdin.close()
+    return b""
+
+
+async def _read(stream: asyncio.StreamReader | None) -> bytes:
+    """A stream to its end, keeping only what can be used: a chatty hook costs no memory."""
+    kept = bytearray()
+    if stream is None:
+        return b""
+    try:
+        while chunk := await stream.read(65536):
+            if len(kept) < 4 * MAX_OUTPUT_CHARS:
+                kept += chunk
+    except asyncio.CancelledError:
+        pass  # the hook ended and something it left holds the pipe: keep what came
+    return bytes(kept)
 
 
 async def _stop(proc: asyncio.subprocess.Process, talk: asyncio.Future[Any]) -> None:
@@ -326,6 +376,15 @@ async def _stop(proc: asyncio.subprocess.Process, talk: asyncio.Future[Any]) -> 
         talk.cancel()
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await talk
+    _close(proc)
+
+
+def _close(proc: asyncio.subprocess.Process) -> None:
+    """Close the pipes now: a process the hook left running may hold them for long."""
+    transport = getattr(proc, "_transport", None)
+    if transport is not None:
+        with contextlib.suppress(Exception):
+            transport.close()
 
 
 def _text(raw: bytes) -> str:

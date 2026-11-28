@@ -2296,8 +2296,11 @@ class _WorkspaceFiles:
 class _Skills:
     """Skills and slash commands for completion, looked up again every 30 s."""
 
-    def __init__(self, workspace: Path, home: Path | None, ttl_s: float = 30.0) -> None:
+    def __init__(
+        self, workspace: Path, home: Path | None, ttl_s: float = 30.0, *, skills: bool = True
+    ) -> None:
         self.workspace, self.home, self.ttl_s = workspace, home, ttl_s
+        self.skills = skills  # the chat's setting: off, nothing to complete
         self._found: list[Any] = []
         self._expires = 0.0
 
@@ -2306,7 +2309,8 @@ class _Skills:
             from karox6.skills import discover, enabled
 
             try:
-                found = discover(self.workspace, self.home, commands=True) if enabled() else []
+                on = self.skills and enabled()
+                found = discover(self.workspace, self.home, commands=True) if on else []
             except OSError:
                 found = []
             self._found = [s for s in found if f"/{s.name}" not in _BUILT_IN_NAMES]
@@ -2361,14 +2365,16 @@ def _match_workspace_files(files: list[str], fragment: str, limit: int = 25) -> 
     return (prefix + base_prefix + substr + fuzzy)[:limit]
 
 
-def build_completer(*, workspace: Path | None = None, home: Path | None = None) -> Completer:
+def build_completer(
+    *, workspace: Path | None = None, home: Path | None = None, skills: bool = True
+) -> Completer:
     """Inline prompt_toolkit completer for ``/commands``, command arguments and ``@files``."""
     from prompt_toolkit.completion import CompleteEvent, Completer, Completion
     from prompt_toolkit.document import Document
 
     ws = workspace or Path.cwd()
     file_cache = _WorkspaceFiles(ws)
-    skill_cache = _Skills(ws, home)
+    skill_cache = _Skills(ws, home, skills=skills)
 
     class _ChatCompleter(Completer):
         def get_completions(
@@ -2556,6 +2562,7 @@ def build_prompt_session(
     encoding: str | None = None,
     input: Input | None = None,
     output: Output | None = None,
+    skills: bool = True,
 ) -> PromptSession[str]:
     """Create a configured inline PromptSession (testable with PipeInput + DummyOutput)."""
     from prompt_toolkit import PromptSession
@@ -2568,7 +2575,7 @@ def build_prompt_session(
         multiline=True,
         prompt_continuation=lambda _w, _n, _wrap: more,
         key_bindings=build_key_bindings(),
-        completer=build_completer(workspace=workspace, home=resolved_home),
+        completer=build_completer(workspace=workspace, home=resolved_home, skills=skills),
         complete_while_typing=True,
         complete_in_thread=True,
         reserve_space_for_menu=6,
@@ -2578,7 +2585,11 @@ def build_prompt_session(
 
 
 def terminal_io(
-    history: Path | None, *, workspace: Path | None = None, home: Path | None = None
+    history: Path | None,
+    *,
+    workspace: Path | None = None,
+    home: Path | None = None,
+    skills: bool = True,
 ) -> tuple[ReadLine, ReadLine]:
     """Prompt readers: prompt_toolkit (history, editing) if installed, else input()."""
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
@@ -2594,7 +2605,7 @@ def terminal_io(
         )
         return _plain_read, _plain_read
 
-    main = build_prompt_session(history=history, workspace=workspace, home=home)
+    main = build_prompt_session(history=history, workspace=workspace, home=home, skills=skills)
     from karox6.tui_input import coalescing_input
 
     merged = coalescing_input(main.app.input)

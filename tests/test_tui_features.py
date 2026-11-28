@@ -527,3 +527,20 @@ def test_outcome_skips_bare_tags_and_brackets():
     assert outcome(done("x", '<result id="1">\nthe answer\n</result>')) == "the answer"
     assert outcome(done("skill", '<skill name="fix">\nSteps', skill="fix")) == "loaded fix"
     assert outcome(done("x", "{}")) == "{}"  # nothing else to say
+
+
+def test_skill_completion_follows_the_chat_setting(tmp_path, monkeypatch):
+    monkeypatch.delenv("KAROX_SKILLS")  # the setting decides
+    for var in ("HOME", "USERPROFILE"):  # not the user's own ~/.claude/skills
+        monkeypatch.setenv(var, str(tmp_path / "nobody"))
+    ws = tmp_path / "ws"
+    skill = ws / ".karox" / "skills" / "deploy"
+    skill.mkdir(parents=True)
+    (skill / "SKILL.md").write_text(
+        "---\nname: deploy\ndescription: ship it\n---\nsteps\n", encoding="utf-8"
+    )
+    home = tmp_path / "home"
+    on = [c.text for c in _complete(build_completer(workspace=ws, home=home), "/dep")]
+    assert on == ["/deploy"]
+    off = build_completer(workspace=ws, home=home, skills=False)
+    assert [c.text for c in _complete(off, "/dep")] == []

@@ -906,6 +906,7 @@ class FullScreenTui:
         encoding: str | None = None,
         completer: Completer | None = None,
         complete_in_thread: bool = True,
+        skills: bool = True,
         input: Input | None = None,
         output: Output | None = None,
         model: str = "",
@@ -962,7 +963,9 @@ class FullScreenTui:
         self._transcript.on_copy = self._copy_selection
 
         resolved_home = home or (history.parent if isinstance(history, Path) else None)
-        base_completer = completer or build_completer(workspace=self._workspace, home=resolved_home)
+        base_completer = completer or build_completer(
+            workspace=self._workspace, home=resolved_home, skills=skills
+        )
         active_completer: Completer = (
             ThreadedCompleter(base_completer) if complete_in_thread else base_completer
         )

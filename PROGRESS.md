@@ -2682,3 +2682,8 @@ dependencies; the lock was stale since prompt_toolkit became a core dependency
 - Aquarium reruns (same task, Mistral): Flash 250 steps/32 min, clearly better than the original
   session (it could see its screenshots); Large 4 at medium effort 12 steps/7.5 min, plainer;
   Large 4 at its default effort spent 7 minutes and 30k reasoning tokens on `pwd && ls`.
+- Hooks no longer use communicate(): a hook that started a process and ended (`server &`) was
+  waited for until its timeout, because the leftover child held the pipes; now the hook's own
+  exit counts (2 s for output still in the pipes), output kept per stream is bounded, the pipes
+  are closed. Chat completion follows `skills = false` (it only looked at KAROX_SKILLS).
+  page_screenshot console messages that contain `", source:` themselves parse right.

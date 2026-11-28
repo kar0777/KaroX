@@ -37,10 +37,12 @@ COPY_PREFIX = ".karox-shot-"
 STDERR_KEEP = 256 * 1024  # bytes of the browser's log kept (console lines are in it)
 JOB_MEMORY_MB = 2048  # Windows: the browser's whole process tree may not commit more
 # new Chromium: `:CONSOLE:5] "text", source: url (5)`; older: `:CONSOLE(5)] ...`
-# A message may span lines (an error's stack): it ends at `", source: ...`.
+# A message may span lines (an error's stack) and contain `", source:` itself: it ends at
+# the `", source: url (line)` that closes a log line.
 _CONSOLE = re.compile(
-    r':CONSOLE(?::\d+|\(\d+\))?\]\s*"(?P<text>.*?)",\s*source:\s*(?P<source>[^\r\n]*)',
-    re.DOTALL,
+    r':CONSOLE(?::\d+|\(\d+\))?\]\s*"(?P<text>.*?)",\s*source:\s*'
+    r"(?P<source>[^\r\n]*?\(\d+\))[ \t]*\r?$",
+    re.DOTALL | re.MULTILINE,
 )
 
 _WINDOWS_PATHS = (

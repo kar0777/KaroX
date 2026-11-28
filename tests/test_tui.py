@@ -371,7 +371,7 @@ def test_cli_reaches_prompt_without_runtime_setup(tmp_path, monkeypatch):
     def unexpected(*args, **kwargs):
         pytest.fail("runtime loaded before a task or session command")
 
-    def terminal_io(history, *, workspace, home):
+    def terminal_io(history, *, workspace, home, skills=True):
         assert workspace == home == tmp_path.resolve()
         assert history == home / "chat_history"
         return read, read

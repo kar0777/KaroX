@@ -336,3 +336,31 @@ def test_a_timeout_kills_what_the_hook_started(tmp_path):
     events = _run(session, "go")
     assert time.monotonic() - began < 30  # the grandchild holding the pipes is gone too
     assert any(isinstance(e, ev.Notice) and "longer than 1s" in e.text for e in events)
+
+
+def test_a_hook_that_leaves_a_process_running_is_not_waited_for(tmp_path):
+    import time
+
+    pid_file = tmp_path / "pid.txt"
+    hook = _script(
+        tmp_path / "s",
+        "daemon.py",
+        "import subprocess\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'],"
+        " stdout=sys.stdout, stderr=sys.stderr)\n"
+        f"open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
+        "print('server started')\n",
+    )
+    _hooks_file(tmp_path / "home", {"UserPromptSubmit": _one(hook, timeout=20)})
+    session, provider = _session(tmp_path, [Turn(text="ok")])
+    began = time.monotonic()
+    try:
+        events = _run(session, "go")
+        assert time.monotonic() - began < 12  # not the 20 s timeout, not the child's 30 s
+        assert "server started" in provider.requests[0].messages[-1].content
+        assert not any(isinstance(e, ev.Notice) and "longer than" in e.text for e in events)
+    finally:
+        if pid_file.exists():
+            from karox6.tools.proc import kill_tree
+
+            kill_tree(int(pid_file.read_text()))

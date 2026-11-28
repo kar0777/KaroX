@@ -768,12 +768,15 @@ async def _chat_async(args: argparse.Namespace, splash: Any = None) -> int:
                 splash=splash,
                 theme=theme,
                 legacy_glyphs=legacy,
+                skills=_skills_on(args),
             )
 
     if ui is None:
         if splash is not None:
             splash.close()
-        read_line, read_answer = terminal_io(home / "chat_history", workspace=workspace, home=home)
+        read_line, read_answer = terminal_io(
+            home / "chat_history", workspace=workspace, home=home, skills=_skills_on(args)
+        )
 
         async def read_secret(prompt: str) -> str:
             return await secret_reader()(prompt)
