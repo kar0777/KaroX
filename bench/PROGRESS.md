@@ -297,3 +297,8 @@
   1377 s -> 173 s (0.13x; 13 -> 7 trials), 24 notes; solves 13 -> 14; test time 0.98x (the model spent part
   of the saved time on other test runs); geo wall 0.94, wall p50 254 -> 111 s, mean 285 -> 280 s; cost 0.97x.
   GO by the rule (mechanism endpoint). Not yet a wall win: confirm on the fresh pool (pool12, validating).
+- dev72 (391b298): JUnit report so the check fires on filtered pytest output; dev73 (b032ac5): unittest.
+  Both Codex-reviewed (gpt-6.2-sol). pool12 built: 110 RED/GREEN-valid tasks, night ids 701-810 (not audited).
+- bc72g GLM screen (prereg_bc72g.md, run 46289004122, $0, 21 paired tasks; 2 of 9 jobs died, same tasks lost
+  in both arms): stash-baseline 438 -> 44 s, test time 0.61x, geo wall 0.73, solves 13 -> 14, 61 notes (60 after
+  `| tail`/`grep`: GLM filters 98% of its pytest runs), 0 junit errors. GO to a <= $1 Haiku check (bc73h).
