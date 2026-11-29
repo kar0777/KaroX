@@ -277,3 +277,12 @@
   glass, frame, lamp, gravel, stones, plants, 3 banded clownfish (trial 2 fish smaller and clustered).
 - CC 0/2: both ended after ~620 s with "response exceeded the 128000 output token maximum", no file.
 - Files for the user: D:/проекты/aquarium-dev65/ (html + screenshots per trial).
+
+## 2026-11-29: audit 26 ($0) + pair1 probe + P2 screen
+- Audit 26 (bench/audit26.md): on Haiku 5.5 KaroX / CC / OC tie on solves (pass@1 68/66/72% FAIR); KaroX
+  0.57x CC cost, half CC's model time, +129 s/trial on test runs (long suites, stash baselines). Helper
+  claims checked against all 218/162 trials; job_output wait bug fixed (e717263). Pass bar pre-registered.
+- pair1 (prereg_pair1.md, run 46261174670, $0.11): Haiku judge picks the passing diff of two on 13/19
+  discordant tasks (gate >= 14; p = 0.084), 8/11 KaroX-vs-KaroX; position A 39/76; votes almost always 4-0.
+  NO-GO: best-of-2 by a same-model judge dropped (even at the gate it would give ~+3.7 pp at 2x cost).
+- P2 screen (prereg_p2_baseline.md): B1 run 46261606422 (tag p2s1).
