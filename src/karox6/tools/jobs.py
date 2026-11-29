@@ -183,9 +183,11 @@ class JobOutputTool:
         # A timeout means the caller wants to wait: 56 of 90 bench calls passed one without
         # wait: true and came straight back, then polled again and again.
         wants_wait = args.get("wait") is not False and bool(args.get("wait") or args.get("timeout"))
-        if wants_wait and job.run.returncode is None:
+        # Wait on what still writes to the job's output too: `pytest ... &` left by a shell
+        # that exited at once came straight back "running", and the model slept 600 s.
+        if wants_wait and job.run.active:
             timeout_ms = min(max(int(args.get("timeout") or 30_000), 1), 600_000)
-            await job.run.wait(ctx.wait_cap_s(timeout_ms / 1000))
+            await job.run.settle(ctx.wait_cap_s(timeout_ms / 1000))
         text = await ctx.jobs.read_new(job, ctx.spill_dir)
         if job.run.returncode is not None:
             job.notified = True

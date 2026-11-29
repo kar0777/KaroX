@@ -149,6 +149,19 @@ class ProcessRun:
         self._release()
         return True
 
+    async def settle(self, timeout_s: float) -> bool:
+        """Wait until the process and everything still writing to its output are done
+        (``pytest ... &`` from a shell that exits at once); True when settled in time."""
+        started = time.monotonic()
+        if self.proc.returncode is None and not await self.wait(timeout_s):
+            return False
+        left = timeout_s - (time.monotonic() - started)
+        if not self.reader.done() and left > 0:
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(asyncio.shield(self.reader), left)
+            self._release()
+        return not self.active
+
     @property
     def active(self) -> bool:
         """Still running, or a process it left behind still writes to its output."""

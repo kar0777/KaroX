@@ -289,6 +289,26 @@ def test_command_that_leaves_a_child_running_returns_when_the_shell_exits(ctx):
     asyncio.run(scenario())
 
 
+def test_job_output_waits_for_a_child_the_shell_left_writing(ctx):
+    """`(tests > log; echo EXIT) &` exits the shell at once; a wait must wait for the child."""
+    if ctx.shell.kind != "bash":
+        pytest.skip("bash syntax")
+
+    async def scenario():
+        command = "(sleep 2; echo finished) & echo started"
+        result = await ShellTool(ctx.shell).run({"command": command, "timeout": 20000}, ctx)
+        job_id = result.meta["job_id"]
+        started = time.monotonic()
+        waited = await JobOutputTool().run({"job_id": job_id, "wait": True, "timeout": 20000}, ctx)
+        took = time.monotonic() - started
+        assert "finished" in waited.content, waited.content
+        assert f"[job {job_id}: exited with code 0" in waited.content, waited.content
+        assert took < 15, f"took {took:.1f}s"
+        await ctx.jobs.shutdown()
+
+    asyncio.run(scenario())
+
+
 def test_command_longer_than_a_windows_command_line(ctx):
     if ctx.shell.kind != "bash":
         pytest.skip("bash syntax")
