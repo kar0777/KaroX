@@ -302,3 +302,9 @@
 - bc72g GLM screen (prereg_bc72g.md, run 46289004122, $0, 21 paired tasks; 2 of 9 jobs died, same tasks lost
   in both arms): stash-baseline 438 -> 44 s, test time 0.61x, geo wall 0.73, solves 13 -> 14, 61 notes (60 after
   `| tail`/`grep`: GLM filters 98% of its pytest runs), 0 junit errors. GO to a <= $1 Haiku check (bc73h).
+- bc73h Haiku check (prereg_bc73h.md, run 46300804368, ~$0.87 both arms, 27 paired tasks): solves 18 = 18;
+  stash-baseline 1868 -> 1020 s (0.55x; 20 -> 12 trials), test time 0.94x, 49 notes (all after filtered output);
+  geo wall 1.24, cost 1.08x; container CPU 1.10x, peak memory geo 1.15x (first run of scripts/cstats.sh).
+  NO-GO by the rule (0.55 > 0.5). The wall loss is mostly two iceberg trials (49 -> 564 s, 64 -> 783 s) where
+  the feature arm's model ran a broader suite (tests/io, tests/catalog) that hung until the job_output cap;
+  one of them had no note at all. Not excluded post hoc; whether --junitxml plays a part is checked next ($0).
