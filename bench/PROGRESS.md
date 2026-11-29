@@ -1,3 +1,22 @@
+## 2026-11-29: pool11 trio (bench/prereg_pool11.md) — KaroX dev70 does not lead; ties on solves, slower than OpenCode
+- Preflight pf11 (UNFAIR id 609, 1 attempt): all three CLIs clean, exact versions, $0.032. Runs p11b1 46196339832,
+  p11b2 46200839773, p11b3 46202965939, p11b4 46206179409 (one at a time, parallel 10, 6 trials per runner for
+  every arm): 53 tasks (39 FAIR + 14 PARTIAL) x 3 arms x 2 attempts, all infra gates PASS, 0 dropped, 51
+  concurrency 429s (all retried), 0 usage-limit failures.
+- FAIR solves: dev70 26.5/39, Claude Code 28.0, OpenCode 28.0 (PARTIAL 1.5 / 1.0 / 1.5 of 14).
+  cost/solve FAIR $0.0164 / $0.0191 / $0.0167; wall p50 174 / 143 / 143 s, p90 789 / 825 / 715 s.
+- dev70 - CC: -3.8 pp [-10.3, +1.3]; cost/solve 0.86x [0.72, 1.02]; geo wall 1.10x [0.94, 1.27] -> L1 NO, K1 NO, S1 NO.
+- dev70 - OC: -3.8 pp [-9.0, +0.0]; cost/solve 0.98x [0.84, 1.15]; geo wall 1.24x [1.02, 1.52] -> L2 NO, K2 NO,
+  S2 NO (KaroX is slower than OpenCode at the same runner load).
+- Only 4 of 39 FAIR tasks discriminate (35: all arms the same; 25 all 2/2, 10 all 0/2); KaroX behind on 616, 673,
+  688, ahead on none. Too few to learn a fix from without overfitting.
+- Pooled with pool10-late (descriptive): dev70 vs CC FAIR 46.5 vs 44.5 of 67 tasks (+3.0 pp): a tie.
+- Speed telemetry (pool10-late, cmd_time.py): same number of test runs per trial as CC (~5), but KaroX lets long
+  ones finish: per arm ~11 test runs > 300 s vs CC's 2 (CC's Bash stops at 120 s by default). Prior wait-cap A/Bs
+  (wait30, wait57) did not convert this into speed (the model polled instead), so no new A/B was run.
+- Spend pool11 $4.61 (dev70 1.26, CC 1.67, OC 1.38, interview 0.30); with pool10-late $3.37 and preflights:
+  $8.01 at audit prices this session (+ task 545's lost runner, unmeasured).
+
 ## 2026-11-28: pool10-late (bench/prereg_pool10l.md) — dev70 ships; dev70 ties-or-beats CC at 0.57x cost, slower
 - Runs p10l1 46179587952, p10l2 46185432436, p10l3 46191346683 (one at a time, parallel 10): dev68 vs dev70 vs
   Claude Code 2.1.329, Haiku 5.5, 2 attempts, 29 fresh FAIR pool10 ids in 3 seeded batches; all infra gates PASS
