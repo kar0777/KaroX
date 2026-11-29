@@ -290,3 +290,10 @@
   trials, 83 vs 71 runs; base time 4222 s vs 3780 s), though more of them targeted. B2 would need ~0.75 for the
   pooled CI to clear 1.0: stopped for futility, REJECT. Lesson: naming a technique in the prompt makes Haiku use
   it more, whatever the sentence says to limit.
+- --baseline-check (dev71, commits 4705e95 + 41a2794 after a Codex gpt-6.2-sol review): failing pytest ids
+  re-run on the code as the session found it, note appended. GLM smoke bc71g (46273370657, free): notes in
+  3/5 trials, 0.5-1 s (one 39 s), classifications hand-checked correct.
+- bc71 Haiku screen (prereg_bc71.md, run 46278811955, 20 dev tasks x 1, ~$0.4): stash-style baseline time
+  1377 s -> 173 s (0.13x; 13 -> 7 trials), 24 notes; solves 13 -> 14; test time 0.98x (the model spent part
+  of the saved time on other test runs); geo wall 0.94, wall p50 254 -> 111 s, mean 285 -> 280 s; cost 0.97x.
+  GO by the rule (mechanism endpoint). Not yet a wall win: confirm on the fresh pool (pool12, validating).
