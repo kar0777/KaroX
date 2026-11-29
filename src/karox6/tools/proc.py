@@ -61,6 +61,8 @@ class ProcessRun:
         self.proc = proc
         self.log_path = log_path
         self.command = command
+        self.junit: Path | None = None  # report the baseline check reads
+        self.cwd: Path | None = None  # where the command ran
         self.started = time.monotonic()
         self.total_bytes = 0
         self.last_output: float | None = None  # monotonic time of the latest output byte

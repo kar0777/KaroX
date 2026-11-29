@@ -295,7 +295,7 @@ def test_job_output_waits_for_a_child_the_shell_left_writing(ctx):
         pytest.skip("bash syntax")
 
     async def scenario():
-        command = "(sleep 2; echo finished) & echo started"
+        command = "(sleep 5; echo finished) & echo started"
         result = await ShellTool(ctx.shell).run({"command": command, "timeout": 20000}, ctx)
         job_id = result.meta["job_id"]
         started = time.monotonic()

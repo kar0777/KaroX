@@ -16,12 +16,14 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import posixpath
 import re
 import shlex
 import shutil
 import subprocess
 import tarfile
 import time
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -38,6 +40,12 @@ CD = re.compile(r"""(?:^|&&|;|\n)\s*cd\s+("[^"]+"|'[^']+'|[^\s;&|]+)\s*(?=&&|;|\
 FAILING = re.compile(r"^(?:FAILED|ERROR) (\S+::\S+?)(?: - |$)", re.M)
 OUTCOME = re.compile(r"^(PASSED|FAILED|ERROR|XPASS|XFAIL|SKIPPED) (\S+::\S+?)(?: - |$)", re.M)
 NOT_FOUND = re.compile(r"ERROR: not found: (\S+)")
+# the user drives pytest's options or reporting itself: a report of ours could change the run
+JUNIT_OFF = re.compile(
+    r"--junit|\bjunit_(?:family|prefix|suite_name|logging|log_passing_tests|duration_report)\b"
+    r"|no:junitxml|\bPYTEST_ADDOPTS=|\bPYTEST_PLUGINS=|(?:^|\s)-c\s|--config-file"
+)
+CONFIG_FILES = ("pytest.ini", ".pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini")
 MAX_IDS = 30
 RUN_TIMEOUT_S = 90.0
 SKIP_DIRS = {
@@ -87,6 +95,35 @@ def _git(root: Path, *args: str, timeout: float = 30) -> subprocess.CompletedPro
         return None
 
 
+def read_junit(path: Path) -> list[tuple[str, str]]:
+    """(classname, name) of each failing case in a JUnit report, then the report is removed.
+    The classname is the node id's path (dotted, without ``.py``) plus its classes; the
+    ``file`` attribute is not used: for an inherited test method it names the base class's
+    file."""
+    cases: list[tuple[str, str]] = []
+    try:
+        root = ET.parse(path).getroot()
+    except (OSError, ET.ParseError):
+        return cases
+    finally:
+        with contextlib.suppress(OSError):
+            path.unlink()
+    for case in root.iter("testcase"):
+        if case.find("failure") is None and case.find("error") is None:
+            continue
+        classname, name = case.get("classname") or "", case.get("name") or ""
+        if classname and name:
+            cases.append((classname, name))
+    return cases
+
+
+def _relative(node: str, tree: Path, cwd: Path) -> str:
+    """A repository-relative node id as an argument for pytest running in ``cwd``."""
+    file, _, rest = node.partition("::")
+    rel = Path(os.path.relpath(tree / file, cwd)).as_posix()
+    return f"{rel}::{rest}"
+
+
 def _inside(path: Path, root: Path) -> Path | None:
     try:
         return path.resolve().relative_to(root.resolve())
@@ -108,6 +145,7 @@ class Baseline:
     import_dirs: dict[str, list[str]] = field(default_factory=dict)  # python -> project dirs
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _extracting: asyncio.Future[Path | None] | None = None
+    configs: dict[str, str] = field(default_factory=dict)  # run dir -> pytest config text
 
     @classmethod
     def snapshot(cls, workspace: Path, session_dir: Path, shell: ShellInfo) -> Baseline | None:
@@ -134,16 +172,25 @@ class Baseline:
         env: dict[str, str],
         deadline: float | None = None,
         cwd: Path | None = None,
+        *,
+        junit: Path | None = None,
     ) -> str:
-        """The note for a pytest run's output, or "" when there is nothing to say."""
+        """The note for a pytest run's output, or "" when there is nothing to say.
+        ``junit``: the report pytest wrote for this command (``junit_env``); it names the
+        failing tests even when the command filtered its output (``| tail``, ``grep``)."""
         found = PYTEST.search(command)
+        reported = read_junit(junit) if junit is not None else []
         if self.broken or found is None or OWN_BASELINE.search(command):
-            return ""
-        ids = list(dict.fromkeys(FAILING.findall(output)))[:MAX_IDS]
-        if not ids:
             return ""
         run_dir = self._run_dir(command[: found.start()], cwd or self.workspace)
         if run_dir is None:
+            return ""
+        # one spelling per test (the summary's ids are relative to pytest's rootdir, which
+        # may be above the directory it ran in): the path from the repository top level
+        resolved: list[str | None] = [self._resolve(i, run_dir) for i in FAILING.findall(output)]
+        resolved += [self._resolve_case(c, n, run_dir) for c, n in reported]
+        ids = list(dict.fromkeys(i for i in resolved if i))[:MAX_IDS]
+        if not ids:
             return ""
         key = run_dir.as_posix()
         started = time.monotonic()
@@ -162,6 +209,73 @@ class Baseline:
         return self._note(
             [self.results.get((key, i), "") for i in ids], ids, time.monotonic() - started
         )
+
+    def junit_env(
+        self, command: str, env: dict[str, str], cwd: Path | None = None
+    ) -> tuple[dict[str, str], Path] | None:
+        """Environment that makes a pytest command write a JUnit report for the check, so
+        the failing tests are known when the command filters its output (``| tail``).
+        Only where the report cannot change the run: never when the user's command or
+        project configures JUnit or pytest options itself, or runs pytest twice."""
+        if self.broken or len(PYTEST.findall(command)) != 1 or OWN_BASELINE.search(command):
+            return None
+        old = env.get("PYTEST_ADDOPTS", os.environ.get("PYTEST_ADDOPTS", ""))
+        found = PYTEST.search(command)
+        run_dir = self._run_dir(command[: found.start()], cwd or self.workspace) if found else None
+        if run_dir is None or JUNIT_OFF.search(command) or "junit" in old:
+            return None
+        if "junit" in self._config_text(run_dir):
+            return None
+        path = self.session_dir / "baseline" / f"junit-{time.monotonic_ns()}.xml"
+        if any(c in path.as_posix() for c in "%$"):  # pytest expands variables in the path
+            return None
+        path.parent.mkdir(parents=True, exist_ok=True)
+        ours = f"--junitxml={shlex.quote(path.as_posix())} -o junit_family=xunit1"
+        return {"PYTEST_ADDOPTS": f"{old} {ours}".strip()}, path
+
+    def _config_text(self, run_dir: Path) -> str:
+        """The pytest configuration files pytest may read for a run in ``run_dir``."""
+        key = run_dir.as_posix()
+        if key not in self.configs:
+            dirs = dict.fromkeys([self.root / run_dir, *(self.root / run_dir).parents])
+            texts = []
+            for d in dirs:
+                if _inside(d, self.root) is None:
+                    break
+                texts += [
+                    (d / n).read_text("utf-8", "replace") for n in CONFIG_FILES if (d / n).is_file()
+                ]
+            self.configs[key] = "\n".join(texts)
+        return self.configs[key]
+
+    def cleanup(self) -> None:
+        """Remove reports no one read (a background run whose output was never fetched)."""
+        for path in (self.session_dir / "baseline").glob("junit-*.xml"):
+            with contextlib.suppress(OSError):
+                path.unlink()
+
+    def _resolve(self, node: str, run_dir: Path, root: Path | None = None) -> str:
+        """A summary id, relative to the directory pytest took as its rootdir (the run
+        directory or one above it), as a path from the repository top level (of ``root``:
+        the work tree or the snapshot)."""
+        file, _, rest = node.partition("::")
+        bases = [run_dir, *run_dir.parents]
+        top = root or self.root
+        base = next((b for b in bases if (top / b / file).is_file()), run_dir)
+        return f"{posixpath.normpath((base / file).as_posix())}::{rest}"
+
+    def _resolve_case(self, classname: str, name: str, run_dir: Path) -> str | None:
+        """A JUnit case as a node id from the repository top level: the longest dotted
+        prefix of its classname that is a test file is the path, the rest are classes."""
+        parts = classname.split(".")
+        bases = [run_dir, *run_dir.parents]
+        for k in range(len(parts), 0, -1):
+            file = "/".join(parts[:k]) + ".py"
+            for base in bases:
+                if (self.root / base / file).is_file():
+                    path = posixpath.normpath((base / file).as_posix())
+                    return "::".join([path, *parts[k:], name])
+        return None
 
     def _run_dir(self, before: str, cwd: Path) -> Path | None:
         """The directory pytest ran in, relative to the repository (ids are relative to it)."""
@@ -183,18 +297,27 @@ class Baseline:
         if tree is None:
             return False
         key = run_dir.as_posix()
-        cwd = tree / run_dir
-        if not cwd.is_dir():
-            return False
         paths = await self._import_paths(python, env, tree, deadline)
         if paths is None:
             return False
-        left = list(ids)
+        left = []
+        for i in ids:
+            if (tree / i.split("::", 1)[0]).is_file():
+                left.append(i)
+            else:
+                self.results[(key, i)] = "absent"
+        # from the directory the command ran in: tests may open files relative to it
+        cwd = tree / run_dir if (tree / run_dir).is_dir() else tree
         for _attempt in range(2):  # a test the change added aborts the run: drop it, run again
             if not left:
                 return True
+            args = [_relative(i, tree, cwd) for i in left]
+            if "--junitxml" in self._config_text(run_dir) + env.get("PYTEST_ADDOPTS", ""):
+                args.append(
+                    f"--junitxml={(self.session_dir / 'baseline' / 'rerun.xml').as_posix()}"
+                )
             text, code = await self._pytest(
-                cwd, python, left, env=env, paths=paths, deadline=deadline
+                cwd, python, args, env=env, paths=paths, deadline=deadline
             )
             if text is None:
                 return False
@@ -208,7 +331,7 @@ class Baseline:
                 continue
             seen: dict[str, str] = {}
             for kind, node in OUTCOME.findall(text):
-                seen[node] = {
+                seen[self._resolve(node, run_dir, tree)] = {
                     "PASSED": "pass",
                     "XPASS": "pass",
                     "FAILED": "fail",

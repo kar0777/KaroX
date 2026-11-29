@@ -137,3 +137,68 @@ def test_job_output_annotates_a_finished_background_run_once(ctx):
 
 def test_no_snapshot_outside_git(ctx):
     assert Baseline.snapshot(ctx.workspace, ctx.session_dir, ctx.shell) is None
+
+
+def test_filtered_output_still_names_the_failures(ctx):
+    """`| tail -2` hides the FAILED lines; the JUnit report pytest wrote still names them,
+    and ids relative to a rootdir above the run directory resolve."""
+    make_repo(ctx.workspace, test_dir="tests")
+    (ctx.workspace / "pytest.ini").write_text("[pytest]\npythonpath = .\n")
+    git(ctx.workspace, "add", ".")
+    git(ctx.workspace, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "ini")
+    ctx.baseline = Baseline.snapshot(ctx.workspace, ctx.session_dir, ctx.shell)
+    (ctx.workspace / "lib.py").write_text(BROKEN)
+    result = run(ctx, f"cd tests && {PY} -m pytest -q -p no:cacheprovider test_lib.py | tail -1")
+    assert "FAILED" not in result.content.split(NOTE)[0]
+    assert "tests/test_lib.py::test_sub" in line(result.content, "passed there")
+    assert "tests/test_lib.py::test_old_bug" in line(result.content, "failed there too")
+    assert not list((ctx.session_dir / "baseline").glob("junit-*.xml"))  # read and removed
+
+
+def test_no_report_when_the_project_disables_junitxml(ctx):
+    make_repo(ctx.workspace)
+    (ctx.workspace / "pytest.ini").write_text("[pytest]\naddopts = -p no:junitxml\n")
+    ctx.baseline = Baseline.snapshot(ctx.workspace, ctx.session_dir, ctx.shell)
+    (ctx.workspace / "lib.py").write_text(BROKEN)
+    result = run(ctx, f"{PY} -m pytest -q -p no:cacheprovider test_lib.py")
+    assert "unrecognized arguments" not in result.content
+    assert "test_sub" in line(result.content, "passed there")  # visible ids still work
+
+
+def test_inherited_test_method_is_named_by_its_class_not_its_file(ctx):
+    """JUnit's `file` names the base class's file for an inherited method; the id must be
+    the test module's."""
+    make_repo(ctx.workspace, test_dir="tests")
+    (ctx.workspace / "tests" / "helpers.py").write_text(
+        "from lib import sub\n\n\nclass Mixin:\n    def test_sub(self):\n"
+        "        assert sub(3, 1) == 2\n"
+    )
+    (ctx.workspace / "tests" / "test_lib.py").write_text(
+        "from helpers import Mixin\n\n\nclass TestLib(Mixin):\n    pass\n"
+    )
+    (ctx.workspace / "pytest.ini").write_text("[pytest]\npythonpath = . tests\n")
+    git(ctx.workspace, "add", ".")
+    git(ctx.workspace, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "mixin")
+    ctx.baseline = Baseline.snapshot(ctx.workspace, ctx.session_dir, ctx.shell)
+    (ctx.workspace / "lib.py").write_text(BROKEN)
+    result = run(ctx, f"{PY} -m pytest -q -p no:cacheprovider tests | tail -1")
+    assert "tests/test_lib.py::TestLib::test_sub" in line(result.content, "passed there")
+
+
+def test_no_report_where_the_user_drives_pytest_options(ctx):
+    make_repo(ctx.workspace)
+    baseline = Baseline.snapshot(ctx.workspace, ctx.session_dir, ctx.shell)
+    assert baseline is not None
+    env: dict[str, str] = {}
+    assert baseline.junit_env("pytest -q | tail -1", env) is not None
+    assert baseline.junit_env("pytest tests/test_junit_export.py | tail -1", env) is not None
+    for command in (
+        "pytest --junitxml=out.xml",
+        "PYTEST_ADDOPTS='-k smoke' pytest -q",
+        "pytest tests/a.py; pytest tests/b.py",
+        "pytest -c other.ini",
+    ):
+        assert baseline.junit_env(command, env) is None, command
+    assert baseline.junit_env("pytest", {"PYTEST_ADDOPTS": "--junitxml=x.xml"}) is None
+    baseline.cleanup()
+    assert not list((ctx.session_dir / "baseline").glob("junit-*.xml"))

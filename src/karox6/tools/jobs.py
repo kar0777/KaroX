@@ -197,7 +197,9 @@ class JobOutputTool:
         if ctx.baseline is not None and not job.run.active and not job.baseline_checked:
             job.baseline_checked = True  # the whole log once: a poll may have read the summary
             full, _ = job.run.output_text()
-            note = await ctx.baseline.annotate(job.run.command, full, ctx.env, ctx.deadline)
+            note = await ctx.baseline.annotate(
+                job.run.command, full, ctx.env, ctx.deadline, job.run.cwd, junit=job.run.junit
+            )
             quiet += "\n" + note if note else ""
         return ToolResult(
             f"{body}\n[job {job.id}: {job.status}{_timing(job, ctx)}]{quiet}",

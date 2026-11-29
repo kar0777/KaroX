@@ -240,13 +240,18 @@ class ShellTool:
             # would otherwise count the same logs and share this log and script file.
             log_dir.mkdir(parents=True, exist_ok=True)
             log_path.touch()
+            junit = (
+                ctx.baseline.junit_env(command, ctx.env, cwd) if ctx.baseline is not None else None
+            )
             run = await ProcessRun.start(
                 self.shell.argv(command, script=log_path.with_suffix(".sh")),
                 cwd=cwd,
-                env=shell_env(ctx.env),
+                env=shell_env({**ctx.env, **junit[0]} if junit else ctx.env),
                 log_path=log_path,
                 command=command,
             )
+            run.junit = junit[1] if junit else None
+            run.cwd = cwd
         except OSError as exc:
             return ToolResult(
                 f"Error: could not start {self.shell.executable}: {exc}", is_error=True
@@ -303,7 +308,9 @@ class ShellTool:
             meta["spill_path"] = str(spill)
         body = inline if inline.endswith("\n") or not inline else inline + "\n"
         if finished and ctx.baseline is not None:
-            note = await ctx.baseline.annotate(command, text, ctx.env, ctx.deadline, cwd)
+            note = await ctx.baseline.annotate(
+                command, text, ctx.env, ctx.deadline, cwd, junit=run.junit
+            )
             if note:
                 marker += "\n" + note
                 meta["baseline"] = True

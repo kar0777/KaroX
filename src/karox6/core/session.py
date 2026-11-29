@@ -581,6 +581,8 @@ class Session:
         finally:
             with contextlib.suppress(Exception):
                 await self.jobs.shutdown()
+            if self._baseline is not None:
+                self._baseline.cleanup()
             files_changed: list[str] = []
             with contextlib.suppress(Exception):
                 files_changed = await asyncio.to_thread(self.files.changed_files)
