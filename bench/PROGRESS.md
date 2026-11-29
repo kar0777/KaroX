@@ -285,4 +285,8 @@
 - pair1 (prereg_pair1.md, run 46261174670, $0.11): Haiku judge picks the passing diff of two on 13/19
   discordant tasks (gate >= 14; p = 0.084), 8/11 KaroX-vs-KaroX; position A 39/76; votes almost always 4-0.
   NO-GO: best-of-2 by a same-model judge dropped (even at the gate it would give ~+3.7 pp at 2x cost).
-- P2 screen (prereg_p2_baseline.md): B1 run 46261606422 (tag p2s1).
+- P2 screen (prereg_p2_baseline.md): B1 run 46261606422 (p2s1, 27 tasks x 2, $2.00, infra PASS): solves
+  -1.9 pp [-13.0, +9.3], cost/solve 0.99, geo wall 0.97 [0.67, 1.37]. The line primed MORE baselines (47 vs 39
+  trials, 83 vs 71 runs; base time 4222 s vs 3780 s), though more of them targeted. B2 would need ~0.75 for the
+  pooled CI to clear 1.0: stopped for futility, REJECT. Lesson: naming a technique in the prompt makes Haiku use
+  it more, whatever the sentence says to limit.
