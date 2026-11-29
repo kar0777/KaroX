@@ -193,6 +193,9 @@ class JobOutputTool:
             job.notified = True
         body = text if text.strip() else "(no new output)"
         quiet = silence_note(job.run) if not text.strip() else ""
+        if ctx.baseline is not None and not job.run.active and text.strip():
+            note = await ctx.baseline.annotate(job.run.command, text, ctx.env, ctx.deadline)
+            quiet += "\n" + note if note else ""
         return ToolResult(
             f"{body}\n[job {job.id}: {job.status}{_timing(job, ctx)}]{quiet}",
             meta={"job_id": job.id, "status": job.status},

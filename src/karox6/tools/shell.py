@@ -302,6 +302,11 @@ class ShellTool:
         if spill is not None:
             meta["spill_path"] = str(spill)
         body = inline if inline.endswith("\n") or not inline else inline + "\n"
+        if finished and ctx.baseline is not None:
+            note = await ctx.baseline.annotate(command, text, ctx.env, ctx.deadline)
+            if note:
+                marker += "\n" + note
+                meta["baseline"] = True
         return ToolResult(f"{body}{marker}", meta=meta)
 
 

@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 if TYPE_CHECKING:
     from karox6.core.events import Event
+    from karox6.tools.baseline import Baseline
     from karox6.tools.files import FileTracker
     from karox6.tools.jobs import JobManager
     from karox6.tools.shell import ShellInfo
@@ -57,6 +58,7 @@ class ToolContext:
     copy_notes: bool = False  # edit lists other copies of the code it replaced
     command_wait_cap_s: int | None = None  # foreground commands become jobs after this
     reported_copies: set[str] = field(default_factory=set)  # places already listed
+    baseline: Baseline | None = None  # failing tests re-run on the original code
 
     def wait_cap_s(self, wanted_s: float) -> float:
         """``wanted_s`` cut to the time left in the run (never longer than asked)."""

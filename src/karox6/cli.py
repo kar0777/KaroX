@@ -427,6 +427,12 @@ def _add_session_args(p: argparse.ArgumentParser, settings: dict[str, Any] | Non
         help="offer run_code: one Python program makes several tool calls (experimental)",
     )
     p.add_argument(
+        "--baseline-check",
+        action="store_true",
+        help="when a test run reports failing tests, re-run them on the code as the session "
+        "found it and say which were failing before (experimental, pytest)",
+    )
+    p.add_argument(
         "--copy-notes",
         action="store_true",
         help="after an edit, list other places that still hold the replaced code (experimental)",
@@ -1062,6 +1068,7 @@ def _session_config(
         skills=_skills_on(args),
         hooks=_hooks_on(args),
         copy_notes=args.copy_notes,
+        baseline_check=args.baseline_check,
         command_wait_cap_s=_positive(args.command_wait_cap),
         wrap_up_steps=_positive(args.wrap_up_steps),
         deadline_notice_s=_positive(args.deadline_notice),

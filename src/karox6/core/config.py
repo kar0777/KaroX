@@ -41,6 +41,7 @@ class SessionConfig:
     skills: bool = False  # list installed skills and offer the `skill` tool (CLI: on)
     hooks: bool = False  # run the user's and plugins' hooks (karox6.hooks; CLI: on)
     copy_notes: bool = False  # edit lists other copies of replaced code (off until A/B)
+    baseline_check: bool = False  # failing pytest ids re-run on the original code (A/B)
     command_wait_cap_s: int | None = None  # foreground wait cap per command (off until A/B)
     wrap_up_steps: int | None = None  # remind about long runs (off: batch B1 lost its A/B)
     deadline_notice_s: int | None = None  # warn this long before max_seconds (off until A/B)

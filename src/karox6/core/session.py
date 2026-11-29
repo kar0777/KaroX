@@ -91,6 +91,7 @@ from karox6.tools.base import (
     deny_all,
     parse_arguments,
 )
+from karox6.tools.baseline import Baseline
 from karox6.tools.files import FileTracker, _git_dirty
 from karox6.tools.jobs import JobManager
 from karox6.tools.registry import build_tools, tool_specs
@@ -213,6 +214,8 @@ class Session:
         self.cost_usd = cost_usd
         self.files = FileTracker(self.workspace, ignore=_inside(config.home, self.workspace))
         self.jobs = JobManager()
+        self._baseline: Baseline | None = None
+        self._baseline_taken = False
         self.guard = LoopGuard(hard_stop=config.loop_hard_stop)
         self.approver = approver
         append = config.system_append
@@ -302,6 +305,12 @@ class Session:
             copy_notes=self.config.copy_notes,
             command_wait_cap_s=self.config.command_wait_cap_s,
         )
+        if self.config.baseline_check and not self._baseline_taken:
+            self._baseline_taken = True  # the code as the session found it, once
+            self._baseline = await asyncio.to_thread(
+                Baseline.snapshot, self.workspace, self.store.dir, self.shell
+            )
+        ctx.baseline = self._baseline
         emit(
             ev.RunStarted(
                 session_id=self.session_id,
