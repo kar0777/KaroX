@@ -308,3 +308,7 @@
   NO-GO by the rule (0.55 > 0.5). The wall loss is mostly two iceberg trials (49 -> 564 s, 64 -> 783 s) where
   the feature arm's model ran a broader suite (tests/io, tests/catalog) that hung until the job_output cap;
   one of them had no note at all. Not excluded post hoc; whether --junitxml plays a part is checked next ($0).
+- junit1 probe ($0, run 46306997121): both iceberg commands that hung in bc73h's feature arm, same image, the
+  arm's final diff, no network, with and without the injected --junitxml: identical output and both hit the
+  900 s timeout at the same test. The hangs are the suites' own (network tests), not the feature; the bc73h
+  wall loss came from the model's choice to run them. Rule verdict stays NO-GO (no post-hoc exclusion).
