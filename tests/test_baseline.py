@@ -202,3 +202,39 @@ def test_no_report_where_the_user_drives_pytest_options(ctx):
     assert baseline.junit_env("pytest", {"PYTEST_ADDOPTS": "--junitxml=x.xml"}) is None
     baseline.cleanup()
     assert not list((ctx.session_dir / "baseline").glob("junit-*.xml"))
+
+
+UT_TESTS = (
+    "import unittest\n\nfrom lib import add, sub\n\n\n"
+    "class TestLib(unittest.TestCase):\n"
+    "    def test_sub(self):\n        self.assertEqual(sub(3, 1), 2)\n\n"
+    "    def test_old_bug(self):\n        self.assertEqual(add(0.1, 0.2), 0.3)\n"
+)
+
+
+def test_unittest_failures_are_split_too(ctx):
+    make_repo(ctx.workspace)
+    (ctx.workspace / "test_ut.py").write_text(UT_TESTS)
+    git(ctx.workspace, "add", ".")
+    git(ctx.workspace, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "ut")
+    ctx.baseline = Baseline.snapshot(ctx.workspace, ctx.session_dir, ctx.shell)
+    (ctx.workspace / "lib.py").write_text(BROKEN)
+    (ctx.workspace / "test_ut.py").write_text(
+        UT_TESTS + "\n    def test_new(self):\n        self.fail('new')\n"
+    )
+    result = run(ctx, f"{PY} -m unittest test_ut")
+    assert "test_ut.TestLib.test_sub" in line(result.content, "passed there")
+    assert "test_ut.TestLib.test_old_bug" in line(result.content, "failed there too")
+    assert "test_ut.TestLib.test_new" in line(result.content, "not found there")
+
+
+def test_unittest_discover_ids_import_from_the_start_directory(ctx):
+    make_repo(ctx.workspace, test_dir="tests")
+    (ctx.workspace / "tests" / "test_ut.py").write_text(UT_TESTS)
+    git(ctx.workspace, "add", ".")
+    git(ctx.workspace, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "ut")
+    ctx.baseline = Baseline.snapshot(ctx.workspace, ctx.session_dir, ctx.shell)
+    (ctx.workspace / "lib.py").write_text(BROKEN)
+    result = run(ctx, f"{PY} -m unittest discover -s tests -p 'test_ut*'")
+    assert "test_ut.TestLib.test_sub" in line(result.content, "passed there")
+    assert "test_ut.TestLib.test_old_bug" in line(result.content, "failed there too")

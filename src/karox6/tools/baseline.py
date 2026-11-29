@@ -33,8 +33,31 @@ from karox6.tools.shell import ShellInfo, shell_env
 
 PYTEST = re.compile(r"\b(py\.test|pytest)\b")
 INTERPRETER = re.compile(
-    r"""(?:"([^"]*python[^"]*)"|'([^']*python[^']*)'|(\S*python[\w.-]*))\s+-m\s+pytest\b"""
+    r"""(?:"([^"]*python[^"]*)"|'([^']*python[^']*)'|(\S*python[\w.-]*))\s+-m\s+"""
+    r"(?:pytest|unittest)\b"
 )
+UNITTEST = re.compile(r"(?:^|\s)-m\s+unittest\b")
+# `FAIL: test_x (pkg.mod.Class.test_x)` (3.11+) or `(pkg.mod.Class)` (older)
+UT_FAILING = re.compile(r"^(?:FAIL|ERROR): (\w+) \(([\w.]+)\)", re.M)
+# -v lines: `test_x (pkg.mod.Class.test_x) ... ok`, a docstring line may come between
+UT_OUTCOME = re.compile(
+    r"^(\w+) \(([\w.]+)\)(?:\n[^\n]*?)? \.\.\. "
+    r"(ok|FAIL|ERROR|skipped|expected failure|unexpected success)",
+    re.M,
+)
+FAILED_LOAD = "unittest.loader._FailedTest"
+UT_KIND = {
+    "ok": "pass",
+    "unexpected success": "unknown",
+    "FAIL": "fail",
+    "ERROR": "fail",
+    "expected failure": "unknown",
+    "skipped": "skip",
+}
+UT_FIXTURES = {"setUpClass", "tearDownClass", "setUpModule", "tearDownModule"}
+# `discover -s tests [-t .]`: ids are importable from the top-level directory (default: -s)
+UT_START = re.compile(r"\s(?:-s|--start-directory)\s+(\S+)")
+UT_TOP = re.compile(r"\s(?:-t|--top-level-directory)\s+(\S+)")
 OWN_BASELINE = re.compile(r"git stash|git show HEAD:|git checkout\b|git worktree\b")
 CD = re.compile(r"""(?:^|&&|;|\n)\s*cd\s+("[^"]+"|'[^']+'|[^\s;&|]+)\s*(?=&&|;|\n)""")
 FAILING = re.compile(r"^(?:FAILED|ERROR) (\S+::\S+?)(?: - |$)", re.M)
@@ -117,6 +140,11 @@ def read_junit(path: Path) -> list[tuple[str, str]]:
     return cases
 
 
+def _dotted(name: str, where: str) -> str:
+    """unittest's id for a test: 3.11+ prints it whole, older versions print the class."""
+    return where if where.endswith("." + name) else f"{where}.{name}"
+
+
 def _relative(node: str, tree: Path, cwd: Path) -> str:
     """A repository-relative node id as an argument for pytest running in ``cwd``."""
     file, _, rest = node.partition("::")
@@ -178,21 +206,39 @@ class Baseline:
         """The note for a pytest run's output, or "" when there is nothing to say.
         ``junit``: the report pytest wrote for this command (``junit_env``); it names the
         failing tests even when the command filtered its output (``| tail``, ``grep``)."""
-        found = PYTEST.search(command)
+        found, unit = PYTEST.search(command), UNITTEST.search(command)
         reported = read_junit(junit) if junit is not None else []
-        if self.broken or found is None or OWN_BASELINE.search(command):
+        if found and unit:  # which output is whose is unclear
             return ""
-        run_dir = self._run_dir(command[: found.start()], cwd or self.workspace)
+        if self.broken or (found or unit) is None or OWN_BASELINE.search(command):
+            return ""
+        start = (found or unit).start()  # type: ignore[union-attr]
+        run_dir = self._run_dir(command[:start], cwd or self.workspace)
         if run_dir is None:
             return ""
-        # one spelling per test (the summary's ids are relative to pytest's rootdir, which
-        # may be above the directory it ran in): the path from the repository top level
-        resolved: list[str | None] = [self._resolve(i, run_dir) for i in FAILING.findall(output)]
-        resolved += [self._resolve_case(c, n, run_dir) for c, n in reported]
+        resolved: list[str | None]
+        if unit is not None:  # dotted ids, importable from the directory it ran in
+            resolved = [
+                _dotted(n, d)
+                for n, d in UT_FAILING.findall(output)
+                if not d.startswith(FAILED_LOAD) and n not in UT_FIXTURES
+            ]
+        else:
+            # one spelling per test (the summary's ids are relative to pytest's rootdir,
+            # which may be above the directory it ran in): the path from the repository top
+            resolved = [self._resolve(i, run_dir) for i in FAILING.findall(output)]
+            resolved += [self._resolve_case(c, n, run_dir) for c, n in reported]
         ids = list(dict.fromkeys(i for i in resolved if i))[:MAX_IDS]
         if not ids:
             return ""
         key = run_dir.as_posix()
+        top = run_dir
+        if unit is not None:
+            after = command[unit.end() :]
+            where = UT_TOP.search(after) or UT_START.search(after)
+            if where:
+                top = run_dir / where.group(1).strip("'\"")
+            key += "|" + top.as_posix()
         started = time.monotonic()
         async with self._lock:
             todo = [i for i in ids if (key, i) not in self.results]
@@ -204,7 +250,13 @@ class Baseline:
                     return ""
                 match = INTERPRETER.search(command)
                 python = next((g for g in match.groups() if g), "python") if match else "python"
-                if not await self._run(run_dir, todo, python, env, started + budget):
+                if unit is not None:
+                    done = await self._run_unittest(
+                        run_dir, top, key, todo, python=python, env=env, deadline=started + budget
+                    )
+                else:
+                    done = await self._run(run_dir, todo, python, env, started + budget)
+                if not done:
                     return ""
         return self._note(
             [self.results.get((key, i), "") for i in ids], ids, time.monotonic() - started
@@ -288,18 +340,73 @@ class Baseline:
             here = target if target.is_absolute() else here / target
         return _inside(here, self.root)
 
-    async def _run(
-        self, run_dir: Path, ids: list[str], python: str, env: dict[str, str], deadline: float
-    ) -> bool:
+    async def _prepare(
+        self, python: str, env: dict[str, str], deadline: float
+    ) -> tuple[Path, list[str]] | None:
+        """The extracted snapshot and the import paths into it."""
         if self._extracting is None:
             self._extracting = asyncio.ensure_future(asyncio.to_thread(self._extract))
         tree = await asyncio.shield(self._extracting)  # a cancel never races a second extract
         if tree is None:
-            return False
-        key = run_dir.as_posix()
+            return None
         paths = await self._import_paths(python, env, tree, deadline)
-        if paths is None:
+        return None if paths is None else (tree, paths)
+
+    async def _run_unittest(
+        self,
+        run_dir: Path,
+        top: Path,
+        key: str,
+        ids: list[str],
+        *,
+        python: str,
+        env: dict[str, str],
+        deadline: float,
+    ) -> bool:
+        ready = await self._prepare(python, env, deadline)
+        if ready is None:
             return False
+        tree, paths = ready
+        cwd = tree / run_dir
+        if not cwd.is_dir():
+            return False
+        quoted = " ".join(shlex.quote(i) for i in ids)
+        command = f"{shlex.quote(python)} -m unittest -v {quoted}"
+        extra = {"PYTHONPATH": self._pythonpath([str(tree / top), *paths], env)}
+        text, _ = await self._shell(command, cwd, env, extra, deadline)
+        if text is None:
+            return False
+        seen: dict[str, str] = {}
+        loads: list[str] = []
+        for name, dotted, kind in UT_OUTCOME.findall(text):
+            if dotted.startswith(FAILED_LOAD):
+                loads.append(name)
+            else:
+                seen[_dotted(name, dotted)] = UT_KIND[kind]
+        for name, dotted in UT_FAILING.findall(text):  # a failing subTest leaves no -v verdict
+            if not dotted.startswith(FAILED_LOAD):
+                seen[_dotted(name, dotted)] = "fail"
+        for name in loads:
+            # absent only when unittest says the name does not exist (not a broken import),
+            # and only for the one id the name belongs to
+            missing = f"has no attribute '{name}'" in text or f"No module named '{name}" in text
+            owners = [i for i in ids if name in i.split(".")]
+            if missing and len(owners) == 1 and owners[0] not in seen:
+                seen[owners[0]] = "absent"
+        if not seen:
+            return False  # nothing ran: say nothing
+        for i in ids:
+            self.results[(key, i)] = seen.get(i, "unknown")
+        return True
+
+    async def _run(
+        self, run_dir: Path, ids: list[str], python: str, env: dict[str, str], deadline: float
+    ) -> bool:
+        ready = await self._prepare(python, env, deadline)
+        if ready is None:
+            return False
+        tree, paths = ready
+        key = run_dir.as_posix()
         left = []
         for i in ids:
             if (tree / i.split("::", 1)[0]).is_file():
@@ -388,9 +495,16 @@ class Baseline:
     ) -> tuple[str | None, int | None]:
         quoted = " ".join(shlex.quote(i) for i in ids)
         command = f"{shlex.quote(python)} -m pytest -q -rA -p no:cacheprovider {quoted}"
-        old = env.get("PYTHONPATH") or os.environ.get("PYTHONPATH")
-        extra = {"PYTHONPATH": os.pathsep.join(paths + ([old] if old else []))}
+        extra = {"PYTHONPATH": self._pythonpath(paths, env)}
         return await self._shell(command, cwd, env, extra, deadline)
+
+    def _pythonpath(self, front: list[str], env: dict[str, str]) -> str:
+        """``front`` (snapshot paths), then the user's entries that lie outside the
+        repository (inside it they would import the changed code; ``_import_paths``
+        already moved them into the snapshot)."""
+        old = env.get("PYTHONPATH") or os.environ.get("PYTHONPATH") or ""
+        kept = [e for e in old.split(os.pathsep) if e and _inside(Path(e), self.root) is None]
+        return os.pathsep.join(front + kept)
 
     async def _shell(
         self, command: str, cwd: Path, env: dict[str, str], extra: dict[str, str], deadline: float
