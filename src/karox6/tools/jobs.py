@@ -25,6 +25,7 @@ class Job:
     notified: bool = False
     killed_by_model: bool = False
     held_bytes: int = 0  # unfinished UTF-8 tail left for the next read
+    baseline_checked: bool = False  # its finished output went through the baseline check
 
     @property
     def status(self) -> str:
@@ -193,8 +194,10 @@ class JobOutputTool:
             job.notified = True
         body = text if text.strip() else "(no new output)"
         quiet = silence_note(job.run) if not text.strip() else ""
-        if ctx.baseline is not None and not job.run.active and text.strip():
-            note = await ctx.baseline.annotate(job.run.command, text, ctx.env, ctx.deadline)
+        if ctx.baseline is not None and not job.run.active and not job.baseline_checked:
+            job.baseline_checked = True  # the whole log once: a poll may have read the summary
+            full, _ = job.run.output_text()
+            note = await ctx.baseline.annotate(job.run.command, full, ctx.env, ctx.deadline)
             quiet += "\n" + note if note else ""
         return ToolResult(
             f"{body}\n[job {job.id}: {job.status}{_timing(job, ctx)}]{quiet}",
