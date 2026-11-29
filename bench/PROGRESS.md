@@ -1,3 +1,19 @@
+## 2026-11-29: V1 speed screen (bench/prereg_v1_speed.md) — REJECT: 29% faster but -8.9 pp solves
+- $0 first: KaroX makes fewer model calls than CC/OC (median 14 vs 16/18 per trial) with the same model time, and
+  no per-command overhead (trivial commands 0.01 s vs CC 0.05 s); the gap is tool time. Counterfactual: capping
+  every wait at 120 s with zero replacement cost would still leave 1.09x vs OpenCode, so the wait cap is not the
+  lever; the choice of tests is.
+- Runs v1s1 46242361299 + v1s2 46247473392: dev70 vs dev70 + the 2026-11-14 V1 wording ("keep verification
+  proportional ... a wider test run at most once ... do not wait on long background runs"), 45 dev tasks where
+  KaroX had waited >= 120 s, 2 attempts, both gates PASS, 0 failed calls.
+- Geo wall V1/dev70 0.71 [0.62, 0.81] (p50 221 vs 341 s), but solves 19.5 vs 23.5 of 45: -8.9 pp [-15.6, -3.3];
+  cost/solve 1.07x. -> REJECT. On these tasks the broad test runs buy solves: speed via less verification costs
+  correctness. Harness speed tuning by prompt stays stopped; a speed win needs a cheaper way to get the same
+  verification (e.g. faster test selection), not less of it.
+- Spend $3.72 (dev70 1.66, V1 1.47, interview 0.59). Session total at audit prices: $11.73.
+- Dev task sets for future A/Bs: bench/dev_sets_p10l_p11.json — "disc" (19 tasks where KaroX's solve rate is
+  mixed or differs from a rival by >= 0.5) and "long" (45 tasks with a >= 120 s wait).
+
 ## 2026-11-29: pool11 trio (bench/prereg_pool11.md) — KaroX dev70 does not lead; ties on solves, slower than OpenCode
 - Preflight pf11 (UNFAIR id 609, 1 attempt): all three CLIs clean, exact versions, $0.032. Runs p11b1 46196339832,
   p11b2 46200839773, p11b3 46202965939, p11b4 46206179409 (one at a time, parallel 10, 6 trials per runner for
