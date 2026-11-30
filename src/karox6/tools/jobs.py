@@ -13,6 +13,9 @@ from typing import Any
 from karox6.context.spill import limit_output
 from karox6.tools.base import ToolContext, ToolResult
 from karox6.tools.proc import ProcessRun, clean_text, silence_note
+from karox6.tools.testwatch import Progress, describe
+
+WATCH_POLL_S = 5.0
 
 READ_CAP_CHARS = 30_000
 
@@ -186,14 +189,25 @@ class JobOutputTool:
         wants_wait = args.get("wait") is not False and bool(args.get("wait") or args.get("timeout"))
         # Wait on what still writes to the job's output too: `pytest ... &` left by a shell
         # that exited at once came straight back "running", and the model slept 600 s.
+        hung = None
         if wants_wait and job.run.active:
             timeout_ms = min(max(int(args.get("timeout") or 30_000), 1), 600_000)
-            await job.run.settle(ctx.wait_cap_s(timeout_ms / 1000))
+            hung = await _wait(job, ctx, ctx.wait_cap_s(timeout_ms / 1000))
         text = await ctx.jobs.read_new(job, ctx.spill_dir)
         if job.run.returncode is not None:
             job.notified = True
         body = text if text.strip() else "(no new output)"
         quiet = silence_note(job.run) if not text.strip() else ""
+        if hung is not None:
+            quiet += (
+                f"\n[KaroX stopped waiting early: one test has run for {int(hung.running_s)} s."
+                f"{describe(hung)} The job keeps running: wait again to let it finish, or "
+                "job_kill it and rerun without that test (e.g. --deselect <id>).]"
+            )
+        if ctx.test_watch is not None and job.run.watch is not None and not job.run.active:
+            full_text, _ = job.run.output_text()
+            if failed_load := ctx.test_watch.load_failed(full_text):
+                quiet += "\n" + failed_load
         if ctx.baseline is not None and not job.run.active and not job.baseline_checked:
             job.baseline_checked = True  # the whole log once: a poll may have read the summary
             full, _ = job.run.output_text()
@@ -205,6 +219,22 @@ class JobOutputTool:
             f"{body}\n[job {job.id}: {job.status}{_timing(job, ctx)}]{quiet}",
             meta={"job_id": job.id, "status": job.status},
         )
+
+
+async def _wait(job: Job, ctx: ToolContext, limit_s: float) -> Progress | None:
+    """Wait until the job settles or ``limit_s`` passes; with the test watch on, come back
+    early (once per test) when one test of its pytest run has hung."""
+    watch, path = ctx.test_watch, job.run.watch
+    if watch is None or path is None:
+        await job.run.settle(limit_s)
+        return None
+    end = time.monotonic() + limit_s
+    while (left := end - time.monotonic()) > 0:
+        if await job.run.settle(min(left, WATCH_POLL_S)):
+            return None
+        if (progress := watch.stuck(path, job.run.watch_reported)) is not None:
+            return progress
+    return None
 
 
 def _timing(job: Job, ctx: ToolContext) -> str:

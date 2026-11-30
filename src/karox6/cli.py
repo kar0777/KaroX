@@ -433,6 +433,12 @@ def _add_session_args(p: argparse.ArgumentParser, settings: dict[str, Any] | Non
         "found it and say which were failing before (experimental, pytest)",
     )
     p.add_argument(
+        "--test-watch",
+        action="store_true",
+        help="track which test a pytest run is in, show it while the run is silent and end a "
+        "wait early when one test hangs (experimental)",
+    )
+    p.add_argument(
         "--copy-notes",
         action="store_true",
         help="after an edit, list other places that still hold the replaced code (experimental)",
@@ -1069,6 +1075,7 @@ def _session_config(
         hooks=_hooks_on(args),
         copy_notes=args.copy_notes,
         baseline_check=args.baseline_check,
+        test_watch=args.test_watch,
         command_wait_cap_s=_positive(args.command_wait_cap),
         wrap_up_steps=_positive(args.wrap_up_steps),
         deadline_notice_s=_positive(args.deadline_notice),

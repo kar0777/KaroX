@@ -14,6 +14,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from karox6.lifetime import bind_to_karox, child_priority, join_karox_job
+from karox6.tools.testwatch import describe, read_progress
 
 HEAD_CAP = 64 * 1024
 TAIL_CAP = 64 * 1024
@@ -38,6 +39,10 @@ def silence_note(run: ProcessRun) -> str:
         return ""
     what = "it has printed nothing" if run.last_output is None else "no new output"
     note = f" {what} for {silent} s."
+    watch = getattr(run, "watch", None)
+    progress = read_progress(watch) if watch is not None else None
+    if progress is not None:
+        return note + describe(progress)
     if _END_ONLY_FILTER.search(run.command):
         note += (
             " Its output goes through a filter that prints only when its input ends, so "
@@ -63,6 +68,8 @@ class ProcessRun:
         self.command = command
         self.junit: Path | None = None  # report the baseline check reads
         self.cwd: Path | None = None  # where the command ran
+        self.watch: Path | None = None  # test watch file (testwatch.py)
+        self.watch_reported: set[tuple[str, float]] = set()  # hangs a wait came back for
         self.started = time.monotonic()
         self.total_bytes = 0
         self.last_output: float | None = None  # monotonic time of the latest output byte

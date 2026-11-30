@@ -9,6 +9,7 @@ Tool contract follows DSH's bash/pwsh tools (MIT, see THIRD_PARTY_NOTICES.md).
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
 import shutil
@@ -243,14 +244,17 @@ class ShellTool:
             junit = (
                 ctx.baseline.junit_env(command, ctx.env, cwd) if ctx.baseline is not None else None
             )
+            watch = ctx.test_watch.env(command, ctx.env) if ctx.test_watch is not None else None
+            extra = {**(junit[0] if junit else {}), **(watch[0] if watch else {})}
             run = await ProcessRun.start(
                 self.shell.argv(command, script=log_path.with_suffix(".sh")),
                 cwd=cwd,
-                env=shell_env({**ctx.env, **junit[0]} if junit else ctx.env),
+                env=shell_env({**ctx.env, **extra}),
                 log_path=log_path,
                 command=command,
             )
             run.junit = junit[1] if junit else None
+            run.watch = watch[1] if watch else None
             run.cwd = cwd
         except OSError as exc:
             return ToolResult(
@@ -307,6 +311,12 @@ class ShellTool:
         if spill is not None:
             meta["spill_path"] = str(spill)
         body = inline if inline.endswith("\n") or not inline else inline + "\n"
+        if finished and ctx.test_watch is not None and run.watch is not None:
+            if failed_load := ctx.test_watch.load_failed(text):
+                marker += "\n" + failed_load
+            if not run.active:
+                with contextlib.suppress(OSError):
+                    run.watch.unlink(missing_ok=True)
         if finished and ctx.baseline is not None:
             note = await ctx.baseline.annotate(
                 command, text, ctx.env, ctx.deadline, cwd, junit=run.junit

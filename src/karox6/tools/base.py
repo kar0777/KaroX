@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from karox6.tools.files import FileTracker
     from karox6.tools.jobs import JobManager
     from karox6.tools.shell import ShellInfo
+    from karox6.tools.testwatch import PytestWatch
 
 
 @dataclass(slots=True)
@@ -59,6 +60,7 @@ class ToolContext:
     command_wait_cap_s: int | None = None  # foreground commands become jobs after this
     reported_copies: set[str] = field(default_factory=set)  # places already listed
     baseline: Baseline | None = None  # failing tests re-run on the original code
+    test_watch: PytestWatch | None = None  # which test a pytest run is in
 
     def wait_cap_s(self, wanted_s: float) -> float:
         """``wanted_s`` cut to the time left in the run (never longer than asked)."""

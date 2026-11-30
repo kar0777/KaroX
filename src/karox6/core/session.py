@@ -96,6 +96,7 @@ from karox6.tools.files import FileTracker, _git_dirty
 from karox6.tools.jobs import JobManager
 from karox6.tools.registry import build_tools, tool_specs
 from karox6.tools.shell import ShellInfo, detect_shell
+from karox6.tools.testwatch import PytestWatch
 
 GENERIC_TOOL_CAP = 60_000
 SUBAGENT_MAX_STEPS = 40
@@ -216,6 +217,7 @@ class Session:
         self.jobs = JobManager()
         self._baseline: Baseline | None = None
         self._baseline_taken = False
+        self._test_watch: PytestWatch | None = None
         self.guard = LoopGuard(hard_stop=config.loop_hard_stop)
         self.approver = approver
         append = config.system_append
@@ -311,6 +313,9 @@ class Session:
                 Baseline.snapshot, self.workspace, self.store.dir, self.shell
             )
         ctx.baseline = self._baseline
+        if self.config.test_watch and self._test_watch is None:
+            self._test_watch = PytestWatch.create(self.store.dir)
+        ctx.test_watch = self._test_watch
         emit(
             ev.RunStarted(
                 session_id=self.session_id,
@@ -583,6 +588,8 @@ class Session:
                 await self.jobs.shutdown()
             if self._baseline is not None:
                 self._baseline.cleanup()
+            if self._test_watch is not None:
+                self._test_watch.cleanup()
             files_changed: list[str] = []
             with contextlib.suppress(Exception):
                 files_changed = await asyncio.to_thread(self.files.changed_files)
