@@ -344,3 +344,55 @@ def test_a_pytest_left_running_in_the_background_is_not_called_killed(ctx):
     command = f"{PY} -m pytest -q -p no:cacheprovider test_w.py > out.log 2>&1 & sleep 4"
     result = _run(ctx, command)
     assert "did not finish" not in result.content, result.content
+
+
+def test_an_order_dependent_failure_is_not_called_a_regression(ctx):
+    """test_b fails only after test_a ran: alone it passes before and after the change."""
+    from karox6.tools.baseline import Baseline
+
+    (ctx.workspace / "state.py").write_text("SEEN = []\n")
+    (ctx.workspace / "test_w.py").write_text(
+        "import state\n\n\ndef test_a():\n    state.SEEN.append(1)\n\n\n"
+        "def test_b():\n    assert not state.SEEN, 'state leaked'\n"
+    )
+    (ctx.workspace / "lib.py").write_text("X = 1\n")
+    _commit(ctx.workspace)
+    ctx.baseline = Baseline.snapshot(ctx.workspace, ctx.session_dir, ctx.shell)
+    ctx.test_watch = PytestWatch.create(ctx.session_dir)
+    (ctx.workspace / "lib.py").write_text("X = 2\n")
+    result = _run(ctx, f"{PY} -m pytest -q -p no:cacheprovider test_w.py 2>&1 | tail -1")
+    assert "test_w.py::test_b | passes when run alone, before and after" in result.content, (
+        result.content
+    )
+
+
+def test_a_reported_hang_is_reported_again_after_twice_its_time(tmp_path):
+    path = tmp_path / "watch.log"
+    start = time.time() - 100
+    path.write_text(f"S {start:.1f} t.py::test_hang\n")
+    reported: dict = {}
+    first = PytestWatch.stuck(path, reported)
+    assert first is not None
+    assert first.running == "t.py::test_hang"
+    assert PytestWatch.stuck(path, reported) is None  # not again at once
+    key = next(iter(reported))
+    reported[key] = 90.0  # it was reported at 90 s; now it has run 100 s: < 180
+    assert PytestWatch.stuck(path, reported) is None
+    reported[key] = 45.0  # ... and when twice that has passed, once more
+    again = PytestWatch.stuck(path, reported)
+    assert again is not None
+    assert again.running_s >= 95
+
+
+def test_no_claim_when_the_command_sets_a_variable_for_pytest(ctx):
+    from karox6.tools.baseline import Baseline
+
+    (ctx.workspace / "test_w.py").write_text(
+        "import os\n\n\ndef test_mode():\n    assert os.environ.get('MODE') != 'x'\n"
+    )
+    _commit(ctx.workspace)
+    ctx.baseline = Baseline.snapshot(ctx.workspace, ctx.session_dir, ctx.shell)
+    ctx.test_watch = PytestWatch.create(ctx.session_dir)
+    result = _run(ctx, f"MODE=x {PY} -m pytest -q -p no:cacheprovider test_w.py | tail -1")
+    assert "[KaroX pytest: exit 1; 0 passed, 1 failed]" in result.content, result.content
+    assert "before this session's changes" not in result.content

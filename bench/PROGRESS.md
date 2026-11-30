@@ -324,3 +324,16 @@
   without network; a repro test that never finished): no false alarm seen; the model killed and narrowed
   each time. Blind waits 947 -> 370 s. Two screens together: solves 31 -> 36 of 53 (within dev noise, +5),
   test time 0.72x / 1.23x. Mechanism sound, time win unproven: no Haiku check earned.
+- dev76 (redesign after a Codex + Gemini consult on the tw75g reruns): one block after a finished pytest run:
+  totals, each distinct failure cause (message + project frame) unless the visible output shows it, the
+  baseline status per test; "pytest did not finish" for a pytest killed before its summary (only once its
+  process is gone); the baseline re-run carries the command's outcome-changing options. Two Codex rounds.
+- tw76g GLM screen (prereg_tw76g.md, run 46501140601, $0, 24 p2 tasks with >= 5 filtered pytest runs per arm,
+  dev75 watch vs dev76 watch): solves 11 -> 13, same-target reruns without an edit 78 -> 63 (0.81x; primary
+  <= 0.75 FAILED), test seconds 9161 -> 12108 (1.32x, FAILED; 3 tasks carry +3400 s: one 600 s full-suite
+  run each, plus iceberg waiting 600 s more on a GCS test already reported hung), CPU 1.11x, peak memory 1.20x.
+  Hand check: the "did not finish" line (1, true: `timeout 400` killed pytest); 49 "not in the code before"
+  claims all on tests the model wrote. False lead found: nicegui test_timer tests are order-dependent (pass
+  alone, fail in the suite): "passed before" (re-run alone) 29 times, the model chased it 1500 s, unsolved;
+  dev75's note had the same flaw. Next (dev77): check "passed before" tests alone on the current code too;
+  repeat the hang return with backoff for a test already reported.

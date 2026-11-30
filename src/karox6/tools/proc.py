@@ -69,7 +69,7 @@ class ProcessRun:
         self.junit: Path | None = None  # report the baseline check reads
         self.cwd: Path | None = None  # where the command ran
         self.watch: Path | None = None  # test watch file (testwatch.py)
-        self.watch_reported: set[tuple[str, float]] = set()  # hangs a wait came back for
+        self.watch_reported: dict[tuple[str, float], float] = {}  # hangs a wait came back for
         self.tests_noted = False  # its finished test run got KaroX's note already
         self.started = time.monotonic()
         self.total_bytes = 0

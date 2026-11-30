@@ -93,6 +93,9 @@ TAKES_VALUE = {
     "--json-report-file", "--report-log", "--maxprocesses", "--pythonwarnings",
 }  # fmt: skip
 STOP_TOKENS = set("|&;<>()")
+# `MODE=integration pytest`: a variable the re-run would not have (PYTHONPATH is handled)
+ENV_ASSIGN = re.compile(r"(?:^|[\s;&|(])(?!PYTHONPATH=)[A-Za-z_]\w*=")
+ALONE_MAX = 5  # tests checked one by one on the current code
 
 
 def pytest_options(command: str, run_dir: Path | None = None) -> list[str] | None:
@@ -312,6 +315,8 @@ class Baseline:
         if self.broken or (found or unit) is None or OWN_BASELINE.search(command):
             return ""
         start = (found or unit).start()  # type: ignore[union-attr]
+        if ENV_ASSIGN.search(command[:start]):
+            return ""  # the re-run would lack the variable the command set
         run_dir = self._run_dir(command[:start], cwd or self.workspace)
         if run_dir is None:
             return ""
@@ -338,6 +343,59 @@ class Baseline:
             return ""
         return self._note([found_.get(i, "") for i in ids], ids, time.monotonic() - started)
 
+    async def alone_now(
+        self,
+        command: str,
+        ids: list[str],
+        env: dict[str, str],
+        deadline: float | None = None,
+        cwd: Path | None = None,
+    ) -> dict[str, str] | None:
+        """pass | fail | skip | unknown for repo-relative pytest ids, each run in a pytest
+        process of its own on the current code with the command's options. A test that
+        passed before the change and passes on its own now too fails only together with the
+        rest of its run (order, shared state): "passed before" alone would send the model
+        after a regression it cannot see. None where a re-run could differ from the
+        command's (a variable set for it) or overwrite its files (a JUnit report)."""
+        found = PYTEST.search(command)
+        if self.broken or found is None or OWN_BASELINE.search(command) or not ids:
+            return None
+        if ENV_ASSIGN.search(command[: found.start()]):
+            return None
+        run_dir = self._run_dir(command[: found.start()], cwd or self.workspace)
+        options = pytest_options(command, self.root / run_dir) if run_dir is not None else None
+        if run_dir is None or options is None or len(ids) > ALONE_MAX:
+            return None
+        if "junit" in self._config_text(run_dir) + env.get("PYTEST_ADDOPTS", ""):
+            return None
+        here = self.root / run_dir
+        if not here.is_dir():
+            return None
+        match = INTERPRETER.search(command)
+        python = next((g for g in match.groups() if g), "python") if match else "python"
+        found_: dict[str, str] = {}
+        async with self._lock:  # the budget starts once the lock is held
+            end = time.monotonic() + RUN_TIMEOUT_S
+            if deadline is not None:
+                end = min(end, deadline - 30)
+            for i in ids:
+                if end - time.monotonic() < 10:
+                    break
+                args = [*options, _relative(i, self.root, here)]
+                quoted = " ".join(shlex.quote(a) for a in args)
+                line = f"{shlex.quote(python)} -m pytest -q -rA -p no:cacheprovider {quoted}"
+                text, _ = await self._shell(line, here, env, {}, end)
+                kinds = {k for k, _node in OUTCOME.findall(text or "")}
+                if kinds & {"FAILED", "ERROR"}:
+                    found_[i] = "fail"
+                elif "PASSED" in kinds:
+                    found_[i] = "pass"
+                elif "SKIPPED" in kinds:
+                    found_[i] = "skip"
+        if not found_:
+            return None
+        return {i: found_.get(i, "unknown") for i in ids}
+
     async def statuses(
         self,
         command: str,
@@ -351,6 +409,8 @@ class Baseline:
         found = PYTEST.search(command)
         if self.broken or found is None or OWN_BASELINE.search(command) or not ids:
             return None
+        if ENV_ASSIGN.search(command[: found.start()]):
+            return None  # the re-run would lack the variable the command set
         run_dir = self._run_dir(command[: found.start()], cwd or self.workspace)
         if run_dir is None:
             return None

@@ -179,6 +179,8 @@ STATUS = {
     "absent": "not in the code before this session's changes",
     "unknown": "not checked against the code before this session's changes",
     "skip": "skipped before this session's changes",
+    "alone": "passes when run alone, before and after this session's changes: it fails only in "
+    "this bigger run (test order or shared state)",
 }
 BLOCK_CAP = 1200
 
@@ -439,7 +441,7 @@ def hang_note(progress: Progress) -> str:
 async def watch_wait(
     wait: Callable[[float], Awaitable[bool]],
     path: Path | None,
-    reported: set[tuple[str, float]],
+    reported: dict[tuple[str, float], float],
     limit_s: float,
     poll_s: float,
 ) -> tuple[bool, Progress | None]:
@@ -503,22 +505,24 @@ class PytestWatch:
         )
 
     @staticmethod
-    def stuck(path: Path, reported: set[tuple[str, float]]) -> Progress | None:
-        """The run's progress when a test has run for HANG_S and no wait of this job came
-        back for that run of it yet; ``running`` is then that test (it is remembered)."""
-        progress = read_progress(path)
+    def stuck(path: Path, reported: dict[tuple[str, float], float]) -> Progress | None:
+        """The run's progress when a test has run for HANG_S, and again each time it has run
+        twice as long as when a wait last came back for it (90, 180, 360 s): a model that
+        waits again on a reported hang does not wait out its whole limit blind. ``running``
+        is then that test; ``reported`` maps (test, start) to its time at the last return."""
+        progress = read_progress(path, last_session=True)  # a killed run's tests stay open
         if progress is None:
             return None
         now = time.time()
         hung = [
             (start, node)
             for node, start in progress.open.items()
-            if now - start >= HANG_S and (node, start) not in reported
+            if now - start >= max(HANG_S, 2 * reported.get((node, start), 0.0))
         ]
         if not hung:
             return None
         start, node = min(hung)
-        reported.add((node, start))
+        reported[(node, start)] = now - start
         progress.running, progress.running_s = node, now - start
         return progress
 

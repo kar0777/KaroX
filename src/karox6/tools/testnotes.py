@@ -52,6 +52,17 @@ async def finished_notes(
             )
             if got:
                 statuses = {cid: got.get(rid, "unknown") for cid, rid in ids.items()}
+            # a test that passed alone before and failed in a bigger run: alone now too?
+            t = report.totals or {}
+            ran = t.get("passed", 0) + t.get("failed", 0) + t.get("skipped", 0)
+            passed_before = [rid for cid, rid in ids.items() if statuses.get(cid) == "pass"]
+            if passed_before and ran > len(ids):
+                now = await ctx.baseline.alone_now(
+                    command, list(dict.fromkeys(passed_before)), ctx.env, ctx.deadline, cwd
+                )
+                for cid, rid in ids.items():
+                    if statuses.get(cid) == "pass" and now and now.get(rid) == "pass":
+                        statuses[cid] = "alone"
         block = report_block(report, output if visible is None else visible, statuses)
         _forget(watch)  # the session wrote its totals: nothing more will come
         run.tests_noted = True
