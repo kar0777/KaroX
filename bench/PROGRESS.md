@@ -318,3 +318,9 @@
   ending with the job still running 420 -> 1049 s; the metric counts productive waits too (the 600 s wait
   before the early return ran 1494 tests). Real gap found: the model's next run, a foreground command with a
   900 s timeout, hung on the next GCS test and got no early return -> dev75 extends it to foreground waits.
+- tw75g GLM screen (prereg_tw75g.md, run 46393298415, $0, 26 NEW paired tasks): solves 15 -> 17, test time
+  1.23x (primary <= 0.85: FAILED), geo wall 1.02, tokens 1.05x, CPU 1.17x, peak memory 1.00x, 0 plugin load
+  failures. 6 early returns (2 trials), all on tests that really kept running (kubeflow pip-install tests
+  without network; a repro test that never finished): no false alarm seen; the model killed and narrowed
+  each time. Blind waits 947 -> 370 s. Two screens together: solves 31 -> 36 of 53 (within dev noise, +5),
+  test time 0.72x / 1.23x. Mechanism sound, time win unproven: no Haiku check earned.
