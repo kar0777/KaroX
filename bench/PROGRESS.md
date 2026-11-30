@@ -312,3 +312,9 @@
   arm's final diff, no network, with and without the injected --junitxml: identical output and both hit the
   900 s timeout at the same test. The hangs are the suites' own (network tests), not the feature; the bc73h
   wall loss came from the model's choice to run them. Rule verdict stays NO-GO (no post-hoc exclusion).
+- tw74g GLM screen (prereg_tw74g.md, run 46372378506, $0, 27 paired, both arms --baseline-check): solves 16 -> 19
+  with --test-watch, test time 0.72x, geo wall 1.08, tokens 1.30x, CPU 1.05x, peak memory 1.00x, 0 plugin load
+  failures. One early return, correct (a GCS test hanging without network). Primary endpoint FAILED: waits
+  ending with the job still running 420 -> 1049 s; the metric counts productive waits too (the 600 s wait
+  before the early return ran 1494 tests). Real gap found: the model's next run, a foreground command with a
+  900 s timeout, hung on the next GCS test and got no early return -> dev75 extends it to foreground waits.
