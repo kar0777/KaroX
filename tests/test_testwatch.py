@@ -39,7 +39,7 @@ def test_a_wait_ends_early_on_a_hung_test_and_names_it(ctx, monkeypatch):
 
     text, took = asyncio.run(scenario())
     assert took < 60, took
-    assert "stopped waiting early" in text, text
+    assert "KaroX stopped waiting" in text, text
     assert "now in test_w.py::test_hang" in text
     assert "2 tests finished" in text
     assert "1 failed (test_w.py::test_bad)" in text
@@ -71,18 +71,80 @@ def test_a_failed_load_is_owned_and_turns_the_watch_off(ctx):
     assert watch.env("pytest", {}) is None
 
 
-def test_a_finished_foreground_run_reports_nothing_extra_and_leaves_no_file(ctx):
-    (ctx.workspace / "test_w.py").write_text(TESTS.split("def test_hang", maxsplit=1)[0])
+def test_a_filtered_run_gets_the_failure_cause_without_a_rerun(ctx):
+    """`| tail -1` hides why test_bad failed; the block names the error and where."""
+    (ctx.workspace / "test_w.py").write_text(
+        TESTS.split("def test_hang", maxsplit=1)[0].replace(
+            "assert False", "assert 1 + 1 == 3, 'math broke'"
+        )
+    )
     ctx.test_watch = PytestWatch.create(ctx.session_dir)
     result = asyncio.run(
+        ShellTool(ctx.shell).run(
+            {
+                "command": f"{PY} -m pytest -q -p no:cacheprovider test_w.py 2>&1 | tail -1",
+                "timeout": 120000,
+            },
+            ctx,
+        )
+    )
+    text = result.content
+    assert "[KaroX pytest: exit 1; 1 passed, 1 failed]" in text, text
+    assert "test_w.py::test_bad" in text
+    assert "math broke" in text
+    assert "test_w.py:9" in text
+    assert not list((ctx.session_dir / "testwatch").glob("watch-*.log"))
+
+
+def test_a_visible_cause_is_not_repeated_and_a_passing_run_is_silent(ctx):
+    (ctx.workspace / "test_w.py").write_text(TESTS.split("def test_hang", maxsplit=1)[0])
+    ctx.test_watch = PytestWatch.create(ctx.session_dir)
+    shown = asyncio.run(
         ShellTool(ctx.shell).run(
             {"command": f"{PY} -m pytest -q -p no:cacheprovider test_w.py", "timeout": 120000},
             ctx,
         )
     )
-    assert "1 failed, 1 passed" in result.content
-    assert "KaroX" not in result.content
-    assert not list((ctx.session_dir / "testwatch").glob("watch-*.log"))
+    assert "(error shown above)" in shown.content, shown.content
+    (ctx.workspace / "test_w.py").write_text("def test_ok():\n    pass\n")
+    passing = asyncio.run(
+        ShellTool(ctx.shell).run(
+            {"command": f"{PY} -m pytest -q -p no:cacheprovider test_w.py", "timeout": 120000},
+            ctx,
+        )
+    )
+    assert "KaroX" not in passing.content
+
+
+def test_the_block_carries_the_baseline_status(ctx):
+    import subprocess
+
+    (ctx.workspace / "lib.py").write_text("def sub(a, b):\n    return a - b\n")
+    (ctx.workspace / "test_w.py").write_text(
+        "from lib import sub\n\n\ndef test_sub():\n    assert sub(3, 1) == 2\n"
+    )
+    for args in (
+        ["init", "-q"],
+        ["add", "."],
+        ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "base"],
+    ):
+        subprocess.run(["git", *args], cwd=ctx.workspace, check=True, capture_output=True)
+    from karox6.tools.baseline import Baseline
+
+    ctx.baseline = Baseline.snapshot(ctx.workspace, ctx.session_dir, ctx.shell)
+    ctx.test_watch = PytestWatch.create(ctx.session_dir)
+    (ctx.workspace / "lib.py").write_text("def sub(a, b):\n    return b - a\n")
+    result = asyncio.run(
+        ShellTool(ctx.shell).run(
+            {
+                "command": f"{PY} -m pytest -q -p no:cacheprovider test_w.py 2>&1 | tail -1",
+                "timeout": 120000,
+            },
+            ctx,
+        )
+    )
+    assert "test_w.py::test_sub | passed before this session's changes" in result.content
+    assert "re-ran these failing tests" not in result.content  # one block, not two
 
 
 def test_progress_from_a_watch_file(tmp_path):
@@ -161,6 +223,124 @@ def test_a_foreground_command_moves_to_the_background_on_a_hung_test(ctx, monkey
     result, took = asyncio.run(scenario())
     assert took < 60, took
     assert "moved to background job" in result.content
-    assert "stopped waiting early" in result.content
+    assert "KaroX stopped waiting" in result.content
     assert "test_w.py::test_hang" in result.content
     assert result.meta.get("timed_out") is True
+
+
+def _commit(workspace):
+    import subprocess
+
+    for args in (
+        ["init", "-q"],
+        ["add", "."],
+        ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "base"],
+    ):
+        subprocess.run(["git", *args], cwd=workspace, check=True, capture_output=True)
+
+
+def _run(ctx, command):
+    return asyncio.run(ShellTool(ctx.shell).run({"command": command, "timeout": 120000}, ctx))
+
+
+def test_the_baseline_runs_with_the_commands_own_options(ctx):
+    """`-W error` makes a warning test fail before the change too: re-run without it, the
+    test would pass and the block would call the failure new."""
+    from karox6.tools.baseline import Baseline
+
+    (ctx.workspace / "test_w.py").write_text(
+        "import warnings\n\n\ndef test_warns():\n    warnings.warn('old warning')\n"
+    )
+    (ctx.workspace / "lib.py").write_text("X = 1\n")
+    _commit(ctx.workspace)
+    ctx.baseline = Baseline.snapshot(ctx.workspace, ctx.session_dir, ctx.shell)
+    ctx.test_watch = PytestWatch.create(ctx.session_dir)
+    (ctx.workspace / "lib.py").write_text("X = 2\n")
+    result = _run(ctx, f"{PY} -m pytest -q -p no:cacheprovider -W error test_w.py | tail -1")
+    assert "test_w.py::test_warns | failed before this session's changes too" in result.content, (
+        result.content
+    )
+
+
+def test_a_test_file_untracked_at_the_start_is_not_called_new(ctx):
+    from karox6.tools.baseline import Baseline
+
+    (ctx.workspace / "lib.py").write_text("X = 1\n")
+    _commit(ctx.workspace)
+    (ctx.workspace / "test_w.py").write_text("def test_x():\n    assert False\n")  # untracked
+    ctx.baseline = Baseline.snapshot(ctx.workspace, ctx.session_dir, ctx.shell)
+    ctx.test_watch = PytestWatch.create(ctx.session_dir)
+    result = _run(ctx, f"{PY} -m pytest -q -p no:cacheprovider test_w.py | tail -1")
+    assert "test_w.py::test_x | not checked against" in result.content, result.content
+    assert "not in the code before" not in result.content
+
+
+def test_a_run_killed_before_its_summary_says_so(ctx):
+    """`timeout 60 pytest ... | tail -1` hides exit 124; a killed pytest writes no summary."""
+    (ctx.workspace / "test_w.py").write_text(
+        "import os\n\n\ndef test_ok():\n    pass\n\n\n"
+        "def test_bad():\n    assert False\n\n\ndef test_dies():\n    os._exit(3)\n"
+    )
+    ctx.test_watch = PytestWatch.create(ctx.session_dir)
+    result = _run(ctx, f"{PY} -m pytest -q -p no:cacheprovider test_w.py 2>&1 | tail -1")
+    text = result.content
+    assert "[KaroX: pytest did not finish (killed or crashed before its summary)" in text, text
+    assert "2 tests finished, 1 failed (test_w.py::test_bad)" in text
+    assert "it was in test_w.py::test_dies" in text
+
+
+def test_only_the_last_of_several_pytest_runs_is_reported(ctx):
+    (ctx.workspace / "test_a.py").write_text("def test_a():\n    assert 1 == 2, 'first run'\n")
+    (ctx.workspace / "test_b.py").write_text("def test_b():\n    assert 1 == 3, 'second run'\n")
+    ctx.test_watch = PytestWatch.create(ctx.session_dir)
+    base = f"{PY} -m pytest -q -p no:cacheprovider"
+    result = _run(ctx, f"{base} test_a.py > /dev/null; {base} test_b.py | tail -1")
+    text = result.content
+    assert "[KaroX last of these pytest runs: exit 1; 0 passed, 1 failed]" in text, text
+    assert "second run" in text
+    assert "first run" not in text
+
+
+def test_a_group_names_each_status_it_holds():
+    from karox6.tools.testwatch import Cause, RunReport, report_block
+
+    causes = [Cause(f"t.py::test_{n}", "call", "t.py:1", "boom here") for n in "ab"]
+    report = RunReport(".", causes, {"passed": 0, "failed": 2, "exit": 1})
+    mixed = report_block(report, "", {"t.py::test_b": "pass"})
+    assert "1 not checked against the code before this session's changes" in mixed, mixed
+    assert "1 passed before this session's changes" in mixed
+    same = report_block(report, "", {"t.py::test_a": "fail", "t.py::test_b": "fail"})
+    assert "| all failed before this session's changes too" in same, same
+
+
+def test_pytest_options_keep_what_can_change_an_outcome():
+    from karox6.tools.baseline import pytest_options
+
+    command = (
+        "cd sub && python -m pytest -xvs -q -k 'not slow' -n 4 -c ci.ini -o a=b --tb=short "
+        "-W error --reactor none tests/test_x.py::test_y --deselect t.py::z -p no:randomly "
+        "2>&1 | tail -5"
+    )
+    assert pytest_options(command) == [
+        "-c", "ci.ini", "-o", "a=b", "-W", "error", "--reactor", "none", "-p", "no:randomly",
+    ]  # fmt: skip
+    assert pytest_options("pytest --strict-markers tests/") == ["--strict-markers"]
+    assert pytest_options("pytest -m 'unclosed") is None
+
+
+def test_options_that_cannot_be_told_apart_give_no_claim():
+    from karox6.tools.baseline import pytest_options
+
+    assert pytest_options("pytest -qc ci.ini tests") is None
+    assert pytest_options("pytest a.py; pytest b.py") is None
+    assert pytest_options("PYTEST_ADDOPTS='-W error' pytest t.py") is None
+
+
+def test_a_pytest_left_running_in_the_background_is_not_called_killed(ctx):
+    (ctx.workspace / "test_w.py").write_text(
+        "import time\n\n\ndef test_slow():\n    time.sleep(8)\n"
+    )
+    ctx.test_watch = PytestWatch.create(ctx.session_dir)
+    command = f"{PY} -m pytest -q -p no:cacheprovider test_w.py > out.log 2>&1 & sleep 4"
+    result = _run(ctx, command)
+    assert "did not finish" not in result.content, result.content

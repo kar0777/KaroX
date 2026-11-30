@@ -9,7 +9,6 @@ Tool contract follows DSH's bash/pwsh tools (MIT, see THIRD_PARTY_NOTICES.md).
 
 from __future__ import annotations
 
-import contextlib
 import os
 import re
 import shutil
@@ -24,6 +23,7 @@ from karox6.tools import testwatch
 from karox6.tools.base import ApprovalRequest, ToolContext, ToolResult
 from karox6.tools.danger import check_command
 from karox6.tools.proc import ProcessRun, silence_note
+from karox6.tools.testnotes import finished_notes
 from karox6.tools.testwatch import hang_note, watch_wait
 
 DEFAULT_TIMEOUT_MS = 120_000
@@ -244,10 +244,12 @@ class ShellTool:
             # would otherwise count the same logs and share this log and script file.
             log_dir.mkdir(parents=True, exist_ok=True)
             log_path.touch()
-            junit = (
-                ctx.baseline.junit_env(command, ctx.env, cwd) if ctx.baseline is not None else None
-            )
             watch = ctx.test_watch.env(command, ctx.env) if ctx.test_watch is not None else None
+            junit = (  # the watch names the failing tests itself
+                ctx.baseline.junit_env(command, ctx.env, cwd)
+                if ctx.baseline is not None and watch is None
+                else None
+            )
             extra = {**(junit[0] if junit else {}), **(watch[0] if watch else {})}
             run = await ProcessRun.start(
                 self.shell.argv(command, script=log_path.with_suffix(".sh")),
@@ -322,18 +324,10 @@ class ShellTool:
         if spill is not None:
             meta["spill_path"] = str(spill)
         body = inline if inline.endswith("\n") or not inline else inline + "\n"
-        if finished and ctx.test_watch is not None and run.watch is not None:
-            if failed_load := ctx.test_watch.load_failed(text):
-                marker += "\n" + failed_load
-            if not run.active:
-                with contextlib.suppress(OSError):
-                    run.watch.unlink(missing_ok=True)
-        if finished and ctx.baseline is not None:
-            note = await ctx.baseline.annotate(
-                command, text, ctx.env, ctx.deadline, cwd, junit=run.junit
-            )
-            if note:
-                marker += "\n" + note
+        if finished:
+            note, used = await finished_notes(ctx, run, command, text, cwd, visible=inline)
+            marker += note
+            if used:
                 meta["baseline"] = True
         return ToolResult(f"{body}{marker}", meta=meta)
 

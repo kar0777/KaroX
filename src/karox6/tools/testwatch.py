@@ -15,6 +15,7 @@ own and turns the watch off for the session."""
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -34,7 +35,9 @@ UNSAFE = re.compile(
 LOAD_ERROR = re.compile(rf"Error importing plugin \"?{MODULE}|No module named '?{MODULE}")
 # Only the first pytest process writes: a pytest a test starts (subprocess) and xdist workers
 # inherit the environment but stay silent (xdist's controller sees its workers' tests).
-PLUGIN = '''"""Loaded into pytest by KaroX: a line per test start/finish to $KAROX_PYTEST_WATCH."""
+PLUGIN = '''"""Loaded into pytest by KaroX: test starts/finishes, failure causes and the
+totals to $KAROX_PYTEST_WATCH. Every hook swallows its own errors: it must never change a run."""
+import json
 import os
 import time
 
@@ -42,29 +45,142 @@ _PATH = None
 if os.environ.get("KAROX_PYTEST_WATCH") and not os.environ.get("KAROX_PYTEST_WATCH_OWNER"):
     _PATH = os.environ["KAROX_PYTEST_WATCH"]
     os.environ["KAROX_PYTEST_WATCH_OWNER"] = str(os.getpid())
+_COUNTS = {}
+_DEPTH = [0]  # a pytest.main() a test calls runs a nested session: it stays silent
+_OUTER = [None]
+_PATHS = {}  # running test -> its file (a node id can be relative to another directory)
+_CAUSES = [0]
+_MAX_CAUSES = 200
 
 
-def _write(line):
-    if _PATH:
+def _write(kind, payload):
+    if _PATH and _DEPTH[0] <= 1:
         try:
             with open(_PATH, "a", encoding="utf-8") as fh:
-                fh.write(line + "\\n")
-        except OSError:
+                fh.write("%s %.1f %s\\n" % (kind, time.time(), payload))
+        except Exception:
             pass
 
 
+def _short(text, limit):
+    text = " ".join(str(text).split())
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def _where(longrepr):
+    try:
+        locs = [e.reprfileloc for e in longrepr.reprtraceback.reprentries
+                if getattr(e, "reprfileloc", None) is not None]
+        own = [l for l in locs if "site-packages" not in str(l.path).replace("\\\\", "/")]
+        loc = (own or locs)[-1]
+        return "%s:%s" % (loc.path, loc.lineno)
+    except Exception:
+        try:
+            return "%s:%s" % (longrepr.reprcrash.path, longrepr.reprcrash.lineno)
+        except Exception:
+            return ""
+
+
+def _message(longrepr):
+    try:
+        text = longrepr.reprcrash.message
+    except Exception:
+        lines = [l for l in str(longrepr).splitlines() if l.strip()]
+        marked = [l[1:] for l in lines if l.startswith("E ")]
+        text = marked[-1] if marked else (lines[-1] if lines else "")
+    parts = [l.strip() for l in str(text).splitlines() if l.strip()]
+    return _short(" | ".join(parts[:3]), 240)
+
+
+def _cause(nodeid, when, longrepr):
+    _CAUSES[0] += 1
+    if _CAUSES[0] > _MAX_CAUSES:
+        return
+    _write("C", json.dumps({"id": nodeid, "when": when, "where": _where(longrepr),
+                            "msg": _message(longrepr), "path": _PATHS.get(nodeid, "")}))
+
+
+def pytest_sessionstart(session):
+    if _OUTER[0] is None:
+        _OUTER[0] = session
+        _DEPTH[0] = 1
+        _COUNTS.clear()
+        _COUNTS.update(passed=0, failed=0, errors=0, skipped=0)
+        _CAUSES[0] = 0
+        try:
+            _write("R", str(session.config.rootpath))
+            _write("P", str(os.getpid()))
+        except Exception:
+            pass
+    else:
+        _DEPTH[0] += 1
+
+
+def pytest_runtest_protocol(item, nextitem):
+    try:
+        if _DEPTH[0] == 1:
+            _PATHS[item.nodeid] = str(item.path)
+    except Exception:
+        pass
+
+
 def pytest_runtest_logstart(nodeid, location):
-    _write("S %.1f %s" % (time.time(), nodeid))
+    _write("S", nodeid)
 
 
 def pytest_runtest_logreport(report):
-    if report.failed:
-        _write("X %.1f %s" % (time.time(), report.nodeid))
+    try:
+        if _DEPTH[0] != 1:
+            return
+        if report.failed:
+            kind = "errors" if report.when in ("setup", "teardown") else "failed"
+            _COUNTS[kind] = _COUNTS.get(kind, 0) + 1
+            _write("X", report.nodeid)
+            _cause(report.nodeid, report.when, report.longrepr)
+        elif hasattr(report, "wasxfail"):  # xfailed / xpassed: pytest counts them apart
+            pass
+        elif report.when == "call" and report.passed:
+            _COUNTS["passed"] = _COUNTS.get("passed", 0) + 1
+        elif report.skipped:
+            _COUNTS["skipped"] = _COUNTS.get("skipped", 0) + 1
+    except Exception:
+        pass
+
+
+def pytest_collectreport(report):
+    try:
+        if report.failed and _DEPTH[0] == 1:
+            _COUNTS["errors"] = _COUNTS.get("errors", 0) + 1
+            _cause(report.nodeid or "(collection)", "collect", report.longrepr)
+    except Exception:
+        pass
 
 
 def pytest_runtest_logfinish(nodeid, location):
-    _write("F %.1f %s" % (time.time(), nodeid))
+    _write("F", nodeid)
+    _PATHS.pop(nodeid, None)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    if session is not _OUTER[0]:
+        _DEPTH[0] = max(_DEPTH[0] - 1, 1)
+        return
+    try:
+        _DEPTH[0] = 1
+        _write("T", json.dumps(dict(_COUNTS, exit=int(exitstatus))))
+    except Exception:
+        pass
+    _OUTER[0] = None
+    _DEPTH[0] = 0
 '''
+STATUS = {
+    "fail": "failed before this session's changes too",
+    "pass": "passed before this session's changes",
+    "absent": "not in the code before this session's changes",
+    "unknown": "not checked against the code before this session's changes",
+    "skip": "skipped before this session's changes",
+}
+BLOCK_CAP = 1200
 
 
 @dataclass(slots=True)
@@ -76,8 +192,11 @@ class Progress:
     open: dict[str, float] = field(default_factory=dict)  # running test -> start time
 
 
-def read_progress(path: Path, now: float | None = None) -> Progress | None:
-    """What the watch file says so far, or None when it has no line."""
+def read_progress(
+    path: Path, now: float | None = None, *, last_session: bool = False
+) -> Progress | None:
+    """What the watch file says so far, or None when it has no line; ``last_session``: only
+    what the last pytest session in it wrote."""
     try:
         text = path.read_text("utf-8", "replace")
     except OSError:
@@ -94,7 +213,9 @@ def read_progress(path: Path, now: float | None = None) -> Progress | None:
             stamp = float(at)
         except ValueError:
             continue
-        if kind == "S":
+        if kind == "R" and last_session:
+            open_, finished, failed = {}, 0, {}
+        elif kind == "S":
             open_[node] = stamp
         elif kind == "F":
             if open_.pop(node, None) is not None:
@@ -109,12 +230,197 @@ def read_progress(path: Path, now: float | None = None) -> Progress | None:
     return Progress(finished, list(failed), running, running_s, open_)
 
 
+@dataclass(slots=True)
+class Cause:
+    id: str
+    when: str
+    where: str
+    msg: str
+    path: str = ""  # the test's file, when the plugin saw the item run
+
+
+@dataclass(slots=True)
+class RunReport:
+    rootdir: str | None
+    causes: list[Cause]
+    totals: dict[str, int] | None  # None: the session did not finish (killed, crashed)
+    sessions: int = 1  # pytest sessions in the file; the report is the last one's
+    pid: int | None = None  # the last session's pytest process
+
+
+def read_report(path: Path) -> RunReport | None:
+    """The last pytest session's failure causes and totals (``pytest a || pytest b`` writes
+    two), or None without any line."""
+    try:
+        text = path.read_text("utf-8", "replace")
+    except OSError:
+        return None
+    rootdir: str | None = None
+    causes: list[Cause] = []
+    totals: dict[str, int] | None = None
+    sessions = 0
+    pid: int | None = None
+    for line in text.splitlines():
+        kind, _, rest = line.partition(" ")
+        payload = rest.partition(" ")[2]
+        try:
+            if kind == "R":
+                rootdir, causes, totals, sessions = payload, [], None, sessions + 1
+                pid = None
+            elif kind == "P":
+                pid = int(payload)
+            elif kind == "C":
+                data = json.loads(payload)
+                if isinstance(data, dict):
+                    fields = [str(data.get(k) or "") for k in ("id", "when", "where", "msg")]
+                    if fields[0] and fields[1]:
+                        nid, when, where, msg = fields
+                        path_ = str(data.get("path") or "")
+                        causes.append(Cause(nid, when, where, msg, path_))
+            elif kind == "T":
+                data = json.loads(payload)
+                if isinstance(data, dict) and "exit" in data:
+                    totals = {str(k): int(v) for k, v in data.items()}
+        except (ValueError, TypeError, AttributeError, OverflowError):
+            continue
+    if rootdir is None and not causes and totals is None:
+        return None
+    return RunReport(rootdir, causes, totals, max(sessions, 1), pid)
+
+
+def _alive(pid: int) -> bool | None:
+    """Whether process ``pid`` runs; None when that cannot be told."""
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined,unused-ignore]
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            handle = kernel32.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
+            if not handle:
+                return False if ctypes.get_last_error() == 87 else None  # 87: no such pid
+            try:
+                code = wintypes.DWORD()
+                if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                    return None
+                return code.value == 259  # STILL_ACTIVE
+            finally:
+                kernel32.CloseHandle(handle)
+        except (OSError, AttributeError, ValueError):
+            return None
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return None
+    return True
+
+
+def _visible(msg: str, output: str) -> bool:
+    """Whether the output the model sees already carries every line of this error."""
+    parts = [p.strip().removesuffix("...").strip() for p in msg.split(" | ")]
+    if sum(len(p) for p in parts) < 8:  # too short to tell one error from another
+        return False
+    seen = " ".join(output.split())
+    return all(p in seen for p in parts if p)
+
+
+def report_block(report: RunReport, output: str, statuses: dict[str, str]) -> str:
+    """One compact block after a finished pytest run with failures: totals, then each
+    distinct cause once (the error and where it was raised, unless the output already shows
+    it) with the tests that share it and, with the baseline check, how they did before this
+    session's changes. ``statuses`` maps cause ids to pass | fail | absent | skip."""
+    t = report.totals
+    if t is None or not report.causes:
+        return ""
+    last = "last of these pytest runs" if report.sessions > 1 else "pytest"
+    head = f"[KaroX {last}: exit {t.get('exit', '?')}; {t.get('passed', 0)} passed"
+    head += f", {t.get('failed', 0)} failed"
+    if t.get("errors"):
+        head += f", {t['errors']} errors"
+    groups: dict[tuple[str, str], list[Cause]] = {}
+    for cause in report.causes:
+        groups.setdefault((cause.when, cause.msg), []).append(cause)
+    lines = [head + "]"]
+    shown = 0
+    for (when, msg), members in groups.items():
+        first = members[0]
+        label = first.id + (f" (+{len(members) - 1} more, same error)" if len(members) > 1 else "")
+        if when not in ("call", "collect"):
+            label += f" [in {when}]"
+        if statuses:
+            kinds = [statuses.get(m.id) or "unknown" for m in members]
+            kinds = [k if k in STATUS else "unknown" for k in kinds]
+            if len(set(kinds)) == 1 and len(members) == 1:
+                label += f" | {STATUS[kinds[0]]}"
+            elif len(set(kinds)) == 1:
+                label += f" | all {STATUS[kinds[0]]}"
+            else:
+                label += " | " + ", ".join(
+                    f"{kinds.count(k)} {STATUS[k]}" for k in dict.fromkeys(kinds)
+                )
+        detail = (
+            "  (error shown above)"
+            if _visible(msg, output)
+            else f"  {first.where}: {msg}".rstrip(": ")
+        )
+        block = "\n".join([*lines, label, detail])
+        if len(block) > BLOCK_CAP - 40:  # room for the "more" line
+            break
+        lines += [label, detail]
+        shown += 1
+    if shown < len(groups):
+        lines.append(f"(+{len(groups) - shown} more distinct errors)")
+    return "\n" + "\n".join(lines)
+
+
+def repo_id(report: RunReport, cause: Cause, root: Path) -> str | None:
+    """The cause's node id from the repository top level: its file as the plugin saw it run,
+    else (xdist workers run it elsewhere) the id's file under pytest's rootdir."""
+    file, sep, rest = cause.id.partition("::")
+    if cause.path:
+        target = Path(cause.path)
+    elif report.rootdir is not None:
+        target = Path(report.rootdir) / file
+    else:
+        return None
+    try:
+        rel = target.resolve().relative_to(root.resolve())
+    except (ValueError, OSError):
+        return None
+    return rel.as_posix() + sep + rest
+
+
+def unfinished_block(path: Path, report: RunReport | None) -> str:
+    """A pytest session that started but never wrote its totals: the run was killed (a
+    `timeout`, a crash) before pytest could say so; a pipe to `tail` hides even that."""
+    if report is None or report.totals is not None or report.rootdir is None:
+        return ""
+    if report.pid is None or _alive(report.pid) is not False:
+        return ""  # `pytest > log &`: the shell is done, pytest may still run
+    head = "[KaroX: pytest did not finish (killed or crashed before its summary)"
+    progress = read_progress(path, last_session=True)
+    if progress is None:
+        return f"\n{head}; no test finished.]"
+    text = f"{head}; {progress.finished} tests finished"
+    if progress.failed:
+        shown = ", ".join(progress.failed[:3])
+        more = f" (+{len(progress.failed) - 3} more)" if len(progress.failed) > 3 else ""
+        text += f", {len(progress.failed)} failed ({shown}{more})"
+    if progress.running:
+        text += f"; it was in {progress.running}"
+    return f"\n{text}.]"
+
+
 def describe(progress: Progress) -> str:
     """One sentence for the model."""
     text = f" pytest so far: {progress.finished} tests finished"
     if progress.failed:
-        shown = ", ".join(progress.failed[:5])
-        more = f" (+{len(progress.failed) - 5} more)" if len(progress.failed) > 5 else ""
+        shown = ", ".join(progress.failed[:3])
+        more = f" (+{len(progress.failed) - 3} more)" if len(progress.failed) > 3 else ""
         text += f", {len(progress.failed)} failed ({shown}{more})"
     if progress.running:
         text += f"; now in {progress.running} for {int(progress.running_s)} s"
@@ -122,12 +428,11 @@ def describe(progress: Progress) -> str:
 
 
 def hang_note(progress: Progress) -> str:
-    """Why KaroX stopped waiting: the hung test, what the run did before it, the choices."""
+    """Why KaroX stopped waiting: the test that has not finished and the run so far."""
     return (
-        f"\n[KaroX stopped waiting early: one test has run for {int(progress.running_s)} s."
-        f"{describe(progress)} The command keeps running as a background job: wait again "
-        "to let it finish, or job_kill it and rerun without that test (--deselect <id>); "
-        "tests like it may hang too (-k can skip them by name).]"
+        f"\n[KaroX stopped waiting: {progress.running} has run for "
+        f"{int(progress.running_s)} s without finishing.{describe(progress)} The command "
+        "keeps running in the background.]"
     )
 
 

@@ -71,6 +71,91 @@ JUNIT_OFF = re.compile(
 CONFIG_FILES = ("pytest.ini", ".pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini")
 MAX_IDS = 30
 RUN_TIMEOUT_S = 90.0
+# The user's pytest options that select, stop, report or parallelise a run: the re-run names
+# its tests itself and reads its own report. Every other option (`-c ci.ini`, `-o x=y`,
+# `-p plugin`, `--reactor=none`) can change an outcome and is passed on.
+DROP_OPTIONS = {
+    "-k", "-m", "-x", "-q", "-v", "-s", "-l", "-n", "-r", "--exitfirst", "--maxfail",
+    "--lf", "--last-failed", "--ff", "--failed-first", "--nf", "--new-first", "--sw",
+    "--stepwise", "--stepwise-skip", "--tb", "--verbose", "--quiet", "--deselect", "--ignore",
+    "--ignore-glob", "--co", "--collect-only", "--junitxml", "--junit-xml", "--durations",
+    "--durations-min", "--numprocesses", "--dist", "--color", "--code-highlight", "--pdb",
+    "--trace", "--html", "--json-report", "--json-report-file", "--basetemp", "--cache-clear",
+    "--log-file", "--capture", "--no-header", "--no-summary", "--showlocals", "--report-log",
+    "--result-log", "--maxprocesses", "--looponfail", "-f",
+}  # fmt: skip
+TAKES_VALUE = {
+    "-k", "-m", "-p", "-c", "-o", "-n", "-W", "-r", "--tb", "--maxfail", "--deselect",
+    "--ignore", "--ignore-glob", "--rootdir", "--confcutdir", "--basetemp", "--junitxml",
+    "--junit-xml", "--cov-report", "--cov-config", "--durations", "--durations-min", "--dist",
+    "--numprocesses", "--color", "--capture", "--import-mode", "--log-level", "--log-file",
+    "--log-cli-level", "--timeout", "--ds", "--override-ini", "--config-file", "--html",
+    "--json-report-file", "--report-log", "--maxprocesses", "--pythonwarnings",
+}  # fmt: skip
+STOP_TOKENS = set("|&;<>()")
+
+
+def pytest_options(command: str, run_dir: Path | None = None) -> list[str] | None:
+    """The options of the command's pytest call that can change a test's outcome (see
+    DROP_OPTIONS); positional test paths are dropped. None when they cannot be told (two
+    pytest calls, options from PYTEST_ADDOPTS on the command line, `-qc ci.ini`).
+    ``run_dir``: where a bare word after an unknown option is checked for being a path."""
+    found = PYTEST.search(command)
+    if found is None:
+        return []
+    if len(PYTEST.findall(command)) > 1 or "PYTEST_ADDOPTS" in command:
+        return None
+    lexer = shlex.shlex(command[found.end() :], posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    try:
+        tokens = list(lexer)
+    except ValueError:  # an unclosed quote
+        return None
+    kept: list[str] = []
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        i += 1
+        if set(tok) <= STOP_TOKENS:
+            break
+        if not tok.startswith("-") or tok == "-":
+            continue  # a test path or node id
+        name = tok.split("=", 1)[0] if tok.startswith("--") else tok
+        if not tok.startswith("--") and len(tok) > 2:  # `-xvs`, `-rA`, `-kexpr`, `-n4`
+            letter = tok[:2]
+            if letter in ("-k", "-m", "-n", "-r"):
+                continue  # the value is attached
+            flags = tok[1:]
+            if any(f"-{c}" in TAKES_VALUE for c in flags[:-1]):
+                return None  # `-qcci.ini`: where the flags end is unclear
+            if f"-{flags[-1]}" in TAKES_VALUE:  # `-qc ci.ini`: the last flag takes the next word
+                return None
+            if not all(f"-{c}" in DROP_OPTIONS for c in flags):
+                kept.append(tok)
+            continue
+        value: list[str] = []
+        nxt = tokens[i] if i < len(tokens) else ""
+        usable = bool(nxt) and not set(nxt) <= STOP_TOKENS
+        if name in TAKES_VALUE and "=" not in tok:
+            if usable:
+                value, i = [nxt], i + 1
+        elif (
+            usable
+            and name.startswith("--")
+            and name not in DROP_OPTIONS
+            and "=" not in tok
+            and not nxt.startswith("-")
+            and "::" not in nxt
+            and "/" not in nxt.replace(chr(92), "/")
+            and not nxt.endswith(".py")
+            and not (run_dir is not None and (run_dir / nxt).exists())
+        ):
+            value, i = [nxt], i + 1  # an unknown option with its value: `--reactor none`
+        if name not in DROP_OPTIONS:
+            kept += [tok, *value]
+    return kept
+
+
 SKIP_DIRS = {
     ".git",
     "node_modules",
@@ -174,6 +259,7 @@ class Baseline:
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _extracting: asyncio.Future[Path | None] | None = None
     configs: dict[str, str] = field(default_factory=dict)  # run dir -> pytest config text
+    untracked: frozenset[str] = frozenset()  # untracked files at the start: not in the snapshot
 
     @classmethod
     def snapshot(cls, workspace: Path, session_dir: Path, shell: ShellInfo) -> Baseline | None:
@@ -191,7 +277,20 @@ class Baseline:
             if head is None or head.returncode != 0:
                 return None
             rev = head.stdout.decode().strip()
-        return cls(root=root, workspace=workspace, rev=rev, session_dir=session_dir, shell=shell)
+        listed = _git(root, "ls-files", "-z", "-o", "--exclude-standard", timeout=60)
+        if listed is None or listed.returncode != 0:
+            return None  # which files the snapshot lacks is unknown: no claim of absence
+        untracked = frozenset(
+            raw.decode("utf-8", "replace") for raw in listed.stdout.split(b"\0") if raw
+        )
+        return cls(
+            root=root,
+            workspace=workspace,
+            rev=rev,
+            session_dir=session_dir,
+            shell=shell,
+            untracked=untracked,
+        )
 
     async def annotate(
         self,
@@ -231,6 +330,44 @@ class Baseline:
         ids = list(dict.fromkeys(i for i in resolved if i))[:MAX_IDS]
         if not ids:
             return ""
+        started = time.monotonic()
+        found_ = await self._statuses(
+            command, run_dir, unit=unit, ids=ids, env=env, deadline=deadline
+        )
+        if found_ is None:
+            return ""
+        return self._note([found_.get(i, "") for i in ids], ids, time.monotonic() - started)
+
+    async def statuses(
+        self,
+        command: str,
+        ids: list[str],
+        env: dict[str, str],
+        deadline: float | None = None,
+        cwd: Path | None = None,
+    ) -> dict[str, str] | None:
+        """pass | fail | absent | skip | unknown on the original code for pytest node ids
+        given from the repository top level (the test watch knows them exactly)."""
+        found = PYTEST.search(command)
+        if self.broken or found is None or OWN_BASELINE.search(command) or not ids:
+            return None
+        run_dir = self._run_dir(command[: found.start()], cwd or self.workspace)
+        if run_dir is None:
+            return None
+        return await self._statuses(
+            command, run_dir, unit=None, ids=ids[:MAX_IDS], env=env, deadline=deadline
+        )
+
+    async def _statuses(
+        self,
+        command: str,
+        run_dir: Path,
+        *,
+        unit: re.Match[str] | None,
+        ids: list[str],
+        env: dict[str, str],
+        deadline: float | None,
+    ) -> dict[str, str] | None:
         key = run_dir.as_posix()
         top = run_dir
         if unit is not None:
@@ -239,6 +376,13 @@ class Baseline:
             if where:
                 top = run_dir / where.group(1).strip("'\"")
             key += "|" + top.as_posix()
+        options: list[str] = []
+        if unit is None:  # the run's own options: a test may pass only with `-c ci.ini`
+            found_options = pytest_options(command, self.root / run_dir)
+            if found_options is None:
+                return None
+            options = found_options
+            key += "|" + shlex.join(options)
         started = time.monotonic()
         async with self._lock:
             todo = [i for i in ids if (key, i) not in self.results]
@@ -247,7 +391,7 @@ class Baseline:
                 if deadline is not None:
                     budget = min(budget, deadline - time.monotonic() - 30)
                 if budget < 10:
-                    return ""
+                    return None
                 match = INTERPRETER.search(command)
                 python = next((g for g in match.groups() if g), "python") if match else "python"
                 if unit is not None:
@@ -255,12 +399,12 @@ class Baseline:
                         run_dir, top, key, todo, python=python, env=env, deadline=started + budget
                     )
                 else:
-                    done = await self._run(run_dir, todo, python, env, started + budget)
+                    done = await self._run(
+                        run_dir, todo, python, env, started + budget, key=key, options=options
+                    )
                 if not done:
-                    return ""
-        return self._note(
-            [self.results.get((key, i), "") for i in ids], ids, time.monotonic() - started
-        )
+                    return None
+        return {i: self.results.get((key, i), "unknown") for i in ids}
 
     def junit_env(
         self, command: str, env: dict[str, str], cwd: Path | None = None
@@ -400,19 +544,27 @@ class Baseline:
         return True
 
     async def _run(
-        self, run_dir: Path, ids: list[str], python: str, env: dict[str, str], deadline: float
+        self,
+        run_dir: Path,
+        ids: list[str],
+        python: str,
+        env: dict[str, str],
+        deadline: float,
+        *,
+        key: str,
+        options: list[str],
     ) -> bool:
         ready = await self._prepare(python, env, deadline)
         if ready is None:
             return False
         tree, paths = ready
-        key = run_dir.as_posix()
         left = []
         for i in ids:
-            if (tree / i.split("::", 1)[0]).is_file():
+            file = i.split("::", 1)[0]
+            if (tree / file).is_file():
                 left.append(i)
-            else:
-                self.results[(key, i)] = "absent"
+            else:  # an untracked file of the start is not in the snapshot: no claim
+                self.results[(key, i)] = "unknown" if file in self.untracked else "absent"
         # from the directory the command ran in: tests may open files relative to it
         cwd = tree / run_dir if (tree / run_dir).is_dir() else tree
         for _attempt in range(2):  # a test the change added aborts the run: drop it, run again
@@ -424,7 +576,7 @@ class Baseline:
                     f"--junitxml={(self.session_dir / 'baseline' / 'rerun.xml').as_posix()}"
                 )
             text, code = await self._pytest(
-                cwd, python, args, env=env, paths=paths, deadline=deadline
+                cwd, python, [*options, *args], env=env, paths=paths, deadline=deadline
             )
             if text is None:
                 return False

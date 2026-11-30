@@ -13,6 +13,7 @@ from typing import Any
 from karox6.context.spill import limit_output
 from karox6.tools.base import ToolContext, ToolResult
 from karox6.tools.proc import ProcessRun, clean_text, silence_note
+from karox6.tools.testnotes import finished_notes
 from karox6.tools.testwatch import Progress, hang_note, watch_wait
 
 WATCH_POLL_S = 5.0
@@ -200,17 +201,16 @@ class JobOutputTool:
         quiet = silence_note(job.run) if not text.strip() else ""
         if hung is not None:
             quiet += hang_note(hung)
-        if ctx.test_watch is not None and job.run.watch is not None and not job.run.active:
-            full_text, _ = job.run.output_text()
-            if failed_load := ctx.test_watch.load_failed(full_text):
-                quiet += "\n" + failed_load
-        if ctx.baseline is not None and not job.run.active and not job.baseline_checked:
-            job.baseline_checked = True  # the whole log once: a poll may have read the summary
+        if not job.run.active and not job.baseline_checked:
+            # the whole log once (a poll may have read the summary); an error this answer
+            # shows is not repeated. Marked after the await: a cancelled call leaves it to
+            # the next one.
             full, _ = job.run.output_text()
-            note = await ctx.baseline.annotate(
-                job.run.command, full, ctx.env, ctx.deadline, job.run.cwd, junit=job.run.junit
+            note, _used = await finished_notes(
+                ctx, job.run, job.run.command, full, job.run.cwd, visible=text
             )
-            quiet += "\n" + note if note else ""
+            job.baseline_checked = True
+            quiet += note
         return ToolResult(
             f"{body}\n[job {job.id}: {job.status}{_timing(job, ctx)}]{quiet}",
             meta={"job_id": job.id, "status": job.status},
