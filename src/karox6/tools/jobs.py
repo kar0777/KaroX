@@ -13,7 +13,7 @@ from typing import Any
 from karox6.context.spill import limit_output
 from karox6.tools.base import ToolContext, ToolResult
 from karox6.tools.proc import ProcessRun, clean_text, silence_note
-from karox6.tools.testwatch import Progress, describe
+from karox6.tools.testwatch import Progress, hang_note, watch_wait
 
 WATCH_POLL_S = 5.0
 
@@ -199,11 +199,7 @@ class JobOutputTool:
         body = text if text.strip() else "(no new output)"
         quiet = silence_note(job.run) if not text.strip() else ""
         if hung is not None:
-            quiet += (
-                f"\n[KaroX stopped waiting early: one test has run for {int(hung.running_s)} s."
-                f"{describe(hung)} The job keeps running: wait again to let it finish, or "
-                "job_kill it and rerun without that test (e.g. --deselect <id>).]"
-            )
+            quiet += hang_note(hung)
         if ctx.test_watch is not None and job.run.watch is not None and not job.run.active:
             full_text, _ = job.run.output_text()
             if failed_load := ctx.test_watch.load_failed(full_text):
@@ -224,17 +220,9 @@ class JobOutputTool:
 async def _wait(job: Job, ctx: ToolContext, limit_s: float) -> Progress | None:
     """Wait until the job settles or ``limit_s`` passes; with the test watch on, come back
     early (once per test) when one test of its pytest run has hung."""
-    watch, path = ctx.test_watch, job.run.watch
-    if watch is None or path is None:
-        await job.run.settle(limit_s)
-        return None
-    end = time.monotonic() + limit_s
-    while (left := end - time.monotonic()) > 0:
-        if await job.run.settle(min(left, WATCH_POLL_S)):
-            return None
-        if (progress := watch.stuck(path, job.run.watch_reported)) is not None:
-            return progress
-    return None
+    path = job.run.watch if ctx.test_watch is not None else None
+    _, hung = await watch_wait(job.run.settle, path, job.run.watch_reported, limit_s, WATCH_POLL_S)
+    return hung
 
 
 def _timing(job: Job, ctx: ToolContext) -> str:

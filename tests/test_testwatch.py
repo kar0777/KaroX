@@ -137,3 +137,30 @@ def test_a_pytest_started_by_a_test_does_not_write(ctx):
     assert [line.split(" ", 2)[2] for line in lines if line.startswith("S")] == [
         "test_outer.py::test_runs_inner"
     ]
+
+
+def test_a_foreground_command_moves_to_the_background_on_a_hung_test(ctx, monkeypatch):
+    monkeypatch.setattr(testwatch, "HANG_S", 2.0)
+    monkeypatch.setattr(testwatch, "POLL_S", 0.5)
+    (ctx.workspace / "test_w.py").write_text(TESTS)
+    ctx.test_watch = PytestWatch.create(ctx.session_dir)
+
+    async def scenario():
+        t0 = time.monotonic()
+        result = await ShellTool(ctx.shell).run(
+            {
+                "command": f"{PY} -m pytest -q -p no:cacheprovider test_w.py 2>&1 | tail -1",
+                "timeout": 300000,
+            },
+            ctx,
+        )
+        took = time.monotonic() - t0
+        await ctx.jobs.shutdown()
+        return result, took
+
+    result, took = asyncio.run(scenario())
+    assert took < 60, took
+    assert "moved to background job" in result.content
+    assert "stopped waiting early" in result.content
+    assert "test_w.py::test_hang" in result.content
+    assert result.meta.get("timed_out") is True

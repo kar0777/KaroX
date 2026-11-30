@@ -19,11 +19,13 @@ import os
 import re
 import shutil
 import time
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 MODULE = "karox_pytest_watch"  # + a per-session suffix: no clash with a user's module
 HANG_S = 90.0
+POLL_S = 5.0  # how often a wait looks at the watch file
 PYTEST = re.compile(r"\b(py\.test|pytest)\b")
 UNSAFE = re.compile(
     r"PYTHONPATH|PYTEST_PLUGINS|python[\w.]*\s+-[A-Za-z]*[IE]\b|\benv\s+-i\b"
@@ -117,6 +119,36 @@ def describe(progress: Progress) -> str:
     if progress.running:
         text += f"; now in {progress.running} for {int(progress.running_s)} s"
     return text + "."
+
+
+def hang_note(progress: Progress) -> str:
+    """Why KaroX stopped waiting: the hung test, what the run did before it, the choices."""
+    return (
+        f"\n[KaroX stopped waiting early: one test has run for {int(progress.running_s)} s."
+        f"{describe(progress)} The command keeps running as a background job: wait again "
+        "to let it finish, or job_kill it and rerun without that test (--deselect <id>); "
+        "tests like it may hang too (-k can skip them by name).]"
+    )
+
+
+async def watch_wait(
+    wait: Callable[[float], Awaitable[bool]],
+    path: Path | None,
+    reported: set[tuple[str, float]],
+    limit_s: float,
+    poll_s: float,
+) -> tuple[bool, Progress | None]:
+    """``wait(limit_s)`` in slices, stopping early when a test of the run has hung:
+    (finished, the hang's progress or None)."""
+    if path is None:
+        return await wait(limit_s), None
+    end = time.monotonic() + limit_s
+    while (left := end - time.monotonic()) > 0:
+        if await wait(min(left, poll_s)):
+            return True, None
+        if (progress := PytestWatch.stuck(path, reported)) is not None:
+            return False, progress
+    return False, None
 
 
 @dataclass(slots=True)

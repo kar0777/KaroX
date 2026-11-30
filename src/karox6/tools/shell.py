@@ -14,14 +14,17 @@ import os
 import re
 import shutil
 import sys
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
 from karox6.context.spill import limit_output
+from karox6.tools import testwatch
 from karox6.tools.base import ApprovalRequest, ToolContext, ToolResult
 from karox6.tools.danger import check_command
 from karox6.tools.proc import ProcessRun, silence_note
+from karox6.tools.testwatch import hang_note, watch_wait
 
 DEFAULT_TIMEOUT_MS = 120_000
 MAX_TIMEOUT_MS = 600_000
@@ -274,7 +277,11 @@ class ShellTool:
             # A wait never outlasts the run's time limit; the command keeps running as a
             # background job, as on any timeout.
             waited_s = ctx.wait_cap_s(timeout_ms / 1000)
-            finished = await run.wait(waited_s)
+            started_wait = time.monotonic()
+            path = run.watch if ctx.test_watch is not None else None
+            finished, hung = await watch_wait(
+                run.wait, path, run.watch_reported, waited_s, testwatch.POLL_S
+            )
         except BaseException:  # the run was cancelled: the command must not outlive it
             await run.kill_on_cancel()
             raise
@@ -294,12 +301,16 @@ class ShellTool:
         else:
             job = ctx.jobs.register(run)
             job.read_offset = run.total_bytes
+            waited_s = time.monotonic() - started_wait if hung is not None else waited_s
+            waited_ms = int(waited_s * 1000)
             marker = (
-                f"[still running after {int(waited_s * 1000)} ms; moved to background job "
+                f"[still running after {waited_ms} ms; moved to background job "
                 f"{job.id}. "
                 "Use job_output to read more output or wait for it, job_kill to stop it.]"
                 f"{silence_note(run)}"
             )
+            if hung is not None:
+                marker += hang_note(hung)
             meta = {"job_id": job.id, "timed_out": True}
         inline, spill = limit_output(
             text,
