@@ -344,3 +344,15 @@
   code before" all on tests the model wrote, no "alone"/"did not finish" claim, 1 early return, correct
   (pydicom test_fetch_data_files hangs without network: the control waited 2400 s blind on the same hang).
   pool12 lines used here are no longer blind.
+- Rerun consult after tw77g (Codex gpt-6.2-sol + Gemini 4 Neon, both read every rerun): the +5 reruns were
+  noise plus counter artifacts (heredoc/sed edits and `--ignore`/`--deselect` narrowing counted as reruns);
+  real reruns 16 vs 15, no misleading block. With the fixed counter (eval_tw76 v2) all four screens agree: the
+  watch arm reruns a few more times but for far less time (seconds 1264->707, 619->296, 1138->307, 411->144):
+  it reruns the named failing tests instead of the suite. Remaining avoidable reruns: the full list of failing
+  tests or a traceback hidden by `(+N more)` / `| tail`, chained pytest runs reporting only the last one, a
+  passing run whose summary a filter hid.
+- dev78: the plugin keeps every failure's traceback and captured output; KaroX writes all failing ids plus
+  those details to a spill file and names it in the block; one block per pytest run of a compound command
+  (last 3); a one-line totals block when a filter hid pytest's summary; "(error shown above; raised at f:l)";
+  baseline budget round-robin across distinct errors. Codex review: 8 findings, 6 fixed (parallel `pytest &`
+  sharing one watch file and teardown output of passing fixtures left).

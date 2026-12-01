@@ -1,8 +1,10 @@
 """Test watch: which test a silent pytest run is in; a wait ends early on a hung test."""
 
 import asyncio
+import re
 import sys
 import time
+from pathlib import Path
 
 from karox6.tools import jobs as jobs_mod
 from karox6.tools import testwatch
@@ -96,7 +98,7 @@ def test_a_filtered_run_gets_the_failure_cause_without_a_rerun(ctx):
     assert not list((ctx.session_dir / "testwatch").glob("watch-*.log"))
 
 
-def test_a_visible_cause_is_not_repeated_and_a_passing_run_is_silent(ctx):
+def test_a_visible_cause_keeps_its_place_and_a_shown_pass_is_silent(ctx):
     (ctx.workspace / "test_w.py").write_text(TESTS.split("def test_hang", maxsplit=1)[0])
     ctx.test_watch = PytestWatch.create(ctx.session_dir)
     shown = asyncio.run(
@@ -105,7 +107,13 @@ def test_a_visible_cause_is_not_repeated_and_a_passing_run_is_silent(ctx):
             ctx,
         )
     )
-    assert "(error shown above)" in shown.content, shown.content
+    assert "(error shown above; raised at test_w.py:9)" in shown.content, shown.content
+    listed = re.search(r"reported for each: (\S+)\]", shown.content)
+    assert listed, shown.content
+    full = Path(listed.group(1)).read_text(encoding="utf-8")
+    assert "Failing tests (1):\ntest_w.py::test_bad" in full
+    assert "===== test_w.py::test_bad [call]" in full
+    assert "assert False" in full
     (ctx.workspace / "test_w.py").write_text("def test_ok():\n    pass\n")
     passing = asyncio.run(
         ShellTool(ctx.shell).run(
@@ -114,6 +122,8 @@ def test_a_visible_cause_is_not_repeated_and_a_passing_run_is_silent(ctx):
         )
     )
     assert "KaroX" not in passing.content
+    hidden = _run(ctx, f"{PY} -m pytest -q -p no:cacheprovider test_w.py > /dev/null")
+    assert "[KaroX pytest: exit 0; 1 passed, 0 failed]" in hidden.content, hidden.content
 
 
 def test_the_block_carries_the_baseline_status(ctx):
@@ -289,16 +299,18 @@ def test_a_run_killed_before_its_summary_says_so(ctx):
     assert "it was in test_w.py::test_dies" in text
 
 
-def test_only_the_last_of_several_pytest_runs_is_reported(ctx):
+def test_each_of_several_pytest_runs_is_reported(ctx):
     (ctx.workspace / "test_a.py").write_text("def test_a():\n    assert 1 == 2, 'first run'\n")
     (ctx.workspace / "test_b.py").write_text("def test_b():\n    assert 1 == 3, 'second run'\n")
     ctx.test_watch = PytestWatch.create(ctx.session_dir)
     base = f"{PY} -m pytest -q -p no:cacheprovider"
     result = _run(ctx, f"{base} test_a.py > /dev/null; {base} test_b.py | tail -1")
     text = result.content
-    assert "[KaroX last of these pytest runs: exit 1; 0 passed, 1 failed]" in text, text
+    assert "[KaroX pytest run 1 of 2: exit 1; 0 passed, 1 failed]" in text, text
+    assert "[KaroX pytest run 2 of 2: exit 1; 0 passed, 1 failed]" in text
+    assert "first run" in text
     assert "second run" in text
-    assert "first run" not in text
+    assert "the 2 failing tests" in text
 
 
 def test_a_group_names_each_status_it_holds():

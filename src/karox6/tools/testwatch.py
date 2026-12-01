@@ -51,6 +51,37 @@ _OUTER = [None]
 _PATHS = {}  # running test -> its file (a node id can be relative to another directory)
 _CAUSES = [0]
 _MAX_CAUSES = 200
+_DETAIL_BYTES = [0]
+_SHOW_CAPTURE = [True]  # --show-capture=no: captured output stays out of the file too
+_MAX_DETAIL_BYTES = 2000000
+_ITEM_CHARS = 8000
+
+
+def _detail(nodeid, when, report):
+    """The whole failure (traceback, captured output) to the details file: the model reads it
+    instead of running the tests again to see what a filtered output hid."""
+    if not _PATH or _DEPTH[0] > 1 or _DETAIL_BYTES[0] > _MAX_DETAIL_BYTES:
+        return
+    try:
+        if _DETAIL_BYTES[0] + _ITEM_CHARS * 3 > _MAX_DETAIL_BYTES:
+            _DETAIL_BYTES[0] = _MAX_DETAIL_BYTES + 1
+            with open(_PATH + ".details", "a", encoding="utf-8") as fh:
+                fh.write("[KaroX: the size limit is reached; later failures are not here]")
+            return
+        text = getattr(report, "longreprtext", "") or str(report.longrepr)
+        if len(text) > _ITEM_CHARS:
+            text = text[: _ITEM_CHARS // 4] + "\\n[...]\\n" + text[-_ITEM_CHARS * 3 // 4 :]
+        parts = ["===== %s [%s]" % (nodeid, when), text]
+        shown = _SHOW_CAPTURE[0]
+        for title, content in getattr(report, "sections", []) or []:
+            if shown and content and content.strip():
+                parts += ["----- %s -----" % title, content[-_ITEM_CHARS // 2 :]]
+        block = "\\n".join(parts) + "\\n\\n"
+        _DETAIL_BYTES[0] += len(block)
+        with open(_PATH + ".details", "a", encoding="utf-8") as fh:
+            fh.write(block)
+    except Exception:
+        pass
 
 
 def _write(kind, payload):
@@ -107,6 +138,11 @@ def pytest_sessionstart(session):
         _COUNTS.clear()
         _COUNTS.update(passed=0, failed=0, errors=0, skipped=0)
         _CAUSES[0] = 0
+        _DETAIL_BYTES[0] = 0
+        try:
+            _SHOW_CAPTURE[0] = session.config.getoption("showcapture", "all") != "no"
+        except Exception:
+            _SHOW_CAPTURE[0] = True
         try:
             _write("R", str(session.config.rootpath))
             _write("P", str(os.getpid()))
@@ -137,6 +173,7 @@ def pytest_runtest_logreport(report):
             _COUNTS[kind] = _COUNTS.get(kind, 0) + 1
             _write("X", report.nodeid)
             _cause(report.nodeid, report.when, report.longrepr)
+            _detail(report.nodeid, report.when, report)
         elif hasattr(report, "wasxfail"):  # xfailed / xpassed: pytest counts them apart
             pass
         elif report.when == "call" and report.passed:
@@ -151,7 +188,9 @@ def pytest_collectreport(report):
     try:
         if report.failed and _DEPTH[0] == 1:
             _COUNTS["errors"] = _COUNTS.get("errors", 0) + 1
+            _write("X", report.nodeid or "(collection)")
             _cause(report.nodeid or "(collection)", "collect", report.longrepr)
+            _detail(report.nodeid or "(collection)", "collect", report)
     except Exception:
         pass
 
@@ -247,30 +286,34 @@ class RunReport:
     causes: list[Cause]
     totals: dict[str, int] | None  # None: the session did not finish (killed, crashed)
     sessions: int = 1  # pytest sessions in the file; the report is the last one's
-    pid: int | None = None  # the last session's pytest process
+    pid: int | None = None  # the session's pytest process
+    failed_ids: list[str] = field(default_factory=list)  # every failing test (no cap)
 
 
-def read_report(path: Path) -> RunReport | None:
-    """The last pytest session's failure causes and totals (``pytest a || pytest b`` writes
-    two), or None without any line."""
+def read_reports(path: Path) -> list[RunReport]:
+    """Each pytest session's failure causes and totals, in order (``pytest a && pytest b``
+    writes two); ``sessions`` of each is their count."""
     try:
         text = path.read_text("utf-8", "replace")
     except OSError:
-        return None
-    rootdir: str | None = None
-    causes: list[Cause] = []
-    totals: dict[str, int] | None = None
-    sessions = 0
-    pid: int | None = None
+        return []
+    reports: list[RunReport] = []
+    current: RunReport | None = None
     for line in text.splitlines():
         kind, _, rest = line.partition(" ")
         payload = rest.partition(" ")[2]
         try:
             if kind == "R":
-                rootdir, causes, totals, sessions = payload, [], None, sessions + 1
-                pid = None
-            elif kind == "P":
-                pid = int(payload)
+                current = RunReport(payload, [], None)
+                reports.append(current)
+                continue
+            if current is None:
+                current = RunReport(None, [], None)
+                reports.append(current)
+            if kind == "P":
+                current.pid = int(payload)
+            elif kind == "X":
+                current.failed_ids.append(payload)
             elif kind == "C":
                 data = json.loads(payload)
                 if isinstance(data, dict):
@@ -278,16 +321,23 @@ def read_report(path: Path) -> RunReport | None:
                     if fields[0] and fields[1]:
                         nid, when, where, msg = fields
                         path_ = str(data.get("path") or "")
-                        causes.append(Cause(nid, when, where, msg, path_))
+                        current.causes.append(Cause(nid, when, where, msg, path_))
             elif kind == "T":
                 data = json.loads(payload)
                 if isinstance(data, dict) and "exit" in data:
-                    totals = {str(k): int(v) for k, v in data.items()}
+                    current.totals = {str(k): int(v) for k, v in data.items()}
         except (ValueError, TypeError, AttributeError, OverflowError):
             continue
-    if rootdir is None and not causes and totals is None:
-        return None
-    return RunReport(rootdir, causes, totals, max(sessions, 1), pid)
+    reports = [r for r in reports if r.rootdir or r.causes or r.totals is not None]
+    for r in reports:
+        r.sessions = len(reports)
+    return reports
+
+
+def read_report(path: Path) -> RunReport | None:
+    """The last pytest session's report, or None without any line."""
+    reports = read_reports(path)
+    return reports[-1] if reports else None
 
 
 def _alive(pid: int) -> bool | None:
@@ -330,19 +380,43 @@ def _visible(msg: str, output: str) -> bool:
     return all(p in seen for p in parts if p)
 
 
-def report_block(report: RunReport, output: str, statuses: dict[str, str]) -> str:
+SUMMARY = re.compile(
+    r"\b\d+ (?:passed|failed|errors?|skipped|deselected|xfailed|xpassed|warnings?)\b[^\n]*"
+    r" in \d+(?:\.\d+)?s|no tests ran in"
+)
+
+
+def _head(report: RunReport, index: int | None) -> str:
+    t = report.totals or {}
+    label = f"pytest run {index} of {report.sessions}" if index else "pytest"
+    head = f"[KaroX {label}: exit {t.get('exit', '?')}; {t.get('passed', 0)} passed"
+    head += f", {t.get('failed', 0)} failed"
+    if t.get("errors"):
+        head += f", {t['errors']} errors"
+    if t.get("skipped"):
+        head += f", {t['skipped']} skipped"
+    return head
+
+
+def report_block(
+    report: RunReport,
+    output: str,
+    statuses: dict[str, str],
+    *,
+    index: int | None = None,
+    cap: int = BLOCK_CAP,
+) -> str:
     """One compact block after a finished pytest run with failures: totals, then each
     distinct cause once (the error and where it was raised, unless the output already shows
     it) with the tests that share it and, with the baseline check, how they did before this
     session's changes. ``statuses`` maps cause ids to pass | fail | absent | skip."""
     t = report.totals
-    if t is None or not report.causes:
+    if t is None:
         return ""
-    last = "last of these pytest runs" if report.sessions > 1 else "pytest"
-    head = f"[KaroX {last}: exit {t.get('exit', '?')}; {t.get('passed', 0)} passed"
-    head += f", {t.get('failed', 0)} failed"
-    if t.get("errors"):
-        head += f", {t['errors']} errors"
+    head = _head(report, index)
+    if not report.causes:  # a run without failures: its totals only when a filter hid them
+        hidden = not SUMMARY.search(output) or report.sessions > 1
+        return f"\n{head}]" if hidden else ""
     groups: dict[tuple[str, str], list[Cause]] = {}
     for cause in report.causes:
         groups.setdefault((cause.when, cause.msg), []).append(cause)
@@ -364,13 +438,14 @@ def report_block(report: RunReport, output: str, statuses: dict[str, str]) -> st
                 label += " | " + ", ".join(
                     f"{kinds.count(k)} {STATUS[k]}" for k in dict.fromkeys(kinds)
                 )
-        detail = (
-            "  (error shown above)"
-            if _visible(msg, output)
-            else f"  {first.where}: {msg}".rstrip(": ")
-        )
+        if not _visible(msg, output):
+            detail = f"  {first.where}: {msg}".rstrip(": ")
+        elif first.where:
+            detail = f"  (error shown above; raised at {first.where})"
+        else:
+            detail = "  (error shown above)"
         block = "\n".join([*lines, label, detail])
-        if len(block) > BLOCK_CAP - 40:  # room for the "more" line
+        if len(block) > cap - 40:  # room for the "more" line
             break
         lines += [label, detail]
         shown += 1
