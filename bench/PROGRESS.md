@@ -368,3 +368,28 @@
   true, 5 "passed before" claims real regressions of small runs, no "alone"/"did not finish" claim.
   Verdict by prereg: FAIL (criterion 3). dev79: the failures-file line now says it lists the failing test
   ids one per line first (the model read "traceback and captured output" as a log, not a list).
+
+## 2026-12-02: duel12g — KaroX vs OpenCode vs Claude Code on free GLM ($0)
+- Pre-registered in prereg_duel12g.md. Setup:
+  - all three CLIs on GLM-5.3-Flash (dahl2);
+  - Claude Code reached it through a `claude-haiku-5-5` alias served by GLM;
+  - the 36 FAIR ids of the pool12 holdout. Two Codex auditors labelled the 62 unused tasks: FAIR 36, PARTIAL 7, UNFAIR 18, DISPUTED 1.
+- Stage 1 (runs 46647964698 and re-run 46689190873):
+  - The free lane was overloaded at parallel 12: 429 "model at concurrency capacity, paid accounts first".
+  - 19 of 36 tasks had a voided arm: Claude Code quits after its retries or mid-retry, OpenCode ends on a provider error, KaroX times out waiting.
+  - The voided tasks were re-run once at parallel 4: 16 of 19 came back clean.
+  - Single-attempt score on 32 valid tasks: KaroX 81%, OpenCode 69%, Claude Code 59%. Both CIs were above 0.
+- Stage 2 (run 46737452254): 2 more attempts on the 8 tasks where the arms disagreed.
+  - Stage-2 attempts only: Claude Code 10/16, OpenCode 9/16, KaroX 8/16. The stage-1 lead was selection noise (regression to the mean).
+  - Final, 31 valid tasks, 47 attempts per arm: KaroX 74.2%, OpenCode 72.0%, Claude Code 69.9%.
+  - KaroX - OC +2.2 pp, CI [-5.4, +9.7]; KaroX - CC +4.3 pp, CI [-5.4, +14.0]. **Tie** on GLM.
+- Wall time (geo mean per task, stage 1 valid tasks): KaroX/OpenCode 1.41x (slower), KaroX/CC 0.77x.
+- Clear per-task losses:
+  - 758: CC 3/3, KaroX 0/3, OC 0/3;
+  - 792: OC 3/3, KaroX 1/3.
+  - Read them only under the no-overfitting rule; judge any fix on held-out tasks.
+- Lessons:
+  - A one-attempt screen overstates leads; only the stage-2 repeats are unbiased.
+  - Run the free lane at parallel <= 4.
+  - Score CC deaths that end mid-retry as void. duel_score.py does this, plus `--voids` from trio_report and `--add` for stage-2 dirs.
+  - The Haiku follow-up is not triggered (no CI excludes 0).
