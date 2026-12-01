@@ -337,3 +337,10 @@
   alone, fail in the suite): "passed before" (re-run alone) 29 times, the model chased it 1500 s, unsolved;
   dev75's note had the same flaw. Next (dev77): check "passed before" tests alone on the current code too;
   repeat the hang return with backoff for a test already reported.
+- tw77g GLM screen (prereg_tw77g.md, run 46580115209, $0, 24 pool12 tasks seeded, dev77 --baseline-check
+  with/without --test-watch): solves 6 = 6 (pass), test seconds 5366 -> 2470 (0.46x; 0.79x without pydicom;
+  pass), same-target reruns without an edit 16 -> 21 (FAILED criterion 3; their seconds 599 -> 418), CPU
+  0.82x, peak memory 0.91x. Prereg verdict: FAIL (all three required). Hand check: 79 blocks, 27 "not in the
+  code before" all on tests the model wrote, no "alone"/"did not finish" claim, 1 early return, correct
+  (pydicom test_fetch_data_files hangs without network: the control waited 2400 s blind on the same hang).
+  pool12 lines used here are no longer blind.
