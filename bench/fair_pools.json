@@ -781,6 +781,78 @@
    "DISPUTED": [
     662
    ]
+  },
+  "pool12": {
+   "FAIR": [
+    704,
+    705,
+    707,
+    716,
+    725,
+    726,
+    730,
+    731,
+    734,
+    737,
+    742,
+    743,
+    745,
+    748,
+    753,
+    755,
+    758,
+    768,
+    771,
+    773,
+    774,
+    775,
+    776,
+    778,
+    782,
+    784,
+    788,
+    792,
+    793,
+    796,
+    797,
+    802,
+    804,
+    805,
+    806,
+    810
+   ],
+   "PARTIAL": [
+    733,
+    739,
+    741,
+    754,
+    763,
+    790,
+    794
+   ],
+   "UNFAIR": [
+    701,
+    702,
+    703,
+    710,
+    711,
+    712,
+    728,
+    732,
+    736,
+    738,
+    744,
+    759,
+    762,
+    779,
+    785,
+    787,
+    798,
+    800
+   ],
+   "DISPUTED": [
+    757
+   ]
   }
  },
  "pool0_rule": "2026-11-26: tasks 13-73 (night_tasks, an old KaroX 5 dev/tuning pool: NOT a holdout). Two blind auditors with the same prompt: SWE-2.1 Max (lenient: 8/12 vs Neon on calibration) and Codex gpt-6.2-sol (11/12). FAIR only if both say FAIR; UNFAIR if neither says FAIR and one says UNFAIR; FAIR vs UNFAIR = DISPUTED. Raw labels: bench/fair_audit/pool0.json",
