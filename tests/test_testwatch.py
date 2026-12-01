@@ -108,7 +108,7 @@ def test_a_visible_cause_keeps_its_place_and_a_shown_pass_is_silent(ctx):
         )
     )
     assert "(error shown above; raised at test_w.py:9)" in shown.content, shown.content
-    listed = re.search(r"reported for each: (\S+)\]", shown.content)
+    listed = re.search(r"\[KaroX: (\S+) lists the 1 failing test ids", shown.content)
     assert listed, shown.content
     full = Path(listed.group(1)).read_text(encoding="utf-8")
     assert "Failing tests (1):\ntest_w.py::test_bad" in full
@@ -310,7 +310,7 @@ def test_each_of_several_pytest_runs_is_reported(ctx):
     assert "[KaroX pytest run 2 of 2: exit 1; 0 passed, 1 failed]" in text
     assert "first run" in text
     assert "second run" in text
-    assert "the 2 failing tests" in text
+    assert "lists the 2 failing test ids" in text
 
 
 def test_a_group_names_each_status_it_holds():

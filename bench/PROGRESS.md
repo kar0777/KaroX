@@ -356,3 +356,15 @@
   (last 3); a one-line totals block when a filter hid pytest's summary; "(error shown above; raised at f:l)";
   baseline budget round-robin across distinct errors. Codex review: 8 findings, 6 fixed (parallel `pytest &`
   sharing one watch file and teardown output of passing fixtures left).
+- tw78h Haiku check (prereg_tw78h.md, run 46617536503, $0.32 + $0.42 = $0.73, 24 fresh pool12 tasks; 801 lost
+  in both arms: its artifact upload failed on a `<` in a baseline-tree path -> 23 pairs; 0 usage-limit errors):
+  solves 6 = 6; test seconds incl. job waits 3761 -> 2938 (0.78x; pass), bash-only pytest seconds 1496 ->
+  2236 (1.49x: the watch arm runs more, shorter pytest commands, 52 -> 72; the control waited 2079 s on one
+  nilearn job vs 503 s); same-target rerun seconds 1 -> 445 (criterion 3 FAILED by one briefcase rerun: the
+  model reran the whole suite to sort the 73 failing ids into a file although the block named the dev78
+  failures file). Prereg v2 counter (buggy: dropped runs with `sed` in the pipe) gave 0 = 0; v3 counter
+  (eval_tw76.py: pytest as a path part is no run, an edit in the same command before pytest counts) is used
+  from here on. CPU 0.55x, peak memory 1.11x, cost 1.31x. Hand check: 6 "not in the code before" claims all
+  true, 5 "passed before" claims real regressions of small runs, no "alone"/"did not finish" claim.
+  Verdict by prereg: FAIL (criterion 3). dev79: the failures-file line now says it lists the failing test
+  ids one per line first (the model read "traceback and captured output" as a log, not a list).

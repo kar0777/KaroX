@@ -143,8 +143,8 @@ def _failures_file(ctx: ToolContext, watch: Path, reports: list[RunReport]) -> s
     finally:
         _forget(details)
     return (
-        f"\n[KaroX: the {len(failing)} failing tests with the traceback and captured output "
-        f"pytest reported for each: {target}]"
+        f"\n[KaroX: {target} lists the {len(failing)} failing test ids, one per line, then "
+        "the traceback and captured output pytest reported for each]"
     )
 
 
