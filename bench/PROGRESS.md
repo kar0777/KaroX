@@ -393,3 +393,13 @@
   - Run the free lane at parallel <= 4.
   - Score CC deaths that end mid-retry as void. duel_score.py does this, plus `--voids` from trio_report and `--add` for stage-2 dirs.
   - The Haiku follow-up is not triggered (no CI excludes 0).
+- Speed gap vs OpenCode (duel12g data, $0 analysis; scripts/tool_mix.py in bench-data):
+  - Model time is 13.6 h vs 10.1 h. The gap is in the model, not the tools: test seconds are equal (3473 vs 3412) and tool time is lower for KaroX.
+  - Generation speed is equal (44 vs 46 tok/s), and narration is equal (57 vs 63 chars per step).
+  - KaroX does more, per task:
+    - +16% calls;
+    - tool arguments +25% per step (bigger heredoc probe scripts: `python -` 208 vs 99, `timeout ...` 161 vs 32);
+    - +2.6 test runs and +1.8 searches;
+    - a longer edit-iterate loop: median 18.5 vs 12 steps between the first and the last edit.
+  - Only 24 self-run `git stash` baseline checks were seen.
+  - These are behaviour (prompt) costs that bought no solves on GLM. V1 showed that cutting verification loses solves, so any fix needs an A/B on a dev pool (pool12 is now a dev pool) and a fresh holdout.
