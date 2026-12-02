@@ -403,3 +403,11 @@
     - a longer edit-iterate loop: median 18.5 vs 12 steps between the first and the last edit.
   - Only 24 self-run `git stash` baseline checks were seen.
   - These are behaviour (prompt) costs that bought no solves on GLM. V1 showed that cutting verification loses solves, so any fix needs an A/B on a dev pool (pool12 is now a dev pool) and a fresh holdout.
+
+## 2026-12-02: cm12g — `--code-mode` on/off, free GLM (prereg_cm12g.md): FAIL, cancelled early
+- Wheel dev78, 18 of 36 tasks done when stopped (run 46809622819).
+- Solves 14 = 14; 4 flips (2 each way).
+- Wall time geo-mean 1.15x (slower); model calls 1.05x.
+- The flag reached the arm: run_code was offered, and the first request is ~600 tokens bigger. GLM-5.3-Flash called it 0 times in 883 tool calls, so code mode cannot cut steps on this model. Cancelled because further tasks cannot change that.
+- Step economy must come from the default tools and prompt, not from an extra tool the model ignores.
+- Losses on 758 and 792 (duel12g) were checked: hidden-test specifics (exact SQL form; Django class layout), no general cause. One pattern: KaroX's diffs on 792 were 60-177 lines vs OpenCode's 44-64 (bigger changes, more steps).
