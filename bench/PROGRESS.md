@@ -421,3 +421,17 @@
 - Result: 96 tasks, night ids 811-906 (bench commit 80d368a). `pool13_frozen.json` holds the ids.
 - Blind audit by two Codex auditors (gpt-6.2-sol + gpt-6.1-sol; cx re-ran 903 and 905 it had skipped): FAIR 45, PARTIAL 24, UNFAIR 26, DISPUTED 1 (`fair_audit/pool13.json`, `fair_pools.json`).
 - Rule: the 45 FAIR ids stay blind and are only used to confirm a candidate already chosen on the dev pool (pool12).
+
+## 2026-12-02: rr12g — `--replay-reasoning none` vs default `turn`, free GLM (prereg_rr12g.md): FAIL
+- Run 46853301394, wheel dev79, 33 valid of 36 dev tasks.
+- Without replay:
+  - solves 22 vs 23;
+  - wall time geo-mean 1.26x (slower);
+  - model calls 1.81x; input 2.6x; model time 11.2 h vs 7.5 h;
+  - reasoning tokens 1.3x higher in total, although lower per call.
+- Without its earlier thoughts the model re-derives context with many more steps. The early 9-task view (geo 0.87) was noise.
+- Replaying reasoning is a real saving: keep `turn` as the default.
+- Speed levers ruled out so far:
+  - code mode (GLM never calls run_code);
+  - dropping the reasoning replay.
+- The remaining gap vs OpenCode is behavioural (more test runs, probes and searches); see the duel12g analysis.
