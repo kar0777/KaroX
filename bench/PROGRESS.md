@@ -411,3 +411,13 @@
 - The flag reached the arm: run_code was offered, and the first request is ~600 tokens bigger. GLM-5.3-Flash called it 0 times in 883 tool calls, so code mode cannot cut steps on this model. Cancelled because further tasks cannot change that.
 - Step economy must come from the default tools and prompt, not from an extra tool the model ignores.
 - Losses on 758 and 792 (duel12g) were checked: hidden-test specifics (exact SQL form; Django class layout), no general cause. One pattern: KaroX's diffs on 792 were 60-177 lines vs OpenCode's 44-64 (bigger changes, more steps).
+
+## 2026-12-02: pool13 built and audited — fresh blind holdout ($0)
+- collect_fresh windows (bench repo data/candidates20-22.json):
+  - 2026-11-24..12-02: 72 candidates, 43 valid;
+  - 2025-10-10..11-10: 72 candidates, 29 valid;
+  - 2025-09-10..10-10: 64 candidates, 24 valid.
+  - RED/GREEN validation: runs 46836127317, 46841163900, 46841176065.
+- Result: 96 tasks, night ids 811-906 (bench commit 80d368a). `pool13_frozen.json` holds the ids.
+- Blind audit by two Codex auditors (gpt-6.2-sol + gpt-6.1-sol; cx re-ran 903 and 905 it had skipped): FAIR 45, PARTIAL 24, UNFAIR 26, DISPUTED 1 (`fair_audit/pool13.json`, `fair_pools.json`).
+- Rule: the 45 FAIR ids stay blind and are only used to confirm a candidate already chosen on the dev pool (pool12).
