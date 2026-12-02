@@ -435,3 +435,24 @@
   - code mode (GLM never calls run_code);
   - dropping the reasoning replay.
 - The remaining gap vs OpenCode is behavioural (more test runs, probes and searches); see the duel12g analysis.
+
+## 2026-12-02: strategy review + blind acceptance-oracle audit (prereg_oracle_audit.md) — gate FAIL on pool12
+- Multi-agent strategy review: Codex gpt-6.2-sol, Gemini 4 Neon and Devin SWE-2.1, then a hostile Codex critique.
+  - All agree: the plateau is architectural. On Haiku the frontier is the ~25% of FAIR tasks no CLI solves.
+  - First bet: an executable, patch-blind acceptance oracle.
+- Audit ($0): a KaroX dev79 child on GLM writes the suite from the task plus HEAD only; it is graded model-less on archived final diffs.
+  - Runs: oracle12 46928267142 (dahl2); oracle11 46935002948 (FreeInference) + 46942516658 (dahl2).
+  - Grader: hard12.yml arms=oraclegrade.
+- **pool12** (GLM oracle on GLM diffs, the pre-registered gate):
+  - coverage 94%, recall 57.1% (CI 34-79), false flags 32.4% (CI 17-48);
+  - pooled: fails flagged 35/57, solves flagged 40/120;
+  - **FAIL** (required ≤10%; outside the redesign band).
+- **pool11** (GLM oracle on Haiku diffs, cross-model):
+  - coverage 92%, recall 50.0%, false flags 9.9%; pooled 31/62 and 16/154 (this would pass);
+  - frontier: 610, 654 and 677 flagged in 6/6 failed attempts; 627 1/6; missed 615 and 694; 658 has no suite.
+- False flags concentrate in a few tasks. There the suite asserts an exact output that the task leaves open (e.g. sqlglot-6573 "if converting to EXTRACT is correct"), so every candidate fails, correct ones included.
+- Exploratory, not pre-registered — the oracle as a selector among candidate patches:
+  - GLM, pooled over CLIs: pass@1 70.9 → 73.9 (pass@k 85.3);
+  - KaroX alone: no gain;
+  - Haiku: no headroom.
+- Decision: as specified, the oracle is not shipped as a repair trigger. The blind suite does carry the missing dimension for 3 of the 7 recoverable frontier tasks.
