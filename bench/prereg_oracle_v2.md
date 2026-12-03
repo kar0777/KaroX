@@ -74,3 +74,28 @@ The harness verifies the quote is a substring of the task or the cited line. A m
 - `oracle_applied=False` means abstain for that candidate.
 - Tasks without a suite (no oracle trial, no test file, build failure) keep all their bundle attempts in the denominators: no flag.
 - Frontier recall counts every archived attempt, unapplied ones included (as no flag).
+
+## Step 0 result (2026-12-03): M not adopted
+pool12 has 35/36 tasks graded; sympy-28662 is still running.
+
+| Rule | pool12 recall | pool12 false flags | pool11 recall | pool11 false flags | Frontier |
+|---|---|---|---|---|---|
+| Plain | 50.8% | 33.6% | 50.0% | 12.6% | 45.2% |
+| M | 35.2% | 11.5% | 38.1% | 12.6% | 42.9% |
+
+- The gate fails: false flags 11.5% > 10%, and the recall loss is 15.6 pp > 8 pp.
+- Step 1 therefore arbitrates every Plain block, i.e. every kept failing test on a candidate. The arbiter result is also reported restricted to M blocks, as a secondary row.
+- Identical arbiter inputs share one call: same task, test, and HEAD and candidate exception, message and line.
+
+## Step 1 result (2026-12-03): arbiter (GLM-5.3-Flash) on the v1 suites — gate FAIL
+- Arbiter calls: 63 (pool12) + 36 (pool11), ~1-2 s each.
+- Outcomes: 21 DEFECT with a verified quote; 1 DEFECT whose quote failed the check; 0 unparsed.
+
+| Rule | pool12 recall | pool12 false flags | pool11 recall | pool11 false flags | Frontier |
+|---|---|---|---|---|---|
+| A+Plain | 17.3% | 9.7% | 21.4% | 0.0% (0/165) | 31.0% |
+| A+M | 17.3% | 2.3% (2/112) | 19.0% | 0.0% | 26.2% |
+
+- Gate (pool12 false flags ≤5% at recall ≥45%): FAIL.
+- The arbiter removes nearly all false flags, but most of v1's catches came from assertions with no quotable requirement.
+- Step 2 (v2 suites with STATED/DERIVED quotes) proceeds as pre-registered, with its own gate. It is already running.
