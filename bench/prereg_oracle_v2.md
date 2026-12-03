@@ -99,3 +99,16 @@ pool12 has 35/36 tasks graded; sympy-28662 is still running.
 - Gate (pool12 false flags ≤5% at recall ≥45%): FAIL.
 - The arbiter removes nearly all false flags, but most of v1's catches came from assertions with no quotable requirement.
 - Step 2 (v2 suites with STATED/DERIVED quotes) proceeds as pre-registered, with its own gate. It is already running.
+
+## Step 2 result, pool12 (2026-12-03): v2 suites — gate FAIL on recall
+- Coverage: 34/36 suites (94%). pipecat-3499 and pipecat-3763 have no oracle test file.
+- HEAD shape matches the prompt: the behaviour tests fail and the control passes, apart from cal-itp-3333 (errors at HEAD, so it abstains) and nilearn-5905 (flaky across the two HEAD runs).
+
+| Rule | pool12 recall | pool12 false flags |
+|---|---|---|
+| Plain | 28.9% (14/61 failed attempts) | 0.0% (0/120 solves) |
+| A+Plain / A+M | 23.0% (9/61) | 0.0% (0/120) |
+
+- Arbiter: 12 calls (31 blocks), 6 BLOCK, 1 unparsed.
+- The gate needs recall ≥50% on both pools: FAIL. pool11 is still being reported for completeness.
+- Reading: the v2 tests are precise (no false flag on 120 solves), but most failed candidates do implement the stated behaviour and fail hidden tests elsewhere. Per this prereg, the live mechanism (step 3) is not built on these results.
