@@ -75,4 +75,5 @@ files = ["src/karox6"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["."]
 addopts = "-q"
