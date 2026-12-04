@@ -352,7 +352,7 @@ def _alive(pid: int) -> bool | None:
             kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
             handle = kernel32.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
             if not handle:
-                return False if ctypes.get_last_error() == 87 else None  # 87: no such pid
+                return False if ctypes.get_last_error() == 87 else None  # type: ignore[attr-defined,unused-ignore]  # 87: no such pid
             try:
                 code = wintypes.DWORD()
                 if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
