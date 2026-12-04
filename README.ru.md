@@ -10,7 +10,7 @@
 </p>
 <p align="center">
   <a href="https://github.com/kar0777/KaroX/releases/download/v6.0.0b1/karox-demo.mp4"><img src="docs/assets/karox-demo-preview.webp" alt="KaroX demo" width="860"></a><br>
-  <a href="https://github.com/kar0777/KaroX/releases/download/v6.0.0b1/karox-demo.mp4">Демо-ролик, 68 секунд (со звуком)</a>
+  <a href="https://github.com/kar0777/KaroX/releases/download/v6.0.0b1/karox-demo.mp4">Демо-ролик, 52 секунды (со звуком)</a>
 </p>
 
 <p align="center">
