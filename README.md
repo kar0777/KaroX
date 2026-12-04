@@ -1,51 +1,128 @@
-# KaroX 6
+<p align="center">
+  <img src="docs/assets/karox-banner.svg" alt="KaroX — a small, fast coding-agent CLI" width="1200">
+</p>
 
-A small, fast coding-agent CLI: one agent core shared by a headless CLI (JSON stream), a
-light TUI and an MCP server, with API providers for OpenAI-compatible, Anthropic and Gemini
-models. Runs on Windows, Linux and macOS. [По-русски](README.ru.md)
+<p align="center">
+  <strong>A small, fast coding-agent CLI: one agent core for headless automation, interactive chat and MCP.</strong>
+</p>
+<p align="center">
+  <a href="https://github.com/kar0777/KaroX/releases/download/v6.0.0b1/karox-demo.mp4"><img src="docs/assets/karox-demo-preview.webp" alt="KaroX demo" width="860"></a><br>
+  <a href="https://github.com/kar0777/KaroX/releases/download/v6.0.0b1/karox-demo.mp4">Watch the 68-second demo (with sound)</a>
+</p>
 
-Status: under construction — see [PROGRESS.md](PROGRESS.md) and [DECISIONS.md](DECISIONS.md).
+<p align="center">
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-6.0.0b1_beta-e0a23f" alt="Version 6.0.0b1 beta"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4bdc9c" alt="License: MIT"></a>
+  <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-%3E%3D3.12-6f8a80" alt="Python 3.12 or newer"></a>
+</p>
 
-## Use
+<p align="center">
+  <a href="README.ru.md">Русский</a>
+</p>
+
+## Install
+
+KaroX needs Python 3.12 or newer. The Python package is `karox6`; the command it installs is `karox`. With [uv](https://docs.astral.sh/uv/getting-started/installation/):
 
 ```bash
-karox chat --model MODEL            # interactive chat (also: bare `karox` in a terminal)
-karox run --model MODEL "task"      # one task headless; --json for a JSON-lines event stream
-karox mcp --model MODEL             # serve KaroX to MCP clients over stdio (--http PORT for HTTP)
-karox update                        # install the newest karox6/main build here (/update in the chat)
+uv tool install --python 3.12 "git+https://github.com/kar0777/KaroX@v6.0.0b1"
+uv tool update-shell
+karox --version
 ```
 
-No working KaroX yet: `scripts/install_latest.ps1` (Windows) or `scripts/install_latest.sh`
-creates a venv and installs the newest build into it.
+Other install and update paths, including wheels and the rescue scripts: [docs/guide.md](docs/guide.md#install).
 
-Provider flags: `--provider openai-chat|openai-responses|anthropic|gemini`, `--base-url`,
-`--api-key-env`. External MCP servers become tools when listed in `~/.karox6/mcp.json`
-(or `--mcp-config`) under `mcpServers` (`command`/`args` or `url`).
-`pip install karox6[tui]` adds line editing and history to the chat.
+## 30-second quickstart
 
-Defaults for these flags live in `~/.karox6/config.toml` (or `$KAROX_HOME/config.toml`);
-flags and `KAROX_MODEL` / `KAROX_PROVIDER` / `KAROX_BASE_URL` override it, and
-`--profile NAME` overlays a `[profiles.NAME]` table:
+Add a model to `~/.karox6/config.toml`:
 
 ```toml
 model = "deepseek-chat"
 base_url = "https://api.deepseek.com/v1"
 api_key_env = "DEEPSEEK_API_KEY"   # the variable's name, never the key itself
-
-[profiles.local]
-model = "qwen3-coder"
-base_url = "http://127.0.0.1:11434/v1"
 ```
 
-Full user guide (chat, headless runs and exit codes, limits, safety, MCP both ways):
-[docs/guide.md](docs/guide.md). Using KaroX from ChatGPT, Claude and other web clients (Tailscale tunnel built in): [docs/chatgpt.md](docs/chatgpt.md).
-
-## Development
+Put the API key in the named environment variable. Then:
 
 ```bash
-uv sync
-uv run pytest
-uv run karox --version
+karox chat                         # interactive chat
+karox run "fix the failing test in tests/test_api.py"
+karox run --json "fix the failing test" > events.jsonl
+karox mcp                          # serve KaroX to MCP clients over stdio
 ```
 
-License: MIT. Third-party material: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+`karox run` is the headless one-task mode. With `--json`, it writes one JSON event per line for scripts and CI. `karox mcp --http 8765` serves the same agent as a remote MCP server; see [docs/chatgpt.md](docs/chatgpt.md) for web clients.
+
+## Why KaroX
+
+*Method: 15 real, recent GitHub issues from public Python repos (set `speed15`), each in an isolated Docker container, graded by the task's own hidden tests (Harbor). One attempt per task per CLI. All CLIs use the same model through the same gateway with the same sampling settings. Cost = model list price (GLM-5.3-Flash: $0.15 / 1M input, $0.03 / 1M cached input, $0.50 / 1M output). December 2026.*
+
+### GLM-5.3-Flash
+
+KaroX 6.0.0.dev79, Claude Code 2.1.329 and OpenCode 2.3.2:
+
+| CLI | solved | agent time (sum) | model calls | input tokens | cost | cost/task |
+|---|---:|---:|---:|---:|---:|---:|
+| KaroX 6 | 9/15 | 276 min | 1,206 | 96M | $3.88 | $0.26 |
+| Claude Code | 9/15 | 450 min | 4,887 | 501M | $16.67 | $1.11 |
+| OpenCode | 8/15 | 286 min | 1,492 | 94M | $3.61 | $0.24 |
+
+On this run, KaroX matched Claude Code's solves at ~4.3x lower cost and ~1.6x less time, with ~4x fewer model calls.
+
+### DeepSeek-V4.1-Flash
+
+14 valid tasks; one task was void because the provider rejected both CLIs' first request:
+
+| CLI | solved | agent time | model calls | input tokens |
+|---|---:|---:|---:|---:|
+| KaroX 6 | 9 | 308 min | 766 | 56M |
+| OpenCode | 7 | 329 min | 878 | 62M |
+
+### Blind review of solved patches
+
+8 tasks solved by two or more CLIs; labels shuffled; two independent reviewer models (Codex gpt-6.2-sol and Gemini 4 Neon); scores 1–10, averaged:
+
+| CLI | root cause | minimal scope | code quality | tests | would merge | ranked 1st |
+|---|---:|---:|---:|---:|---:|---:|
+| KaroX 6 | 8.1 | 8.7 | 7.8 | 8.6 | 7.3 | 8 of 16 |
+| OpenCode | 8.5 | 8.1 | 7.5 | 8.1 | 7.5 | 7 of 14 |
+| Claude Code | 6.4 | 6.0 | 5.4 | 4.8 | 3.9 | 1 of 14 |
+
+Median size of a solved source patch: KaroX 26 lines, OpenCode 34, Claude Code 47.
+
+**Early results:** small sample — 15 tasks, one attempt each. Larger runs across Rust, Go, TypeScript, Python and ML are in progress. Full method and reproduction: [docs/benchmarks.md](docs/benchmarks.md). Public benchmark harness: [karox-hard12-bench](https://github.com/kar0777/karox-hard12-bench/tree/devin/bench).
+
+## Features
+
+| Area | What KaroX does |
+|---|---|
+| Providers | OpenAI-compatible chat, OpenAI Responses, Anthropic and Gemini; any OpenAI-compatible endpoint, including DeepSeek, GLM and local Ollama |
+| Headless automation | `karox run`, JSON-lines event stream, limits, saved sessions and machine-readable exit status |
+| MCP both ways | Serve KaroX over stdio or HTTP; use external MCP servers as agent tools |
+| ChatGPT and Claude web | Built-in Tailscale tunnel for remote MCP connectors; direct mode can use the chat's own model |
+| Interactive chat | Streaming answers, session resume and fork, diff view, undo/redo, file and image input |
+| Safety | Destructive commands are held for approval or denied; MCP output is checked for secrets; runs can be confined to a root directory |
+| Platforms | Windows, Linux and macOS |
+
+## Beta status
+
+KaroX 6.0.0b1 is a beta. The headless API agent is the strongest part. The MCP bridge and the TUI are still maturing. Behavior and configuration may change before the stable release.
+
+The command is `karox`. The Python package remains `karox6`, so `python -m karox6` also works.
+
+## Documentation
+
+| Document | Contents |
+|---|---|
+| [User guide](docs/guide.md) | Install, configuration, chat, headless runs, safety, MCP, plugins and troubleshooting |
+| [ChatGPT and Claude web clients](docs/chatgpt.md) | Remote MCP server, Tailscale tunnel, connector setup and direct mode |
+| [Benchmarks](docs/benchmarks.md) | Full benchmark method, all tables, caveats and reproduction steps |
+| [Русская версия](README.ru.md) | Russian README, with links to the Russian guides |
+
+## Contributing
+
+Contributions are welcome. Open an issue or pull request in [kar0777/KaroX](https://github.com/kar0777/KaroX), keep changes focused, and update tests and documentation when behavior changes. The [CI workflow](.github/workflows/ci.yml) runs Ruff, mypy, pytest, a performance gate and wheel smoke tests on Windows, Linux and macOS.
+
+## License
+
+[MIT](LICENSE). Third-party material: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

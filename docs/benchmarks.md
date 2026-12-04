@@ -1,0 +1,88 @@
+# KaroX 6 benchmark notes
+
+This page records the benchmark behind the numbers in the [README](../README.md) for the 6.0.0b1 beta. These are **early results** from a small evaluation, not a broad leaderboard claim.
+
+## Method
+
+Benchmark run: December 2026.
+
+- **Tasks:** 15 real, recent GitHub issues from public Python repositories. The task list is [`speed15`](https://github.com/kar0777/karox-hard12-bench/blob/devin/bench/data/sets/speed15.txt) in the public benchmark harness.
+- **Isolation:** each task runs in its own Docker container.
+- **Grading:** the task's own hidden tests, run through Harbor.
+- **Attempts:** one attempt per task per CLI.
+- **Model control:** all CLIs in a comparison use the same model through the same gateway with the same sampling settings.
+- **Cost:** model list price. For GLM-5.3-Flash the prices used are $0.15 / 1M input tokens, $0.03 / 1M cached input tokens and $0.50 / 1M output tokens.
+- **Harness:** [karox-hard12-bench](https://github.com/kar0777/karox-hard12-bench/tree/devin/bench), branch `devin/bench`.
+
+## GLM-5.3-Flash
+
+Tested versions: KaroX 6.0.0.dev79, Claude Code 2.1.329, OpenCode 2.3.2.
+
+| CLI | solved | agent time (sum) | model calls | input tokens | cost | cost/task |
+|---|---:|---:|---:|---:|---:|---:|
+| KaroX 6 | 9/15 | 276 min | 1,206 | 96M | $3.88 | $0.26 |
+| Claude Code | 9/15 | 450 min | 4,887 | 501M | $16.67 | $1.11 |
+| OpenCode | 8/15 | 286 min | 1,492 | 94M | $3.61 | $0.24 |
+
+In this run, KaroX matched Claude Code's solves at ~4.3x lower cost and ~1.6x less time, with ~4x fewer model calls.
+
+## DeepSeek-V4.1-Flash
+
+14 valid tasks; one task was void because the provider rejected both CLIs' first request.
+
+| CLI | solved | agent time | model calls | input tokens |
+|---|---:|---:|---:|---:|
+| KaroX 6 | 9 | 308 min | 766 | 56M |
+| OpenCode | 7 | 329 min | 878 | 62M |
+
+## Blind review of solved patches
+
+The review covered 8 tasks solved by two or more CLIs. Patch labels were shuffled. Two independent reviewer models — Codex gpt-6.2-sol and Gemini 4 Neon — scored the patches from 1 to 10; the table shows averaged scores.
+
+| CLI | root cause | minimal scope | code quality | tests | would merge | ranked 1st |
+|---|---:|---:|---:|---:|---:|---:|
+| KaroX 6 | 8.1 | 8.7 | 7.8 | 8.6 | 7.3 | 8 of 16 |
+| OpenCode | 8.5 | 8.1 | 7.5 | 8.1 | 7.5 | 7 of 14 |
+| Claude Code | 6.4 | 6.0 | 5.4 | 4.8 | 3.9 | 1 of 14 |
+
+Median size of a solved source patch: KaroX 26 lines, OpenCode 34, Claude Code 47.
+
+## Caveats
+
+- **Early results:** the primary task set contains 15 tasks and each CLI had one attempt per task.
+- The DeepSeek comparison has 14 valid tasks for the reason stated above.
+- The results describe the tested models, CLI versions, task set and harness settings; they are not a claim about every model, repository or workload.
+- Larger runs across Rust, Go, TypeScript, Python and ML are in progress; no numbers are published for them yet.
+- Rival CLI names appear here only as plain-text comparison labels.
+
+## Reproduce with the benchmark harness
+
+The task-running harness is public. Running it yourself requires Docker-backed GitHub Actions runners and a provider key for the model lane you choose; keep keys in Actions secrets, never in the repository.
+
+1. Fork or copy [karox-hard12-bench](https://github.com/kar0777/karox-hard12-bench) with GitHub Actions enabled, and check out branch `devin/bench`:
+
+   ```bash
+   git clone https://github.com/kar0777/karox-hard12-bench.git
+   cd karox-hard12-bench
+   git checkout devin/bench
+   ```
+
+2. Inspect the task list in [`data/sets/speed15.txt`](https://github.com/kar0777/karox-hard12-bench/blob/devin/bench/data/sets/speed15.txt) and the workflow in [`.github/workflows/hard12.yml`](https://github.com/kar0777/karox-hard12-bench/blob/devin/bench/.github/workflows/hard12.yml).
+
+3. Configure the Actions secret required by the provider lane you will use. The workflow exposes several lanes; choose one that serves the model under test through the same gateway profile for every arm.
+
+4. Run the **hard12** workflow manually. For the GLM comparison, the relevant inputs are:
+
+   | input | value |
+   |---|---|
+   | `taskset` | `speed15` |
+   | `attempts` | `1` |
+   | `arms` | `karox6+opencode_v2+claude_code` |
+   | `chunk` | `1` |
+   | `upstream` | a configured lane serving GLM-5.3-Flash |
+
+   The `+` form runs the arms side by side in one job. For the smaller DeepSeek comparison, use `karox6+opencode_v2` and a configured lane serving DeepSeek-V4.1-Flash.
+
+5. When the matrix finishes, the `report` job merges the trial artifacts and writes `RUN_REPORT.md` / `RUN_REPORT.json`; it also writes `TIME_BREAKDOWN.md`. Read `RUN_REPORT.md` for solve, time, token and cost aggregates. The additional `HARD12_RESULTS` report is produced for the harness's default task list, not for a custom `taskset` such as `speed15`.
+
+The blind-review table is a separate analysis of already solved patches, using the label-shuffling and averaged-review procedure described above; it is not the output of the task runner's verifier.
