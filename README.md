@@ -9,8 +9,11 @@
   <strong>A small, fast coding-agent CLI: one agent core for headless automation, interactive chat and MCP.</strong>
 </p>
 <p align="center">
-  <a href="https://github.com/kar0777/KaroX/releases/download/v6.0.0b1/karox-demo.mp4"><img src="docs/assets/karox-demo-preview.webp" alt="KaroX demo" width="860"></a><br>
-  <a href="https://github.com/kar0777/KaroX/releases/download/v6.0.0b1/karox-demo.mp4">Watch the 52-second demo (with sound)</a>
+
+
+https://github.com/user-attachments/assets/03574caf-db1f-499a-bf0c-96863a3b9a86
+
+
 </p>
 
 <p align="center">
