@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="docs/assets/karox-banner.svg" alt="KaroX — небольшой быстрый CLI-агент для программирования" width="1200">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/karox-logo-white.png">
+    <img src="docs/assets/karox-logo-black.png" alt="KaroX" width="460">
+  </picture>
 </p>
 
 <p align="center">
