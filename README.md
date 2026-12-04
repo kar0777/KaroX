@@ -69,6 +69,16 @@ KaroX 6.0.0.dev79, Claude Code 2.1.329 and OpenCode 2.3.2:
 
 On this run, KaroX matched Claude Code's solves at ~4.3x lower cost and ~1.6x less time, with ~4x fewer model calls.
 
+**Machine resources** (same runs; median per task of the task container's peak memory and CPU time, which include the project's own tests the agent ran):
+
+| CLI | peak memory | CPU time |
+|---|---:|---:|
+| KaroX 6 | 387 MB | 112 s |
+| Claude Code | 1,602 MB | 542 s |
+| OpenCode | 2,466 MB | 203 s |
+
+The KaroX process itself idles at about 50-70 MB.
+
 ### DeepSeek-V4.1-Flash
 
 14 valid tasks; one task was void because the provider rejected both CLIs' first request:

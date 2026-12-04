@@ -86,3 +86,15 @@ The task-running harness is public. Running it yourself requires Docker-backed G
 5. When the matrix finishes, the `report` job merges the trial artifacts and writes `RUN_REPORT.md` / `RUN_REPORT.json`; it also writes `TIME_BREAKDOWN.md`. Read `RUN_REPORT.md` for solve, time, token and cost aggregates. The additional `HARD12_RESULTS` report is produced for the harness's default task list, not for a custom `taskset` such as `speed15`.
 
 The blind-review table is a separate analysis of already solved patches, using the label-shuffling and averaged-review procedure described above; it is not the output of the task runner's verifier.
+
+## Machine resources
+
+**Machine resources** (same runs; median per task of the task container's peak memory and CPU time, which include the project's own tests the agent ran):
+
+| CLI | peak memory | CPU time |
+|---|---:|---:|
+| KaroX 6 | 387 MB | 112 s |
+| Claude Code | 1,602 MB | 542 s |
+| OpenCode | 2,466 MB | 203 s |
+
+The KaroX process itself idles at about 50-70 MB.
