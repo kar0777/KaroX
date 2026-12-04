@@ -1,4 +1,4 @@
-"""`karox6 mcp` as a real process: when its client goes away, no command outlives it.
+"""`karox mcp` as a real process: when its client goes away, no command outlives it.
 
 A fake OpenAI-compatible model asks for one long `bash` command; the test then stops
 the server the way MCP clients do (close stdin; SIGTERM on POSIX) and checks that the
@@ -89,7 +89,7 @@ def _kill(pid: int) -> None:
 
 
 class _Server:
-    """`karox6 mcp` over stdio, with a fake model whose first answer runs a long command."""
+    """`karox mcp` over stdio, with a fake model whose first answer runs a long command."""
 
     def __init__(self, tmp_path: Path) -> None:
         self.workspace = tmp_path / "ws"

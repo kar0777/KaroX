@@ -1,4 +1,4 @@
-"""The chat as a user meets it: the real `karox6` process in a real pseudo-terminal.
+"""The chat as a user meets it: the real `karox` process in a real pseudo-terminal.
 
 Each test starts the CLI in a ConPTY (Windows) or a pty (POSIX), types keys the way a
 terminal sends them and reads the screen through a terminal emulator (tests/term.py). The
@@ -198,7 +198,7 @@ def test_first_frame_alternate_screen_and_clean_exit(launch: Launcher) -> None:
     assert not t.screen.alternate
     assert (t.raw.count(ENTER_ALT), t.raw.count(LEAVE_ALT)) == (1, 1)
     # Back on the user's own screen: one line, how to come back; nothing of the chat left.
-    assert "resume previous: karox6 chat --resume last" in t.text()
+    assert "resume previous: karox chat --resume last" in t.text()
     assert "KaroX 6" not in t.text()
     assert "\x1b[?1000l" in t.raw  # mouse reporting is switched off again
     assert "\x1b[?2004l" in t.raw  # and bracketed paste
@@ -278,7 +278,7 @@ def test_ctrl_c_twice_leaves_and_names_the_session(launch: Launcher) -> None:
     chat.term.key("ctrl-c")
     assert chat.term.wait_exit() == 0
     out = chat.term.text()
-    assert "(2 messages) — resume: karox6 chat --resume " in out.replace("\n", "")
+    assert "(2 messages) — resume: karox chat --resume " in out.replace("\n", "")
     assert not chat.term.screen.alternate
 
 

@@ -203,7 +203,7 @@ def resume_kwargs(
     origin = str(loaded.meta.get("workspace") or "")
     if workspace is not None and origin and not _same_dir(origin, workspace):
         raise ValueError(
-            f"session {session_id} belongs to {origin}; run karox6 there to continue it"
+            f"session {session_id} belongs to {origin}; run karox there to continue it"
         )
     return {
         "session_id": session_id,

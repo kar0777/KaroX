@@ -1,7 +1,7 @@
 """Setup inside the chat: pick a provider (a saved one or a new one), a model and the key.
 
 Every provider set up here is kept as ``[profiles.NAME]`` in config.toml (provider,
-base_url, model, the name of its saved key) and becomes the default, so `karox6` alone
+base_url, model, the name of its saved key) and becomes the default, so `karox` alone
 opens the chat with it, and `/provider` or `/setup` switch back to an earlier one without
 typing anything again. Each provider's key goes to its own protected credentials file. The
 model is picked from the provider's own list when the server has one.
@@ -141,7 +141,7 @@ async def _saved(talk: _Talk, name: str, table: dict[str, Any]) -> Choice | None
     if model is None:
         return None
     save_provider(name, {**table, "model": model, "saved_key": key_name})
-    write(f"saved: {name}, model {model}. Next time just run: karox6\n\n")
+    write(f"saved: {name}, model {model}. Next time just run: karox\n\n")
     return Choice(provider, base_url, model, key, key_name)
 
 
@@ -173,7 +173,7 @@ async def _new(talk: _Talk, preset: Preset) -> Choice | None:
     # from an older setup) must never be sent here.
     values = {"provider": preset.provider, "base_url": base_url, "model": model}
     save_provider(name, {**values, "saved_key": name})
-    write(f"saved: {name}, model {model}. Next time just run: karox6\n\n")
+    write(f"saved: {name}, model {model}. Next time just run: karox\n\n")
     return Choice(preset.provider, base_url, model, key, name)
 
 

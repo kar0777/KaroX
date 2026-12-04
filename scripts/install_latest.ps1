@@ -5,7 +5,7 @@ Install or update KaroX 6 from its git branch into a venv, without a working Kar
 .DESCRIPTION
 Idempotent: creates the venv when it is missing, does nothing when the installed build
 is already the branch's newest commit, and otherwise builds the branch in a temporary
-clone, checks the wheel and installs it. The same steps as `karox6 update`.
+clone, checks the wheel and installs it. The same steps as `karox update`.
 
   powershell -ExecutionPolicy Bypass -File scripts\install_latest.ps1
   powershell -File scripts\install_latest.ps1 -Venv D:\karox6-venv -Branch karox6/main
@@ -57,7 +57,7 @@ try {
     & git clone --quiet --filter=blob:none --single-branch --branch $Branch $Repo $clone
     if ($LASTEXITCODE -ne 0) { Fail "cannot clone $Branch from $Repo" }
     $commit = (& git -C $clone rev-parse HEAD).Trim()
-    # Python repr() of the values (what `karox6 update` does): a repo or branch with a
+    # Python repr() of the values (what `karox update` does): a repo or branch with a
     # ' or a trailing \ must not produce an invalid _build.py and a build that fails.
     # A file, not -c: PowerShell re-quotes embedded " in native arguments unreliably.
     $gen = Join-Path $temp "gen.py"
@@ -86,7 +86,7 @@ with open(sys.argv[1], "w", encoding="utf-8", newline="\n") as f:
     Write-Host "installing ..."
     & $py -m pip install --disable-pip-version-check --quiet $wheel.FullName
     if ($LASTEXITCODE -ne 0) { Fail "installing the dependencies failed (the installed KaroX was kept)" }
-    # A running karox6.exe cannot be overwritten but can be renamed out of pip's way.
+    # A running launcher cannot be overwritten but can be renamed out of pip's way.
     $scripts = Join-Path $Venv "Scripts"
     $moved = @()
     foreach ($name in "karox6.exe", "karox.exe") {
@@ -102,8 +102,8 @@ with open(sys.argv[1], "w", encoding="utf-8", newline="\n") as f:
         Fail "installing the new build failed (the installed KaroX was kept)"
     }
     foreach ($pair in $moved) { Remove-Item -Force $pair[1] -ErrorAction SilentlyContinue }
-    $after = (& (Join-Path $scripts "karox6.exe") --version)
-    if ($LASTEXITCODE -ne 0) { Fail "karox6 --version fails after the install" }
+    $after = (& (Join-Path $scripts "karox.exe") --version)
+    if ($LASTEXITCODE -ne 0) { Fail "karox --version fails after the install" }
     Write-Host "KaroX: $oldVersion -> $($after -replace '^karox ', '') ($($commit.Substring(0, 7)))"
     if ($oldCommit) {
         & git -C $clone log --no-merges --format="  %h %s" -20 "$oldCommit..HEAD" 2>$null

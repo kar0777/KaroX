@@ -27,7 +27,6 @@ mcp = []
 
 [project.scripts]
 karox = "karox6.cli:main"
-karox6 = "karox6.cli:main"
 
 [project.urls]
 Repository = "https://github.com/kar0777/KaroX"

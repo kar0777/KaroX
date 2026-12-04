@@ -3,7 +3,7 @@
 #
 # Idempotent: creates the venv when it is missing, does nothing when the installed build
 # is already the branch's newest commit, and otherwise builds the branch in a temporary
-# clone, checks the wheel and installs it. The same steps as `karox6 update`.
+# clone, checks the wheel and installs it. The same steps as `karox update`.
 #
 #   sh scripts/install_latest.sh [--venv DIR] [--repo URL] [--branch NAME] [--force]
 set -eu
@@ -56,7 +56,7 @@ echo "fetching $BRANCH from $REPO ..."
 git clone --quiet --filter=blob:none --single-branch --branch "$BRANCH" "$REPO" "$CLONE" \
     || fail "cannot clone $BRANCH from $REPO"
 COMMIT=$(git -C "$CLONE" rev-parse HEAD)
-# Python repr() of the values (what `karox6 update` does): a repo or branch with a '
+# Python repr() of the values (what `karox update` does): a repo or branch with a '
 # or a trailing \ must not produce an invalid _build.py and a build that fails.
 "$PY" - "$CLONE/src/karox6/_build.py" "$REPO" "$BRANCH" "$COMMIT" <<'EOF' || fail "cannot write _build.py"
 import sys
@@ -82,7 +82,7 @@ echo "installing ..."
     || fail "installing the dependencies failed (the installed KaroX was kept)"
 "$PY" -m pip install --disable-pip-version-check --quiet --force-reinstall --no-deps "$WHEEL" \
     || fail "installing the new build failed"
-AFTER=$("$VENV/bin/karox6" --version) || fail "karox6 --version fails after the install"
+AFTER=$("$VENV/bin/karox" --version) || fail "karox --version fails after the install"
 echo "KaroX: $OLD_VERSION -> ${AFTER#karox } ($(echo "$COMMIT" | cut -c1-7))"
 if [ -n "$OLD_COMMIT" ]; then
     git -C "$CLONE" log --no-merges --format='  %h %s' -20 "$OLD_COMMIT..HEAD" 2>/dev/null || true

@@ -1,6 +1,6 @@
 # Speed of the chat UI: how it is measured, and the numbers
 
-`python scripts/tui_perf.py` starts the real `karox6 chat` in a pseudo-terminal (ConPTY on
+`python scripts/tui_perf.py` starts the real `karox chat` in a pseudo-terminal (ConPTY on
 Windows, a pty elsewhere) against a scripted local model and reads the screen through a
 terminal emulator, so each time is what a user sees, from process start or key press to
 the cells on screen. Nothing is mocked inside KaroX.

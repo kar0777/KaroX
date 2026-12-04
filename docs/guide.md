@@ -22,13 +22,13 @@ Until the first release is on PyPI, install the wheel instead:
 
 ### Staying up to date
 
-`karox6 update` installs the newest build of the `karox6/main` branch into the environment
+`karox update` installs the newest build of the `karox6/main` branch into the environment
 KaroX runs from: it clones the branch into a temporary folder, says what changes
 (`6.0.0.dev34 -> 6.0.0.dev40` and the commit titles in between), builds the wheel, checks
 that it starts, and only then replaces the installed one. If anything fails, the installed
-KaroX stays as it was. `karox6 update --check` only looks; `--force` reinstalls.
+KaroX stays as it was. `karox update --check` only looks; `--force` reinstalls.
 `/update` in the chat does the same (restart KaroX afterwards). On Windows the running
-`karox6.exe` is renamed out of the way, so the update works from inside the chat too.
+launcher is renamed out of the way, so the update works from inside the chat too.
 
 The chat looks for a newer version at most once a day, in the background, and says so in
 one line (`version X is available: /update`); it never installs anything by itself.
@@ -246,7 +246,7 @@ git root), in installed plugins, then in `~/.karox6/skills`, `~/.agents/skills` 
 `~/.claude/skills`; the first skill of a name wins. Only names and descriptions go into the
 system prompt (bounded); the model loads a skill's instructions with the `skill` tool when a
 task fits its description. In the chat `/skills [TEXT]` lists them and `/NAME [ARGS]` sends a
-skill with your message (`$ARGUMENTS` in its text becomes ARGS). `karox6 skills` lists what
+skill with your message (`$ARGUMENTS` in its text becomes ARGS). `karox skills` lists what
 it finds in the current folder; `skills = false` in `config.toml` (or `KAROX_SKILLS=0`)
 turns skills off.
 
@@ -261,9 +261,9 @@ layout works): `skills/`, `commands/`, `.mcp.json` or `mcp.json`, optional
 server's command, arguments, environment or URL is the plugin's folder.
 
 ```bash
-karox6 plugin install https://github.com/someone/their-plugin.git   # or a local folder
-karox6 plugin list
-karox6 plugin disable their-plugin        # enable / remove
+karox plugin install https://github.com/someone/their-plugin.git   # or a local folder
+karox plugin list
+karox plugin disable their-plugin        # enable / remove
 ```
 
 Plugins live in `~/.karox6/plugins`; your own `mcp.json` wins over a plugin's server of the

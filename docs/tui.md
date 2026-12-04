@@ -2,7 +2,7 @@
 
 KaroX 6.0.0.dev40 redraws the chat. This page lists what the best terminal agents do that
 KaroX now does too, and shows the same screens before (6.0.0.dev39) and after. Every
-screen is the real `karox6 chat` in a pseudo-terminal against the tests' scripted model,
+screen is the real `karox chat` in a pseudo-terminal against the tests' scripted model,
 captured by `python scripts/tui_frames.py <folder>` (text, and a picture with the
 colours the program sent; dark Windows Terminal palette, truecolor).
 

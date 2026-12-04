@@ -787,9 +787,9 @@ class ChatApp:
             sid = self.session.session_id
             count = len(self.session.messages)
             if count:
-                return f"Session {sid} ({count} messages) — resume: karox6 chat --resume {sid}"
-            return f"Session {sid} (empty) — resume previous: karox6 chat --resume last"
-        return "KaroX exited — resume previous: karox6 chat --resume last"
+                return f"Session {sid} ({count} messages) — resume: karox chat --resume {sid}"
+            return f"Session {sid} (empty) — resume previous: karox chat --resume last"
+        return "KaroX exited — resume previous: karox chat --resume last"
 
     def _banner(self) -> str:
         """The welcome card: what runs where, and the keys a new user needs first."""
@@ -1703,7 +1703,7 @@ class ChatApp:
             found = [s for s in found if needle in s.name or needle in s.description.lower()]
         if not found:
             where = ".karox/skills, .claude/skills, ~/.karox6/skills, ~/.claude/skills"
-            self.write(f"no skills found ({where}; `karox6 plugin install` adds more)\n")
+            self.write(f"no skills found ({where}; `karox plugin install` adds more)\n")
             return
         width = min(max(len(s.name) for s in found) + 2, 34)
         for s in found:
@@ -1720,7 +1720,7 @@ class ChatApp:
         )
 
     async def _update(self, arg: str) -> None:
-        """/update: what `karox6 update` does, with its lines in the conversation."""
+        """/update: what `karox update` does, with its lines in the conversation."""
         from concurrent.futures import ThreadPoolExecutor
 
         from karox6 import update
@@ -1773,7 +1773,7 @@ class ChatApp:
             self.update_note = ""
             self.write(
                 self.paint("bold", f"restart KaroX to use {_plain_text(result.new_version)}")
-                + self.paint("dim", " (/quit, then karox6; --continue resumes this session)")
+                + self.paint("dim", " (/quit, then karox; --continue resumes this session)")
                 + "\n"
             )
         elif result.status == "available":

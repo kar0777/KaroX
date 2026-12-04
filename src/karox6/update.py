@@ -1,4 +1,4 @@
-"""`karox6 update`: install the newest KaroX from its git branch into this environment.
+"""`karox update`: install the newest KaroX from its git branch into this environment.
 
 The source is a branch of a git repository (``karox6/main`` of the project's GitHub
 repository by default; ``update_repo`` / ``update_branch`` in config.toml or
@@ -13,8 +13,8 @@ repository by default; ``update_repo`` / ``update_branch`` in config.toml or
 5. installs its dependencies, then the wheel itself (``pip install --force-reinstall
    --no-deps``) into the interpreter KaroX runs on (``sys.executable``).
 
-A failure at any step leaves the installed KaroX as it was. On Windows the running
-``karox6.exe`` cannot be overwritten but can be renamed: the launchers are moved aside to
+A failure at any step leaves the installed KaroX as it was. On Windows a running
+launcher cannot be overwritten but can be renamed: the launchers are moved aside to
 ``*.exe.old`` before pip runs (and put back if it fails) and deleted on a later start.
 
 The background check of the chat (:func:`check_cached`) asks the network at most once a
@@ -185,7 +185,7 @@ def run_update(
     if shutil.which("git") is None:
         raise UpdateError(
             "git is not installed or not on PATH; install Git (https://git-scm.com) and run "
-            "`karox6 update` again"
+            "`karox update` again"
         )
     old = installed(python)
     temp = Path(tempfile.mkdtemp(prefix="karox6-update-", dir=workdir))
@@ -214,7 +214,7 @@ def run_update(
             return result
         _cleanup_old_launchers(python)
         (repo / "src" / "karox6" / "_build.py").write_text(
-            '"""Written by `karox6 update`: where this build came from."""\n\n'
+            '"""Written by `karox update`: where this build came from."""\n\n'
             f"REPO = {source.repo!r}\nBRANCH = {source.branch!r}\nCOMMIT = {head!r}\n",
             encoding="utf-8",
             newline="\n",
@@ -298,7 +298,7 @@ def _installer(python: str) -> tuple[list[str], list[str]]:
         return [uv, "build", "--wheel", "--out-dir"], [uv, "pip", "install", "--python", python]
     raise UpdateError(
         f"{python} has no pip and uv is not on PATH; run `{python} -m ensurepip` (or install "
-        "uv) and `karox6 update` again"
+        "uv) and `karox update` again"
     )
 
 
@@ -333,7 +333,7 @@ def _check_wheel(python: str, wheel: Path, version: str, scratch: Path) -> list[
     )
     proc = _run([python, "-I", "-c", probe, str(scratch)], timeout=120)
     if proc.returncode != 0 or version not in proc.stdout:
-        raise UpdateError("the new build does not start (`karox6 --version`):\n" + _tail(proc))
+        raise UpdateError("the new build does not start (`karox --version`):\n" + _tail(proc))
     return [
         line.split(":", 1)[1].strip()
         for line in metadata.splitlines()
@@ -396,7 +396,7 @@ def _move_launchers(python: str, wheel: Path) -> dict[Path, Path]:
     scripts = _scripts_dir(python)
     moved: dict[Path, Path] = {}
     stamp = f"{os.getpid()}-{int(time.time())}"
-    for name in _launcher_names(wheel):
+    for name in sorted(set(_launcher_names(wheel)) | {"karox6"}):
         exe = scripts / f"{name}.exe"
         if exe.exists():
             target = scripts / f"{name}.exe.{stamp}.old"
@@ -562,7 +562,7 @@ def describe(result: Result) -> list[str]:
     elif result.status == "older":
         lines = [
             f"KaroX {old} is newer than the branch ({new}); nothing to do "
-            "(`karox6 update --force` installs the branch's build anyway)."
+            "(`karox update --force` installs the branch's build anyway)."
         ]
     else:
         head = (
@@ -575,7 +575,7 @@ def describe(result: Result) -> list[str]:
             lines.append("changes:")
             lines += [f"  {line}" for line in result.changes]
     # Versions and commit subjects are bytes the remote repo wrote — strip terminal
-    # controls before they reach a tty (`karox6 update`, the chat's /update).
+    # controls before they reach a tty (`karox update`, the chat's /update).
     return [_plain_text(line) for line in lines]
 
 

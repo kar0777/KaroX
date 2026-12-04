@@ -5,7 +5,9 @@ import os
 import subprocess
 import sys
 import threading
+import tomllib
 import types
+from pathlib import Path
 
 import pytest
 
@@ -26,6 +28,12 @@ def test_module_entry_point_runs() -> None:
         [sys.executable, "-m", "karox6", "--version"], capture_output=True, text=True, check=True
     )
     assert __version__ in out.stdout
+
+
+def test_the_only_console_script_is_karox() -> None:
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
+    assert data["project"]["scripts"] == {"karox": "karox6.cli:main"}
 
 
 def test_debug_rss_reports_positive_number(capsys: pytest.CaptureFixture[str]) -> None:

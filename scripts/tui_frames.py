@@ -1,4 +1,4 @@
-"""Screens of the chat for the docs: the real `karox6 chat` in a pseudo-terminal.
+"""Screens of the chat for the docs: the real `karox chat` in a pseudo-terminal.
 
     python scripts/tui_frames.py docs/tui/after            # this tree's src
     python scripts/tui_frames.py /tmp/before --src /tmp/old/src

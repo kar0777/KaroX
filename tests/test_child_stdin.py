@@ -1,6 +1,6 @@
 """Helper child processes never inherit KaroX's own stdin.
 
-Under `karox6 mcp` (stdio) stdin is the JSON-RPC pipe and a reader thread blocks on it.
+Under `karox mcp` (stdio) stdin is the JSON-RPC pipe and a reader thread blocks on it.
 On Windows a child created with an inherited handle that another thread is reading
 hangs in process creation, so `git` probes timed out and karox_diff reported "not a
 git repository" for a real repository.

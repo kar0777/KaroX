@@ -1,7 +1,7 @@
 """A scripted OpenAI-compatible model server for end-to-end tests of the real CLI.
 
     with FakeModel([Reply(text="hello"), Reply(calls=[("bash", {"command": "ls"})])]) as model:
-        ... run `karox6 chat --base-url {model.url} --model fake` ...
+        ... run `karox chat --base-url {model.url} --model fake` ...
         model.requests  # the JSON bodies the CLI sent, in order
 
 Replies are served in order as SSE streams (or JSON without ``stream``); when the script

@@ -1,6 +1,6 @@
 """The first frame of the full-screen chat, painted before the heavy imports.
 
-`karox6` in a terminal needs asyncio and prompt_toolkit before the app can draw anything:
+`karox` in a terminal needs asyncio and prompt_toolkit before the app can draw anything:
 about 300 ms of imports on a Windows PC, on top of the interpreter's own start. This
 module paints that first frame at once with plain writes: the welcome card, the status
 bar and the prompt, at the cells where the app draws them a moment later, from the same

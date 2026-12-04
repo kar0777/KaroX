@@ -543,7 +543,7 @@ def _plugin(args: argparse.Namespace) -> int:
         if verb == "list":
             found = plugins.plugins(home)
             if not found:
-                print(f"No plugins in {plugins.root(home)} (karox6 plugin install SOURCE).")
+                print(f"No plugins in {plugins.root(home)} (karox plugin install SOURCE).")
             for p in found:
                 state = "" if p.enabled else " (disabled)"
                 what = ", ".join(p.parts()) or "nothing usable"
@@ -577,7 +577,7 @@ def _skills_list() -> int:
     workspace = Path.cwd()
     found = discover(workspace, default_home(), git_root=_git_root(workspace), commands=True)
     if not found:
-        print("No skills or slash commands found (see `karox6 --help` and docs/guide.md).")
+        print("No skills or slash commands found (see `karox --help` and docs/guide.md).")
     for s in found:
         mark = "/" if s.kind == "command" else ""
         print(f"{mark}{s.name} [{s.source}] {s.description[:100]}")
@@ -603,7 +603,7 @@ def _update(args: argparse.Namespace, settings: dict[str, Any]) -> int:
     for line in update.describe(result):
         out(line)
     if result.status == "available" and args.check:
-        out("run `karox6 update` to install it")
+        out("run `karox update` to install it")
     return 0
 
 
@@ -672,7 +672,7 @@ async def _run_async(args: argparse.Namespace, task: str) -> int:
 def _chat(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     # No model yet: the chat starts with its setup (provider, model, key) instead.
     if not args.model and not (sys.stdin.isatty() and sys.stdout.isatty()):
-        parser.error("--model is required (or set KAROX_MODEL, or run `karox6` in a terminal)")
+        parser.error("--model is required (or set KAROX_MODEL, or run `karox` in a terminal)")
     interrupts = _Interrupts()  # before the frame: Ctrl+C must not raise inside the imports
     try:
         splash = _first_frame(args)  # on screen before asyncio and prompt_toolkit are imported

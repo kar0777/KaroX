@@ -8,7 +8,7 @@
     .claude-plugin/plugin.json   or plugin.json: name, description, version (optional)
 
 ``${CLAUDE_PLUGIN_ROOT}`` / ``${KAROX_PLUGIN_ROOT}`` in a server's command, arguments,
-environment or URL become the plugin's folder. ``karox6 plugin install SOURCE`` copies a
+environment or URL become the plugin's folder. ``karox plugin install SOURCE`` copies a
 local folder or clones a git repository there; ``disable`` / ``enable`` / ``remove`` /
 ``list`` manage them. A disabled plugin keeps a ``.disabled`` file in its folder.
 """
@@ -228,7 +228,7 @@ def set_enabled(home: Path, name: str, enabled: bool) -> Plugin:
     if enabled:
         marker.unlink(missing_ok=True)
     else:
-        marker.write_text("disabled by `karox6 plugin disable`\n", encoding="utf-8")
+        marker.write_text("disabled by `karox plugin disable`\n", encoding="utf-8")
     return _find(home, name)
 
 

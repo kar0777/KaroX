@@ -787,7 +787,7 @@ def test_cli_fullscreen_default_prints_exit_summary_after_leaving_alt_screen(
     # Exit summary was written AFTER leaving the alternate screen.
     assert alt_state_when_summary_printed == [False]
     summary = "".join(normal_stdout)
-    assert "karox6 chat --resume " in summary
+    assert "karox chat --resume " in summary
     assert "Session " in summary
 
 

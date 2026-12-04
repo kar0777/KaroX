@@ -2,7 +2,7 @@
 
     python scripts/tui_perf.py [--runs 7] [--lines 6000]
 
-The real `karox6 chat` process runs in a ConPTY (Windows) or a pty (POSIX) against a
+The real `karox chat` process runs in a ConPTY (Windows) or a pty (POSIX) against a
 scripted local model server (tests/fake_model.py), and the screen is read through a
 terminal emulator (tests/term.py), so the times are what a user would see:
 

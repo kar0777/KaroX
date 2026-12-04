@@ -1,4 +1,4 @@
-"""`karox6 update` on a temporary git repository and a temporary venv (no network).
+"""`karox update` on a temporary git repository and a temporary venv (no network).
 
 The repository holds a tiny stand-in for KaroX (a ``karox6`` package with a ``cli.main``)
 and an in-tree build backend, so pip builds its wheel without downloading a build tool.
@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -50,7 +51,7 @@ def build_wheel(wheel_directory, config_settings=None, metadata_directory=None):
     files[f"{info}/WHEEL"] = (
         b"Wheel-Version: 1.0\\nGenerator: test\\nRoot-Is-Purelib: true\\nTag: py3-none-any\\n"
     )
-    files[f"{info}/entry_points.txt"] = b"[console_scripts]\\nkarox6 = karox6.cli:main\\n"
+    files[f"{info}/entry_points.txt"] = Path("entry_points.txt").read_bytes()
     record = []
     with zipfile.ZipFile(Path(wheel_directory) / name, "w") as archive:
         for arc, data in files.items():
@@ -86,6 +87,9 @@ name = "karox6"
 dynamic = ["version"]
 """
 
+ENTRY_POINTS = "[console_scripts]\nkarox = karox6.cli:main\n"
+LEGACY_ENTRY_POINTS = ENTRY_POINTS + "karox6 = karox6.cli:main\n"
+
 
 def _git(repo: Path, *args: str) -> str:
     return subprocess.run(
@@ -118,6 +122,7 @@ def project(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, str]:
     _git(repo, "init", "-q", "-b", "karox6/main")
     (repo / "pyproject.toml").write_text(PYPROJECT, encoding="utf-8")
     (repo / "backend.py").write_text(BACKEND, encoding="utf-8")
+    (repo / "entry_points.txt").write_text(LEGACY_ENTRY_POINTS, encoding="utf-8")
     _commit(repo, "first", version="1.0.dev1")
     venv = root / "venv"
     subprocess.run(
@@ -139,11 +144,21 @@ def _offline(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_versions_sort_as_pep_440() -> None:
-    ordered = ["0", "6.0.0.dev9", "6.0.0.dev34", "6.0.0.dev40", "6.0.0a1", "6.0.0rc2", "6.0.0"]
+    ordered = [
+        "0",
+        "6.0.0.dev9",
+        "6.0.0.dev34",
+        "6.0.0.dev40",
+        "6.0.0a1",
+        "6.0.0b1",
+        "6.0.0rc2",
+        "6.0.0",
+    ]
     ordered += ["6.0.0.post1", "6.0.1", "6.1"]
     keys = [update.version_key(v) for v in ordered]
     assert keys == sorted(keys)
     assert update.newer("6.0.0.dev40", "6.0.0.dev34")
+    assert update.newer("6.0.0b1", "6.0.0.dev79")
     assert not update.newer("6.0.0.dev34", "6.0.0.dev34")
     assert update.version_key("6.0") == update.version_key("6.0.0")
 
@@ -173,6 +188,7 @@ def test_update_installs_lists_changes_and_keeps_a_working_install_on_failure(
 
     # 3. Two new commits and a new version: listed, newest first, then installed.
     _commit(repo, "feat: a thing")
+    (repo / "entry_points.txt").write_text(ENTRY_POINTS, encoding="utf-8")
     head = _commit(repo, "chore: 1.0.dev2", version="1.0.dev2")
     check = update.run_update(source, lines.append, python=python, check_only=True)
     assert check.status == "available"
@@ -184,6 +200,10 @@ def test_update_installs_lists_changes_and_keeps_a_working_install_on_failure(
     assert f"updated: 1.0.dev1 ({first.new_commit[:7]}) -> 1.0.dev2 ({head[:7]})" in text
     assert "feat: a thing" in text
     assert update.installed(python, ask=True).version == "1.0.dev2"
+    suffix = ".exe" if sys.platform == "win32" else ""
+    scripts = Path(python).parent
+    assert (scripts / f"karox{suffix}").is_file()
+    assert not (scripts / f"karox6{suffix}").exists()
 
     # 4. A build that does not start is refused before the installation is touched.
     _commit(repo, "broken", version="1.0.dev3", cli="def main(:\n")
@@ -205,7 +225,7 @@ def test_update_replaces_a_running_launcher_on_windows(
     repo, python = project
     source = update.Source(repo=str(repo), branch="karox6/main")
     update.run_update(source, lambda _l: None, python=python, force=True, workdir=tmp_path)
-    exe = Path(python).parent / "karox6.exe"
+    exe = Path(python).parent / "karox.exe"
     assert exe.is_file()
     running = subprocess.Popen(
         [str(exe), "sleep", "60"], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True
@@ -222,12 +242,12 @@ def test_update_replaces_a_running_launcher_on_windows(
         assert update.installed(python, ask=True).version == version
         out = subprocess.run([str(exe)], capture_output=True, text=True, check=True).stdout
         assert out.strip() == f"karox {version}"  # the new launcher works
-        assert list(exe.parent.glob("karox6.exe.*.old"))  # the running one, moved aside
+        assert list(exe.parent.glob("karox.exe.*.old"))  # the running one, moved aside
     finally:
         running.kill()
         running.wait()
     update._cleanup_old_launchers(python)  # a later start removes it
-    assert not list(exe.parent.glob("karox6.exe.*.old"))
+    assert not list(exe.parent.glob("karox.exe.*.old"))
 
 
 def test_background_check_asks_once_a_day_and_never_fails(
@@ -383,11 +403,30 @@ def test_check_cached_survives_a_corrupt_checked_timestamp(
     assert json.loads(path.read_text(encoding="utf-8"))["checked"] == 5000.0
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="launchers are locked only on Windows")
+def test_move_launchers_includes_the_retired_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(update, "_scripts_dir", lambda _python: tmp_path)
+    retired = tmp_path / "karox6.exe"
+    retired.write_bytes(b"old")
+    wheel = tmp_path / "karox6-test.whl"
+    with zipfile.ZipFile(wheel, "w") as archive:
+        archive.writestr(
+            "karox6-test.dist-info/entry_points.txt",
+            "[console_scripts]\nkarox = karox6.cli:main\n",
+        )
+    moved = update._move_launchers("python", wheel)
+    assert retired in moved
+    assert moved[retired].read_bytes() == b"old"
+    assert not retired.exists()
+
+
 def test_restore_launchers_replaces_a_partial_exe(tmp_path: Path) -> None:
-    """pip can die after writing a new karox6.exe: the good .old launcher must come back
+    """pip can die after writing a new karox.exe: the good .old launcher must come back
     even though an exe exists — the old code skipped the restore then and kept broken."""
-    exe = tmp_path / "karox6.exe"
-    old = tmp_path / "karox6.exe.123.old"
+    exe = tmp_path / "karox.exe"
+    old = tmp_path / "karox.exe.123.old"
     exe.write_bytes(b"partial")
     old.write_bytes(b"good")
     update._restore_launchers({exe: old})
