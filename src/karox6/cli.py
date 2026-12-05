@@ -674,6 +674,10 @@ def _chat(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if not args.model and not (sys.stdin.isatty() and sys.stdout.isatty()):
         parser.error("--model is required (or set KAROX_MODEL, or run `karox` in a terminal)")
     interrupts = _Interrupts()  # before the frame: Ctrl+C must not raise inside the imports
+    from karox6 import chat_exit
+    from karox6.settings import default_home
+
+    chat_exit.install(default_home())  # mouse modes off and a note on any exit
     try:
         splash = _first_frame(args)  # on screen before asyncio and prompt_toolkit are imported
         try:
@@ -685,6 +689,9 @@ def _chat(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 splash.close()
             sys.stderr.write(f"karox: {exc}\n")
             return 2
+        except BaseException as exc:
+            chat_exit.note_error(exc)
+            raise
         finally:
             if splash is not None:
                 splash.close()
