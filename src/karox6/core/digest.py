@@ -10,6 +10,7 @@ from karox6.core import events as ev
 _SHELL_TOOLS = frozenset({"bash", "shell", "powershell", "pwsh", "job_output"})
 _GREP_MATCH_LINE = re.compile(r"^Line \d+:")
 _EXIT_MARKER = re.compile(r"^\[exit code:\s*-?\d+")
+_COMMAND_NOISE = re.compile(r"^(?:COMMIT[;.]?|EXIT\s*:?\s*-?\d+[;.]?)$", re.IGNORECASE)
 
 
 def brief(arguments: str, limit: int = 120) -> str:
@@ -42,7 +43,7 @@ def is_tool_failure(event: ev.ToolFinished) -> bool:
 
 
 def outcome(event: ev.ToolFinished, limit: int = 140) -> str:
-    """One line about a finished tool: exit code, read/search size, or first/last line."""
+    """One line about a finished tool: exit code, read/search size, or first useful line."""
     name = event.name.rsplit("/", 1)[-1]  # "agent-1/read" -> "read"
     lines = [ln.strip() for ln in event.output.strip().splitlines() if ln.strip()]
     meta = event.meta
@@ -51,19 +52,20 @@ def outcome(event: ev.ToolFinished, limit: int = 140) -> str:
             return clip(f"not run (rule {meta['blocked_rule']})", limit)
         if meta.get("timed_out") and meta.get("job_id"):
             return clip(f"background job {meta['job_id']}", limit)
-        content = [ln for ln in lines if not _EXIT_MARKER.match(ln)]
-        last = content[-1] if content else ""
+        content = [ln for ln in lines if _meaningful(ln)]
+        first = content[0] if content else ""
         code = meta.get("exit_code")
         if isinstance(code, int):
-            summary = f"exit {code} · {last}" if last else f"exit {code}"
+            summary = f"exit {code} · {first}" if first else f"exit {code}"
             return clip(summary, limit)
         if event.is_error:
-            return clip(last or (lines[-1] if lines else ""), limit)
-        return last[:limit]
+            return clip(first, limit)
+        return first[:limit]
     if not lines:
         return ""
     if event.is_error:
-        return lines[0][:limit]
+        useful = [ln for ln in lines if _meaningful(ln)]
+        return (useful[0] if useful else "")[:limit]
     if name == "read":
         span = meta.get("lines")
         total = meta.get("total_lines")
@@ -100,12 +102,21 @@ def outcome(event: ev.ToolFinished, limit: int = 140) -> str:
         return f"{len(lines)} line" if len(lines) == 1 else f"{len(lines)} lines"
     if name == "skill" and meta.get("skill"):
         return f"loaded {meta['skill']}"
-    # the first line that says something: not a bare tag or bracket (`<skill ...>`, `{`)
-    told = [ln for ln in lines if not _BARE_MARK.fullmatch(ln)]
-    return (told or lines)[0][:limit]
+    # the first line that says something: not a bare tag, bracket or command noise
+    told = [ln for ln in lines if _meaningful(ln)]
+    return told[0][:limit] if told else ""
 
 
 _BARE_MARK = re.compile(r"</?[\w-]+(?:\s[^<>]*)?>|[\[\]{}()]+,?")
+
+
+def _meaningful(line: str) -> bool:
+    """A line worth quoting in the collapsed result: not markup noise or punctuation."""
+    if _EXIT_MARKER.match(line) or _COMMAND_NOISE.fullmatch(line):
+        return False
+    if _BARE_MARK.fullmatch(line):
+        return False
+    return any(ch.isalnum() for ch in line)
 
 
 def clip(text: str, limit: int) -> str:

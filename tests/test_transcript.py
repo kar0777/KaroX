@@ -38,6 +38,7 @@ def test_a_style_holds_across_the_lines_of_one_write():
 
 
 def test_wrapping_counts_terminal_cells():
+    # One unbroken word longer than the line still has to be cut, in any script.
     wrapped = _wrap_fragments([("", "абвгдежзик")], 4)
     assert text_of(wrapped) == ["абвг", "дежз", "ик"]
     # a wide character never straddles the edge
@@ -46,6 +47,48 @@ def test_wrapping_counts_terminal_cells():
     assert text_of(_wrap_fragments([("x", "ab"), ("y", "cdef")], 3)) == ["abc", "def"]
     assert _wrap_fragments([("x", "ab"), ("y", "cdef")], 3)[0] == [("x", "ab"), ("y", "c")]
     assert _wrap_fragments([], 5) == [[]]
+
+
+def test_wrapping_breaks_at_whitespace_before_it_breaks_words():
+    assert text_of(_wrap_fragments([("", "слова просто разделяются")], 11)) == [
+        "слова",
+        "просто",
+        "разделяются",
+    ]
+    assert text_of(_wrap_fragments([("", "hello brave world")], 10)) == [
+        "hello",
+        "brave",
+        "world",
+    ]
+    wrapped = _wrap_fragments([("", "あいうえお alpha")], 10)
+    assert text_of(wrapped) == ["あいうえお", "alpha"]
+    assert text_of(_wrap_fragments([("", "🙂🙂 alpha")], 5)) == ["🙂🙂", "alpha"]
+
+
+def test_wrapping_breaks_long_paths_after_slashes_and_hyphens():
+    wrapped = text_of(_wrap_fragments([("", "/alpha/beta/gamma")], 8))
+    assert wrapped == ["/alpha/", "beta/", "gamma"]
+    wrapped = text_of(_wrap_fragments([("", "very-long-file-name")], 8))
+    assert wrapped == ["very-", "long-", "file-", "name"]
+
+
+def test_wrapping_keeps_list_and_quote_indentation():
+    assert text_of(_wrap_fragments([("", "- alpha beta cat")], 11)) == [
+        "- alpha",
+        "  beta cat",
+    ]
+    assert text_of(_wrap_fragments([("", "1. alpha beta cat")], 11)) == [
+        "1. alpha",
+        "   beta cat",
+    ]
+    assert text_of(_wrap_fragments([("", "│ quoted words here")], 13)) == [
+        "│ quoted",
+        "│ words here",
+    ]
+    assert text_of(_wrap_fragments([("", "    indented words wrap")], 14)) == [
+        "    indented",
+        "    words wrap",
+    ]
 
 
 def test_tabs_expand_to_stops_of_four_across_writes():
