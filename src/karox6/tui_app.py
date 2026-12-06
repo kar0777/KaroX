@@ -96,7 +96,9 @@ _WHEEL_LINES = 3
 _TAB = 4
 
 Run = tuple[str, str]  # (prompt_toolkit style, text without control characters)
+_StyleKey = tuple[tuple[str, int], ...]
 _WrapResult = tuple[list[StyleAndTextTuples], list[str]]
+_DIFF_SIGN = re.compile(r"^\s*[-+]\s")
 
 _SGR = re.compile("\x1b\\[([0-9;]*)m")
 _FG = {
@@ -281,9 +283,62 @@ def _plain_prefix(runs: list[Run], limit: int) -> str:
     return "".join(out)
 
 
+def _runs_style_key(runs: list[Run], limit: int) -> _StyleKey:
+    """Styles and lengths of the runs covering the first ``limit`` characters."""
+    out: list[tuple[str, int]] = []
+    left = max(limit, 0)
+    for style, text in runs:
+        if left <= 0:
+            break
+        take = min(len(text), left)
+        if take:
+            if out and out[-1][0] == style:
+                out[-1] = (style, out[-1][1] + take)
+            else:
+                out.append((style, take))
+            left -= take
+    return tuple(out)
+
+
+def _first_text_style(runs: list[Run]) -> str:
+    for style, text in runs:
+        for char in text:
+            if not char.isspace():
+                return style
+    return ""
+
+
+def _diff_sign_line(runs: list[Run], prefix: str) -> bool:
+    """A tinted +/- line is diff content, even though +/- is also bullet punctuation."""
+    if not _DIFF_SIGN.match(prefix):
+        return False
+    style = _first_text_style(runs)
+    return "bg:" in style or FILL in style
+
+
+def _deco_style(style: str) -> str:
+    return style if DECO in style else f"{style} {DECO}".strip()
+
+
 def _deco_runs(runs: list[Run]) -> list[Run]:
     """Runs marked as interface decoration so copying does not mistake them for text."""
-    return [(style if DECO in style else f"{style} {DECO}".strip(), text) for style, text in runs]
+    return [(_deco_style(style), text) for style, text in runs]
+
+
+def _space_prefix(runs: list[Run], count: int) -> list[Run]:
+    """The first ``count`` characters as spaces, keeping their original styles."""
+    out: list[Run] = []
+    left = max(count, 0)
+    for style, text in runs:
+        if left <= 0:
+            break
+        take = min(len(text), left)
+        if take:
+            _extend(cast(StyleAndTextTuples, out), _deco_style(style), " " * take)
+            left -= take
+    if left:
+        _extend(cast(StyleAndTextTuples, out), DECO, " " * left)
+    return out
 
 
 def _continuation_for(runs: list[Run], width: int) -> tuple[str, list[Run]]:
@@ -291,17 +346,21 @@ def _continuation_for(runs: list[Run], width: int) -> tuple[str, list[Run]]:
 
     Only the first width-plus-a-marker characters can matter: a prefix wider than that is
     disabled by the wrapper anyway. Quote bars are copied with their original style;
-    list indentation is inserted as plain decoration spaces.
+    list indentation is inserted as decoration spaces with the line's own style.
     """
     prefix = _plain_prefix(runs, width + 12)
-    indent = continuation_indent(prefix)
+    if _diff_sign_line(runs, prefix):
+        leading = re.match(r"^\s+", prefix)
+        indent = leading.group(0) if leading else ""
+    else:
+        indent = continuation_indent(prefix)
     if not indent:
         return "", []
     if not continuation_fits(width, cell_width(indent)):
         return "", []
     if prefix.startswith(indent):
         return indent, _deco_runs(_slice_runs(runs, 0, len(indent)))
-    return indent, [(DECO, indent)]
+    return indent, _space_prefix(runs, len(indent))
 
 
 def _wrap_complete_detailed(runs: list[Run], width: int) -> _WrapResult:
@@ -382,8 +441,8 @@ class _TranscriptControl(UIControl):
         self._live: list[Run] = []  # the answer's line still being streamed
         self._live_lines: list[StyleAndTextTuples] = []
         self._live_joins: list[str] = []
-        # The live line's append-only wrapper: (width, plain text fed, state).
-        self._live_wrap: tuple[int, str, WordWrapper] | None = None
+        # The live line's append-only wrapper: (width, text fed, style key, state).
+        self._live_wrap: tuple[int, str, _StyleKey, WordWrapper] | None = None
 
         self.follow: bool = True
         self.scroll_top: int = 0
@@ -587,11 +646,12 @@ class _TranscriptControl(UIControl):
         indent, indent_runs = _continuation_for(self._live, width)
         state: WordWrapper | None = None
         if self._live_wrap is not None:
-            old_width, fed_text, old_state = self._live_wrap
+            old_width, fed_text, fed_key, old_state = self._live_wrap
             if (
                 old_width == width
                 and old_state.indent_text == indent
                 and plain.startswith(fed_text)
+                and _runs_style_key(self._live, len(fed_text)) == fed_key
             ):
                 state = old_state
                 state.feed(_slice_runs(self._live, len(fed_text), len(plain)))
@@ -599,7 +659,7 @@ class _TranscriptControl(UIControl):
             state = WordWrapper(width, indent, indent_runs)
             state.feed(self._live)
         rows, joins = state.snapshot_detailed()
-        self._live_wrap = (width, plain, state)
+        self._live_wrap = (width, plain, _runs_style_key(self._live, len(plain)), state)
         return cast(list[StyleAndTextTuples], rows), joins
 
     def _sync_wrap(self, width: int) -> None:

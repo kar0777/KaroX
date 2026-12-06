@@ -29,8 +29,12 @@ _BULLET_PREFIX = re.compile(r"^(\s*[-*+•]\s+(?:\[[ xX]\]\s+)?)")
 _NUMBERED_PREFIX = re.compile(r"^(\s*\d{1,3}[.)]\s+)")
 _LEADING_SPACE = re.compile(r"^\s+")
 _TOKEN = re.compile(r"\s+|\S+")
-_MARKER_ONLY = re.compile(r"(?:[-*+•](?:\[[ xX]\])?|\d{1,3}[.)]|[│|>]+)")
+_MARKER_ONLY = re.compile(r"\s*(?:[-*+•](?:\s+\[[ xX]\])?|\d{1,3}[.)]|(?:[│|>]\s*)+)\s*")
 _BREAK_AFTER = "-/\\"
+
+
+def _marker_only(text: str) -> bool:
+    return bool(text.strip() and _MARKER_ONLY.fullmatch(text))
 
 
 def continuation_indent(text: str) -> str:
@@ -313,9 +317,7 @@ class WordWrapper:
     def _row_is_marker_only(self) -> bool:
         if self._split_row:
             return False
-        text = "".join(part for _style, part in self.rows[-1])
-        compact = "".join(char for char in text if not char.isspace())
-        return bool(compact and _MARKER_ONLY.fullmatch(compact))
+        return _marker_only("".join(part for _style, part in self.rows[-1]))
 
     def _emit_long(self, pieces: list[_Piece]) -> None:
         remaining = list(pieces)
@@ -433,8 +435,7 @@ def _fast_narrow_rows(text: str, width: int) -> tuple[list[str], list[str]]:
     def marker_only() -> bool:
         if split_row:
             return False
-        compact = "".join(char for char in rows[-1] if not char.isspace())
-        return bool(compact and _MARKER_ONLY.fullmatch(compact))
+        return _marker_only(rows[-1])
 
     def emit_long(word: str) -> None:
         nonlocal col, row_has_text, split_row

@@ -367,3 +367,38 @@ def test_a_wrapped_tinted_line_keeps_its_background_on_the_continuation_indent()
     assert continuation[0][1] == "  "
     assert "bg:#1e3a2a" in continuation[0][0]
     assert "class:deco" in continuation[0][0]
+
+
+def test_a_wrapped_tinted_list_styles_the_generated_continuation_indent() -> None:
+    line = "\x1b[32;48;2;30;58;42m* alpha beta gamma\x1b[K\x1b[0m\n"
+    pane = _TranscriptControl()
+    pane.append(line)
+    pane.create_content(10, 5)
+    continuation = pane._visual_lines[1]
+    assert continuation[0][1] == "  "
+    assert "bg:#1e3a2a" in continuation[0][0]
+    assert "class:fill" in continuation[0][0]
+    assert "class:deco" in continuation[0][0]
+
+
+@pytest.mark.parametrize("erased", [True, False])
+@pytest.mark.parametrize(
+    ("sign", "sgr", "background"),
+    [
+        ("+", "32;48;2;30;58;42", "#1e3a2a"),
+        ("-", "31;48;2;68;33;42", "#44212a"),
+    ],
+)
+def test_wrapped_diff_lines_are_not_indented_like_bullets(
+    sign: str, sgr: str, background: str, erased: bool
+) -> None:
+    fill = "\x1b[K" if erased else ""
+    line = f"\x1b[{sgr}m{sign} alpha beta gamma{fill}\x1b[0m\n"
+    pane = _TranscriptControl()
+    pane.append(line)
+    pane.create_content(10, 5)
+    rows = pane._visual_lines
+    texts = ["".join(fragment[1] for fragment in row) for row in rows]
+    assert texts == [f"{sign} alpha", "beta gamma"]
+    assert f"bg:{background}" in rows[1][0][0]
+    assert ("class:fill" in rows[1][0][0]) == erased
