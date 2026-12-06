@@ -2565,12 +2565,12 @@ def build_prompt_session(
     skills: bool = True,
 ) -> PromptSession[str]:
     """Create a configured inline PromptSession (testable with PipeInput + DummyOutput)."""
-    from prompt_toolkit import PromptSession
+    from karox6.tui_completion import CompletionPromptSession
 
     store = build_history(history)
     more = _glyphs(encoding or getattr(sys.stdout, "encoding", None))["more"]
     resolved_home = home or (history.parent if isinstance(history, Path) else None)
-    return PromptSession(
+    return CompletionPromptSession(
         history=store,
         multiline=True,
         prompt_continuation=lambda _w, _n, _wrap: more,

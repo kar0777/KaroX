@@ -59,6 +59,7 @@ from karox6.tui import (
     build_history,
     pasted_line_end,
 )
+from karox6.tui_completion import CompletionBuffer
 from karox6.tui_input import coalescing_input
 from karox6.tui_paste import WARN_BYTES, PasteChunks
 from karox6.tui_picker import ROWS as PICK_ROWS
@@ -84,6 +85,8 @@ from karox6.tui_theme import Theme, xterm_hex
 if TYPE_CHECKING:
     from prompt_toolkit.key_binding.key_bindings import NotImplementedOrNone
     from prompt_toolkit.layout.containers import WindowRenderInfo
+    from prompt_toolkit.layout.mouse_handlers import MouseHandlers
+    from prompt_toolkit.layout.screen import Screen, WritePosition
 
     from karox6.splash import Splash
 
@@ -361,6 +364,11 @@ class _TranscriptControl(UIControl):
         # under a selection being dragged.
         self._frozen: _RowsView | None = None
         self.on_copy: Callable[[str], None] | None = None
+        # Rows between the pointer and the scrollbar thumb's top while its drag lasts.
+        # A track drag instead remembers the pressed row and resulting scroll position,
+        # so the click pages once and subsequent movement is relative (no jump).
+        self._scrollbar_drag_offset: float | None = None
+        self._scrollbar_drag_anchor: tuple[float, int] | None = None
 
     def _reset_selection(self) -> None:
         self._sel_anchor = self._sel_point = None
@@ -393,6 +401,8 @@ class _TranscriptControl(UIControl):
         self.scroll_top = 0
         self.total_visual_lines = 1
         self._reset_selection()
+        self._scrollbar_drag_offset = None
+        self._scrollbar_drag_anchor = None
 
     def set_live(self, text: str) -> None:
         """Show ``text`` (one line, may hold colours) after the last line until replaced."""
@@ -566,6 +576,80 @@ class _TranscriptControl(UIControl):
         self.scroll_top = 0
         return changed
 
+    # -- scrollbar mouse interaction ---------------------------------------------------
+
+    def _scrollbar_thumb(self, height: int) -> tuple[int, int] | None:
+        """The thumb's first row and height in a track ``height`` rows tall, using the
+        same proportions as ``ScrollbarMargin`` renders them; nothing when all fits."""
+        content = self.total_visual_lines
+        if height <= 0 or content <= height:
+            return None
+        thumb_height = int(min(height, max(1, height * height / content)))
+        thumb_top = int(height * self.scroll_top / content)
+        return thumb_top, thumb_height
+
+    def _scrollbar_mouse(
+        self, mouse_event: MouseEvent, row: float, height: int
+    ) -> NotImplementedOrNone:
+        """Scroll for a mouse event in the scrollbar's column. ``row`` is viewport-local."""
+        kind = mouse_event.event_type
+        if kind == MouseEventType.SCROLL_UP:
+            self.scroll_by(-_WHEEL_LINES)
+            return None
+        if kind == MouseEventType.SCROLL_DOWN:
+            self.scroll_by(_WHEEL_LINES)
+            return None
+
+        if kind == MouseEventType.MOUSE_DOWN:
+            if mouse_event.button not in (MouseButton.LEFT, MouseButton.UNKNOWN):
+                return NotImplemented
+            thumb = self._scrollbar_thumb(height)
+            if thumb is None:
+                return NotImplemented
+            top, thumb_height = thumb
+            row = max(0.0, min(height - 1.0, row))
+            bottom = min(top + thumb_height, height - 1)
+            if top <= row <= bottom:
+                self._scrollbar_drag_offset = row - top
+                self._scrollbar_drag_anchor = None
+            else:
+                if row < top:
+                    self.scroll_page_up()
+                else:
+                    self.scroll_page_down()
+                self._scrollbar_drag_offset = 0.0
+                self._scrollbar_drag_anchor = (row, self.scroll_top)
+            return None
+
+        if kind == MouseEventType.MOUSE_MOVE:
+            if self._scrollbar_drag_offset is None:
+                return NotImplemented
+            content = self.total_visual_lines
+            if height <= 0 or content <= height:
+                self._scrollbar_drag_offset = None
+                self._scrollbar_drag_anchor = None
+                return None
+            row = max(0.0, min(height - 1.0, row))
+            thumb = self._scrollbar_thumb(height)
+            assert thumb is not None
+            travel = max(1, height - thumb[1])
+            if self._scrollbar_drag_anchor is not None:
+                anchor_row, anchor_scroll = self._scrollbar_drag_anchor
+                target = anchor_scroll + round((row - anchor_row) * self.max_scroll / travel)
+            else:
+                thumb_top = max(0.0, min(float(travel), row - self._scrollbar_drag_offset))
+                target = round(thumb_top * self.max_scroll / travel)
+            self.scroll_by(target - self.scroll_top)
+            return None
+
+        if kind == MouseEventType.MOUSE_UP:
+            if self._scrollbar_drag_offset is None:
+                return NotImplemented
+            self._scrollbar_drag_offset = None
+            self._scrollbar_drag_anchor = None
+            return None
+        return NotImplemented
+
     @override
     def is_focusable(self) -> bool:
         return False
@@ -665,6 +749,20 @@ class _TranscriptControl(UIControl):
         if kind == MouseEventType.SCROLL_DOWN:
             self.scroll_by(_WHEEL_LINES)
             return None
+        if self._scrollbar_drag_offset is not None and kind in (
+            MouseEventType.MOUSE_MOVE,
+            MouseEventType.MOUSE_UP,
+        ):
+            # The pointer may leave the scrollbar column during a drag. In the content
+            # it arrives as a document row; the visible row is that minus the scroll.
+            return self._scrollbar_mouse(
+                mouse_event, mouse_event.position.y - self.scroll_top, self.last_height
+            )
+        if kind == MouseEventType.MOUSE_DOWN and self._scrollbar_drag_offset is not None:
+            # Terminals can lose a release outside the transcript. A new press ends any
+            # stale scrollbar drag instead of letting it capture the next selection.
+            self._scrollbar_drag_offset = None
+            self._scrollbar_drag_anchor = None
         pos = (mouse_event.position.y, mouse_event.position.x)
         if kind == MouseEventType.MOUSE_DOWN:
             if mouse_event.button in (MouseButton.LEFT, MouseButton.UNKNOWN):
@@ -762,6 +860,58 @@ class _QuietScrollbar(ScrollbarMargin):
         if window_render_info.content_height <= window_render_info.window_height:
             return []
         return super().create_margin(window_render_info, width, height)
+
+
+class _TranscriptWindow(Window):
+    """The conversation window, with mouse events registered for its scrollbar margin.
+
+    prompt_toolkit's ``Window`` only puts mouse handlers over the content rectangle;
+    the margin column it paints afterwards has none. After the normal render, cover each
+    scrollbar margin's rectangle too and translate its rows into viewport rows for the
+    transcript control (the control itself receives document rows, not viewport rows).
+    """
+
+    @override
+    def _write_to_screen_at_index(
+        self,
+        screen: Screen,
+        mouse_handlers: MouseHandlers,
+        write_position: WritePosition,
+        parent_style: str,
+        erase_bg: bool,
+    ) -> None:
+        super()._write_to_screen_at_index(
+            screen, mouse_handlers, write_position, parent_style, erase_bg
+        )
+        control = self.content
+        if not isinstance(control, _TranscriptControl):
+            return
+        widths = [self._get_margin_width(margin) for margin in self.right_margins]
+        move_x = write_position.width - sum(widths)
+        for margin, width in zip(self.right_margins, widths, strict=True):
+            if width > 0 and isinstance(margin, _QuietScrollbar):
+                x_min = write_position.xpos + move_x
+                y_min = write_position.ypos
+                height = write_position.height
+
+                def scrollbar_mouse(
+                    mouse_event: MouseEvent,
+                    *,
+                    _y_min: int = y_min,
+                    _height: int = height,
+                ) -> NotImplementedOrNone:
+                    return control._scrollbar_mouse(
+                        mouse_event, mouse_event.position.y - _y_min, _height
+                    )
+
+                mouse_handlers.set_mouse_handler_for_range(
+                    x_min=x_min,
+                    x_max=x_min + width,
+                    y_min=y_min,
+                    y_max=y_min + height,
+                    handler=scrollbar_mouse,
+                )
+            move_x += width
 
 
 def _windows_terminal() -> bool:
@@ -969,7 +1119,7 @@ class FullScreenTui:
         active_completer: Completer = (
             ThreadedCompleter(base_completer) if complete_in_thread else base_completer
         )
-        self._input_buffer = Buffer(
+        self._input_buffer = CompletionBuffer(
             name="karox_input",
             history=build_history(history),
             completer=active_completer,
@@ -983,7 +1133,7 @@ class FullScreenTui:
         )
         self._search_toolbar = SearchToolbar(ignore_case=True)
 
-        self._transcript_window = Window(
+        self._transcript_window = _TranscriptWindow(
             content=self._transcript,
             wrap_lines=False,
             get_vertical_scroll=lambda _w: self._transcript.scroll_top,
