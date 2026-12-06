@@ -931,6 +931,19 @@ def test_progress_guard_counts_new_shell_commands_as_progress(tmp_path: Path) ->
 
 
 @needs_git
+def test_progress_guard_failed_shell_commands_do_not_count_as_progress(tmp_path: Path) -> None:
+    ws = make_repo(tmp_path)
+    turns = [
+        Turn(calls=[("bash", {"command": f"echo failing probe {i}; exit 1"})]) for i in range(15)
+    ] + [Turn(text="done")]
+    provider = ScriptedProvider(turns)
+    cfg = SessionConfig(model="m", workspace=ws, home=tmp_path / "home", finish_gate=False)
+    events = run(Session(cfg, provider))
+    notices = [e for e in events if isinstance(e, ev.Notice) and e.kind == "progress_guard"]
+    assert len(notices) == 1
+
+
+@needs_git
 def test_progress_guard_resets_on_diff_change(tmp_path: Path) -> None:
     ws = make_repo(tmp_path)
     turns = [
@@ -1051,6 +1064,27 @@ def test_progress_guard_token_trigger_requires_step_12_and_resets_on_diff(
     assert not [e for e in e_reset if isinstance(e, ev.Notice) and e.kind == "progress_guard"]
 
 
+@needs_git
+def test_progress_guard_token_trigger_fires_at_no_progress_step_8(tmp_path: Path) -> None:
+    files = {f"f{i:02d}.txt": f"line {i}\n" for i in range(4)}
+    ws = make_repo(tmp_path, files=files)
+    big = Usage(input_tokens=1000, output_tokens=10_000, requests=1)
+    turns: list[Any] = [
+        *[Turn(calls=[("read", {"file_path": f"f{i:02d}.txt"})], usage=big) for i in range(4)],
+        *[Turn(calls=[("glob", {"pattern": f"stall{i}*"})], usage=big) for i in range(8)],
+        Turn(text="done"),
+    ]
+    provider = ScriptedProvider(turns)
+    cfg = SessionConfig(model="m", workspace=ws, home=tmp_path / "home", finish_gate=False)
+    events = run(Session(cfg, provider))
+    notices = [e for e in events if isinstance(e, ev.Notice) and e.kind == "progress_guard"]
+    assert len(notices) == 1
+    assert all(
+        NO_PROGRESS_NOTICE not in m.content for req in provider.requests[:12] for m in req.messages
+    )
+    assert provider.requests[12].messages[-1].content == NO_PROGRESS_NOTICE
+
+
 def test_no_progress_notice_does_not_push_an_edit() -> None:
     text = NO_PROGRESS_NOTICE.lower()
     assert "stop exploring" in text
@@ -1072,6 +1106,36 @@ def test_progress_guard_over_tokens_fires_once_for_a_real_stall() -> None:
     assert notices[12:] == [None] * 2
 
 
+def test_progress_guard_token_ceiling_fires_while_exploration_continues() -> None:
+    guard = loopguard.ProgressGuard(token_threshold=100, stall_steps=99)
+    guard.reset("same-hash")
+    notices = []
+    for step in range(1, 6):
+        guard.note_command(f"echo probe {step}")
+        notices.append(guard.observe(step, "same-hash", step, step * 100))
+    assert notices[:4] == [None] * 4
+    assert notices[4] == NO_PROGRESS_NOTICE
+
+
+def test_progress_guard_token_ceiling_counts_tokens_since_the_last_diff() -> None:
+    guard = loopguard.ProgressGuard(token_threshold=100, stall_steps=99)
+    guard.reset("start-hash")
+    assert guard.observe(1, "start-hash", 0, 350) is None
+    assert guard.observe(2, "changed-hash", 0, 450) is None
+    assert guard.observe(3, "changed-hash", 1, 800) is None
+    assert guard.observe(4, "changed-hash", 2, 850) is None
+    assert guard.observe(5, "changed-hash", 3, 851) == NO_PROGRESS_NOTICE
+
+
+def test_progress_guard_failed_command_does_not_use_up_its_first_success() -> None:
+    guard = loopguard.ProgressGuard(min_step=1, stall_steps=2)
+    guard.reset("same-hash")
+    guard.note_command("echo probe", success=False)
+    assert guard.observe(1, "same-hash", 0, 0) is None
+    guard.note_command("echo probe", success=True)
+    assert guard.observe(2, "same-hash", 0, 0) is None
+
+
 @needs_git
 def test_progress_guard_token_trigger_ignores_active_read_only_exploration(tmp_path: Path) -> None:
     files = {f"f{i:02d}.txt": f"line {i}\n" for i in range(8)}
@@ -1091,6 +1155,31 @@ def test_progress_guard_token_trigger_ignores_active_read_only_exploration(tmp_p
     events = run(Session(cfg, provider))
     assert finished(events).status == "completed"
     assert not [e for e in events if isinstance(e, ev.Notice) and e.kind == "progress_guard"]
+
+
+@needs_git
+def test_progress_guard_token_ceiling_fires_during_continued_exploration(tmp_path: Path) -> None:
+    files = {f"f{i:02d}.txt": f"line {i}\n" for i in range(15)}
+    ws = make_repo(tmp_path, files=files)
+    big = Usage(input_tokens=1000, output_tokens=10_000, requests=1)
+    turns: list[Any] = []
+    for i in range(30):
+        if i % 2 == 0:
+            calls = [("read", {"file_path": f"f{i // 2:02d}.txt"})]
+        else:
+            calls = [("bash", {"command": f"echo audit {i}"})]
+        turns.append(Turn(calls=calls, usage=big))
+    turns.append(Turn(text="done"))
+
+    provider = ScriptedProvider(turns)
+    cfg = SessionConfig(model="m", workspace=ws, home=tmp_path / "home", finish_gate=False)
+    events = run(Session(cfg, provider))
+    notices = [e for e in events if isinstance(e, ev.Notice) and e.kind == "progress_guard"]
+    assert len(notices) == 1
+    assert all(
+        NO_PROGRESS_NOTICE not in m.content for req in provider.requests[:20] for m in req.messages
+    )
+    assert any(req.messages[-1].content == NO_PROGRESS_NOTICE for req in provider.requests[20:])
 
 
 @needs_git
