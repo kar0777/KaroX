@@ -76,10 +76,10 @@ from karox6.tui_text import (
     cell_width,
     clip_cells,
     key_hints,
-    narrow,
     status_bar_fragments,
 )
 from karox6.tui_theme import Theme, xterm_hex
+from karox6.tui_wrap import WordWrapper, continuation_indent, wrap_runs
 
 if TYPE_CHECKING:
     from prompt_toolkit.key_binding.key_bindings import NotImplementedOrNone
@@ -247,44 +247,69 @@ def _extend(line: StyleAndTextTuples, style: str, text: str) -> None:
         line.append((style, text))
 
 
-def _wrap_into(lines: list[StyleAndTextTuples], col: int, runs: list[Run], width: int) -> int:
-    """Append ``runs`` to the visual lines ``lines`` (the last one is open at cell ``col``),
-    breaking at ``width`` cells; returns the new column. Text whose characters all take one
-    cell is cut by slicing; other text goes character by character with its real widths."""
+def _slice_runs(runs: list[Run], start: int, end: int) -> list[Run]:
+    """The characters ``start`` .. ``end`` of concatenated runs, styles kept."""
+    if end <= start:
+        return []
+    out: list[Run] = []
+    pos = 0
     for style, text in runs:
-        if narrow(text):
-            pos = 0
-            while pos < len(text):
-                room = width - col
-                if room <= 0:
-                    lines.append([])
-                    col, room = 0, width
-                piece = text[pos : pos + room]
-                _extend(lines[-1], style, piece)
-                col += len(piece)
-                pos += len(piece)
-            continue
-        chars: list[str] = []
-        for ch in text:
-            cells = max(get_cwidth(ch), 0)
-            if col > 0 and col + cells > width:
-                _extend(lines[-1], style, "".join(chars))
-                chars = []
-                lines.append([])
-                col = 0
-            chars.append(ch)
-            col += cells
-        _extend(lines[-1], style, "".join(chars))
-    return col
+        following = pos + len(text)
+        if following > start and pos < end:
+            left = max(start - pos, 0)
+            right = min(end - pos, len(text))
+            _extend(cast(StyleAndTextTuples, out), style, text[left:right])
+        pos = following
+        if pos >= end:
+            break
+    return out
+
+
+def _plain_prefix(runs: list[Run], limit: int) -> str:
+    """Up to ``limit`` characters from the start of concatenated runs."""
+    out: list[str] = []
+    left = limit
+    for _style, text in runs:
+        if left <= 0:
+            break
+        out.append(text[:left])
+        left -= len(out[-1])
+    return "".join(out)
+
+
+def _deco_runs(runs: list[Run]) -> list[Run]:
+    """Runs marked as interface decoration so copying does not mistake them for text."""
+    return [(style if DECO in style else f"{style} {DECO}".strip(), text) for style, text in runs]
+
+
+def _continuation_for(runs: list[Run], width: int) -> tuple[str, list[Run]]:
+    """Continuation prefix of a logical line as insertable styled runs.
+
+    Only the first width-plus-a-marker characters can matter: a prefix wider than that is
+    disabled by the wrapper anyway. Quote bars are copied with their original style;
+    list indentation is inserted as plain decoration spaces.
+    """
+    prefix = _plain_prefix(runs, width + 12)
+    indent = continuation_indent(prefix)
+    if not indent:
+        return "", []
+    if cell_width(indent) >= width:
+        return "", []
+    if indent.strip():
+        return indent, _deco_runs(_slice_runs(runs, 0, len(indent)))
+    return indent, [(DECO, indent)]
+
+
+def _wrap_complete(runs: list[Run], width: int) -> list[StyleAndTextTuples]:
+    indent, indent_runs = _continuation_for(runs, width)
+    return cast(list[StyleAndTextTuples], wrap_runs(runs, width, indent, indent_runs))
 
 
 def _wrap_fragments(fragments: StyleAndTextTuples, width: int) -> list[StyleAndTextTuples]:
-    """Wrap formatted fragments to terminal cell ``width``, respecting wide Unicode chars."""
+    """Wrap formatted fragments to terminal cell ``width``, respecting words and Unicode."""
     if width <= 0:
         return [fragments]
-    lines: list[StyleAndTextTuples] = [[]]
-    _wrap_into(lines, 0, [(item[0], item[1]) for item in fragments], width)
-    return lines
+    return _wrap_complete([(item[0], item[1]) for item in fragments], width)
 
 
 def _parse_lines(text: str) -> list[list[Run]]:
@@ -337,8 +362,8 @@ class _TranscriptControl(UIControl):
         self._visual_offsets: list[int] = []
         self._visual_lines: list[StyleAndTextTuples] = [[]]
         self._dirty_from: int = 0
-        # The open line as far as it is wrapped: (its index, runs wrapped, column reached).
-        self._tail: tuple[int, int, int] | None = None
+        # The open line's incremental word wrapper: (logical line index, runs fed, state).
+        self._open_wrap: tuple[int, int, WordWrapper] | None = None
 
         # Tool output that Ctrl+O shows or folds: [first line, line count, folded, full].
         self._blocks: list[list[Any]] = []
@@ -386,7 +411,7 @@ class _TranscriptControl(UIControl):
         self._visual_offsets = []
         self._visual_lines = [[]]
         self._dirty_from = 0
-        self._tail = None
+        self._open_wrap = None
         self._blocks = []
         self._live = []
         self.follow = True
@@ -423,7 +448,7 @@ class _TranscriptControl(UIControl):
             shift += len(lines) - count
             block[1] = len(lines)
         self._dirty_from = min(self._dirty_from, self._blocks[0][0])
-        self._tail = None
+        self._open_wrap = None
         self._reset_selection()  # line numbers moved
         return True
 
@@ -454,7 +479,7 @@ class _TranscriptControl(UIControl):
             self._visual_offsets = []
             self._visual_lines = []
             self._dirty_from = 0
-            self._tail = None
+            self._open_wrap = None
             for block in self._blocks:
                 block[0] -= drop
             self._blocks = [block for block in self._blocks if block[0] >= 0]
@@ -466,6 +491,26 @@ class _TranscriptControl(UIControl):
         if len(self._lines) > 1 and not self._lines[-1]:
             return len(self._lines) - 1
         return len(self._lines)
+
+    def _wrap_open_line(self, index: int, line: list[Run], width: int) -> list[StyleAndTextTuples]:
+        """Word-wrap the growing last logical line, feeding its wrapper only new runs."""
+        indent, indent_runs = _continuation_for(line, width)
+        state: WordWrapper | None = None
+        fed = 0
+        if self._open_wrap is not None:
+            open_index, open_fed, open_state = self._open_wrap
+            if (
+                open_index == index
+                and open_fed <= len(line)
+                and open_state.width == width
+                and open_state.indent_text == indent
+            ):
+                state, fed = open_state, open_fed
+        if state is None:
+            state = WordWrapper(width, indent, indent_runs)
+        state.feed(line[fed:])
+        self._open_wrap = (index, len(line), state)
+        return cast(list[StyleAndTextTuples], state.snapshot())
 
     def _sync_wrap(self, width: int) -> None:
         width = max(1, width)
@@ -486,25 +531,10 @@ class _TranscriptControl(UIControl):
             self._visual_offsets = []
             self._visual_lines = []
             self._dirty_from = 0
-            self._tail = None
+            self._open_wrap = None
 
         dirty = min(self._dirty_from, len(self._wrapped_cache), count)
-        tail = self._tail
-        if (
-            tail is not None
-            and dirty == tail[0] == len(self._wrapped_cache) - 1
-            and tail[0] < count
-            and self._visual_lines
-        ):
-            # Only the open line grew: wrap its new runs where the last frame stopped.
-            index, done, col = tail
-            line = self._lines[index]
-            before = len(self._visual_lines)
-            col = _wrap_into(self._visual_lines, col, line[done:], width)
-            self._wrapped_cache[index].extend(self._visual_lines[before:])
-            self._tail = (index, len(line), col)
-            dirty = index + 1
-        elif dirty < len(self._wrapped_cache):
+        if dirty < len(self._wrapped_cache):
             cut = self._visual_offsets[dirty]
             del self._visual_lines[cut:]
             del self._wrapped_cache[dirty:]
@@ -516,11 +546,12 @@ class _TranscriptControl(UIControl):
 
         for i in range(dirty, count):
             self._visual_offsets.append(len(self._visual_lines))
-            wrapped: list[StyleAndTextTuples] = [[]]
-            col = _wrap_into(wrapped, 0, self._lines[i], width)
+            if i == count - 1:
+                wrapped = self._wrap_open_line(i, self._lines[i], width)
+            else:
+                wrapped = _wrap_complete(self._lines[i], width)
             self._wrapped_cache.append(wrapped)
             self._visual_lines.extend(wrapped)
-            self._tail = (i, len(self._lines[i]), col) if i == len(self._lines) - 1 else None
 
         if not self._visual_lines:
             self._visual_lines = [[]]

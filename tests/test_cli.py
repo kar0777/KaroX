@@ -311,4 +311,4 @@ def test_headless_tool_line_skips_closing_tags_and_brackets(capsys):
     )
     lines = capsys.readouterr().err.splitlines()
     shown = [line.split("] ", 1)[1] for line in lines]
-    assert shown == ["line one", '"sum": 5', "exit 0 · b.txt"]
+    assert shown == ["line one", '"sum": 5', "exit 0 · a.txt"]

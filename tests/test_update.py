@@ -102,6 +102,11 @@ def _git(repo: Path, *args: str) -> str:
     ).stdout
 
 
+def _installed_env() -> dict[str, str]:
+    """The installed test package must win over the source tree pytest itself uses."""
+    return {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+
+
 def _commit(repo: Path, message: str, *, version: str | None = None, cli: str = CLI) -> str:
     pkg = repo / "src" / "karox6"
     pkg.mkdir(parents=True, exist_ok=True)
@@ -228,7 +233,11 @@ def test_update_replaces_a_running_launcher_on_windows(
     exe = Path(python).parent / "karox.exe"
     assert exe.is_file()
     running = subprocess.Popen(
-        [str(exe), "sleep", "60"], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True
+        [str(exe), "sleep", "60"],
+        stdout=subprocess.PIPE,
+        stdin=subprocess.DEVNULL,
+        text=True,
+        env=_installed_env(),
     )
     try:
         assert running.stdout is not None
@@ -240,7 +249,9 @@ def test_update_replaces_a_running_launcher_on_windows(
         result = update.run_update(source, lambda _l: None, python=python, workdir=tmp_path)
         assert result.status == "updated"
         assert update.installed(python, ask=True).version == version
-        out = subprocess.run([str(exe)], capture_output=True, text=True, check=True).stdout
+        out = subprocess.run(
+            [str(exe)], capture_output=True, text=True, check=True, env=_installed_env()
+        ).stdout
         assert out.strip() == f"karox {version}"  # the new launcher works
         assert list(exe.parent.glob("karox.exe.*.old"))  # the running one, moved aside
     finally:
@@ -521,6 +532,7 @@ def test_install_script_quotes_repo_and_branch(project: tuple[Path, str], tmp_pa
         capture_output=True,
         text=True,
         check=True,
+        env=_installed_env(),
     )
     assert probe.stdout.strip() == repr(str(quoted)) + " " + repr("it's/main")
 

@@ -17,7 +17,8 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
-from karox6.tui_text import _ANSI, Palette, cell_width, clip_cells
+from karox6.tui_text import _ANSI, Palette, cell_width
+from karox6.tui_wrap import wrap_plain
 
 _FENCE = re.compile(r"^(\s*)(`{3,}|~{3,})\s*([^`\s]*)")
 _HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
@@ -186,29 +187,64 @@ class Markdown:
         count = max(len(r) for r in body)
         cells = [[self._inline(c) for c in r] + [""] * (count - len(r)) for r in body]
         aligns += ["<"] * (count - len(aligns))
-        widths = [max(_width(r[i]) for r in cells) for i in range(count)]
-        room = self.columns() - 1 - 3 * (count - 1)
-        while sum(widths) > room and max(widths) > 1:
-            widest = widths.index(max(widths))
+
+        limit = max(self.columns() - 1, 1)
+        room = limit - 3 * (count - 1)
+        widths = [max(1, *(_width(r[i]) for r in cells)) for i in range(count)]
+        minimum = [
+            max(1, *(_minimum_width(_ANSI.sub("", r[i])) for r in cells)) for i in range(count)
+        ]
+        if sum(minimum) > room:
+            return self._stacked_table(cells, limit)
+        while sum(widths) > room:
+            movable = [i for i in range(count) if widths[i] > minimum[i]]
+            if not movable:
+                return self._stacked_table(cells, limit)
+            widest = max(movable, key=lambda i: widths[i])
             widths[widest] -= 1
+
         p = self.paint
         sep = p("subtle", " │ ")
         out = []
-        for n, row in enumerate(cells):
-            parts = []
-            for i, cell in enumerate(row):
-                shown = _fit(cell, widths[i])
-                pad = widths[i] - _width(shown)
-                if aligns[i] == ">":
-                    shown = " " * pad + shown
-                elif aligns[i] == "^":
-                    shown = " " * (pad // 2) + shown + " " * (pad - pad // 2)
-                else:
-                    shown = shown + " " * pad
-                parts.append(p("bold", shown) if n == 0 else shown)
-            out.append(sep.join(parts).rstrip() + "\n")
+        wrapped = [
+            [_table_cell_lines(cell, widths[i]) for i, cell in enumerate(row)] for row in cells
+        ]
+        for n, row in enumerate(wrapped):
+            height = max(len(cell) for cell in row)
+            for line_no in range(height):
+                parts = []
+                for i, cell in enumerate(row):
+                    shown = cell[line_no] if line_no < len(cell) else ""
+                    pad = max(widths[i] - _width(shown), 0)
+                    if aligns[i] == ">":
+                        shown = " " * pad + shown
+                    elif aligns[i] == "^":
+                        shown = " " * (pad // 2) + shown + " " * (pad - pad // 2)
+                    else:
+                        shown = shown + " " * pad
+                    parts.append(p("bold", shown) if n == 0 else shown)
+                out.append(sep.join(parts).rstrip() + "\n")
             if n == 0:
                 out.append(p.frame("─┼─".join("─" * w for w in widths)) + "\n")
+        return "".join(out)
+
+    def _stacked_table(self, cells: list[list[str]], width: int) -> str:
+        """A narrow table as one ``key: value`` group per row, with nothing left out."""
+        headers = [
+            _ANSI.sub("", cell).strip() or f"column {i + 1}" for i, cell in enumerate(cells[0])
+        ]
+        records = cells[1:]
+        if not records:
+            return "".join(line + "\n" for key in headers for line in wrap_plain(key, width, ""))
+        out: list[str] = []
+        for row_no, row in enumerate(records):
+            if row_no:
+                out.append("\n")
+            for i, cell in enumerate(row):
+                key = headers[i]
+                value = _ANSI.sub("", cell).strip()
+                text = f"{key}: {value}" if value else f"{key}:"
+                out.extend(line + "\n" for line in wrap_plain(text, width, "  "))
         return "".join(out)
 
 
@@ -230,7 +266,14 @@ def _width(painted: str) -> int:
     return cell_width(_ANSI.sub("", painted))
 
 
-def _fit(painted: str, width: int) -> str:
+def _minimum_width(text: str) -> int:
+    """The width one word of ``text`` needs even in the tightest column."""
+    return max((cell_width(word) for word in text.split()), default=0)
+
+
+def _table_cell_lines(painted: str, width: int) -> list[str]:
     if _width(painted) <= width:
-        return painted
-    return clip_cells(_ANSI.sub("", painted), width)
+        return [painted]
+    # The width calculations are for the visible text. Once a cell wraps, inline colour
+    # is dropped rather than risking a half-styled word; nothing textual is removed.
+    return wrap_plain(_ANSI.sub("", painted), width, "")

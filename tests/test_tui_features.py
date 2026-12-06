@@ -526,7 +526,38 @@ def test_outcome_skips_bare_tags_and_brackets():
     assert outcome(done("mcp__calc__add", '{\n  "sum": 42\n}')) == '"sum": 42'
     assert outcome(done("x", '<result id="1">\nthe answer\n</result>')) == "the answer"
     assert outcome(done("skill", '<skill name="fix">\nSteps', skill="fix")) == "loaded fix"
-    assert outcome(done("x", "{}")) == "{}"  # nothing else to say
+    assert outcome(done("x", "{}")) == ""  # noise alone says nothing
+
+
+def test_shell_outcome_picks_the_first_meaningful_line_not_the_last_noise():
+    done = ev.ToolFinished(
+        call_id="c",
+        name="bash",
+        is_error=False,
+        output="\n{\nMigration applied\n}\nCOMMIT;\nEXIT:0\n[exit code: 0]",
+        duration_ms=10,
+        meta={"exit_code": 0},
+    )
+    assert outcome(done) == "exit 0 · Migration applied"
+
+    noise_only = ev.ToolFinished(
+        call_id="n",
+        name="bash",
+        is_error=False,
+        output="{\n}\nCOMMIT;\nEXIT:0\n[exit code: 0]",
+        duration_ms=10,
+        meta={"exit_code": 0},
+    )
+    assert outcome(noise_only) == "exit 0"
+
+    read = ev.ToolFinished(
+        call_id="r",
+        name="read",
+        is_error=False,
+        output="{\n}\nCOMMIT;",
+        duration_ms=5,
+    )
+    assert outcome(read) == "3 lines"
 
 
 def test_skill_completion_follows_the_chat_setting(tmp_path, monkeypatch):

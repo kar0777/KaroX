@@ -284,10 +284,23 @@ def test_render_stream_and_events(tmp_path):
     app.render(ev.ErrorEvent(code="x", message="bad"))
     text = term.text
     assert "thinking: hmm\n" in text
-    assert "● bash ls -la  ✗ boom · 1.5s\n" in text
+    assert "● bash ls -la  ✗ a · 1.5s\n" in text
     assert "    ● agent-1/read x  ✓ 2 lines · 0.0s\n" in text
     assert "retry 2 in 4s: 429" in text
     assert "✗ error: bad" in text
+
+
+def test_system_notice_is_shown_in_full_not_cut_at_200_chars(tmp_path):
+    term = FakeTerm()
+    app, _ = make_app(tmp_path, [], term)
+    text = (
+        "no progress for a while; finish the current verification, "
+        "then answer with what is done and what is still missing. "
+        "Do not start a broad rewrite or repeat the same exploration. "
+        + "the end of this notice must stay visible"
+    )
+    app.render(ev.Notice(kind="progress_guard", text=text))
+    assert f"[progress_guard] {text}" in term.text
 
 
 def test_progress_follows_parallel_calls_and_keeps_output_compact(tmp_path):

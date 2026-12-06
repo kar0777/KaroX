@@ -208,6 +208,45 @@ def test_markdown_partial_line_and_narrow_tables() -> None:
     )
     out = plain(md.feed(wide) + md.flush())
     assert all(cell_width(line) <= 29 for line in out.splitlines())
+    assert "…" not in out
+    assert "x" * 9 in out
+
+
+def test_markdown_tables_wrap_cells_at_widths_50_and_80() -> None:
+    table = (
+        "| Name | Explanation | State |\n"
+        "|---|---|---|\n"
+        "| alpha | wrapping keeps every word visible instead of cutting the cell | green |\n"
+        "| beta | short | yellow with spaces |\n"
+    )
+    for width in (50, 80):
+        out = plain(render(table, len(table), width=width))
+        lines = out.splitlines()
+        assert all(cell_width(line) <= width for line in lines)
+        assert "…" not in out
+        assert any("│" in line for line in lines)  # still a table, not the stacked fallback
+        for word in ("wrapping", "every", "visible", "instead", "cutting", "cell"):
+            assert word in out
+        assert "yellow" in out
+        assert "spaces" in out
+        # The long explanation makes the first body row continue on further lines:
+        # header, rule and two one-line body rows would be four lines in all.
+        assert len(lines) > 4
+
+
+def test_markdown_tables_stack_rows_when_even_one_word_per_column_cannot_fit() -> None:
+    table = (
+        "| Name | Explanation | State |\n"
+        "|---|---|---|\n"
+        "| alpha | extraordinarily long explanation keeps every word | green |\n"
+    )
+    out = plain(render(table, len(table), width=24))
+    assert "Name: alpha" in out
+    assert "Explanation:" in out
+    assert "extraordinarily" in out
+    assert "State: green" in out
+    assert "…" not in out
+    assert all(cell_width(line) <= 24 for line in out.splitlines())
 
 
 def test_code_colours_by_language() -> None:

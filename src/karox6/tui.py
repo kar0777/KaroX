@@ -1335,7 +1335,7 @@ class ChatApp:
                     + "\n"
                 )
         elif isinstance(event, ev.Notice):
-            self.write(p("warning", f"  [{event.kind}] {_plain_text(event.text)[:200]}") + "\n")
+            self.write(p("warning", f"  [{event.kind}] {_plain_text(event.text)}") + "\n")
         elif isinstance(event, ev.Compacted):
             self.write(
                 p(
