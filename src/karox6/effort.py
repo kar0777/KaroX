@@ -2,8 +2,8 @@
 
 The wire value is only a string, and OpenAI-compatible servers differ in what they
 accept. KaroX therefore validates only what it knows: explicit per-model rules from the
-user's config first, then facts already encoded by a provider adapter. Unknown stays
-unknown: a value is sent as typed, with the chat saying so.
+user's config first, then documented provider facts. Unknown stays unknown: a value is
+sent as typed, with the chat saying so.
 """
 
 from __future__ import annotations
@@ -14,6 +14,8 @@ from typing import Any
 
 STANDARD_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 OFF_VALUES = frozenset({"off", "default", "none"})
+DEEPSEEK_EFFORTS = ("none", "low", "high", "max")
+DEEPSEEK_ALIASES = {"medium": "high", "xhigh": "max", "minimal": "low"}
 
 
 def clean_levels(value: Any) -> tuple[str, ...]:
@@ -36,6 +38,10 @@ def clean_levels(value: Any) -> tuple[str, ...]:
 
 def _base_name(model: str) -> str:
     return model.strip().lower().rsplit("/", 1)[-1].split(":", 1)[0]
+
+
+def _deepseek_chat(provider_name: str, model: str) -> bool:
+    return provider_name == "openai-chat" and _base_name(model).startswith("deepseek")
 
 
 def configured_efforts(
@@ -67,7 +73,9 @@ def configured_efforts(
 
 
 def builtin_efforts(provider_name: str, model: str) -> tuple[str, ...] | None:
-    """Levels a provider adapter already encodes; None where it passes any string through."""
+    """Documented levels a provider family accepts; None where any string may go through."""
+    if _deepseek_chat(provider_name, model):
+        return DEEPSEEK_EFFORTS
     if provider_name == "anthropic":
         from karox6.providers.anthropic import effort_levels
 
@@ -79,26 +87,83 @@ def builtin_efforts(provider_name: str, model: str) -> tuple[str, ...] | None:
     return None
 
 
+def _effort_facts(
+    provider_name: str,
+    model: str,
+    rules: Mapping[str, Sequence[str]] | None,
+) -> tuple[tuple[str, ...] | None, Mapping[str, str], str]:
+    """Levels, input aliases and the family name for them; user rules disable built-ins."""
+    configured = configured_efforts(rules, model)
+    if configured is not None:
+        return configured, {}, "config"
+    if _deepseek_chat(provider_name, model):
+        return DEEPSEEK_EFFORTS, DEEPSEEK_ALIASES, "DeepSeek"
+    return builtin_efforts(provider_name, model), {}, provider_name
+
+
 def supported_efforts(
     provider_name: str,
     model: str,
     rules: Mapping[str, Sequence[str]] | None = None,
 ) -> tuple[str, ...] | None:
     """Configured per-model levels, else the adapter's built-in knowledge, else unknown."""
-    configured = configured_efforts(rules, model)
-    if configured is not None:
-        return configured
-    return builtin_efforts(provider_name, model)
+    return _effort_facts(provider_name, model, rules)[0]
 
 
-def parse_effort(value: str | None) -> str | None:
-    """The effort a user asked for; ``off``/``default``/``none`` mean the provider default."""
+def parse_effort(
+    value: str | None,
+    provider_name: str = "",
+    model: str = "",
+    rules: Mapping[str, Sequence[str]] | None = None,
+) -> str | None:
+    """The effort a user asked for; ``off``/``default`` mean the provider default,
+    and ``none`` does too except where it is a real level (DeepSeek thinking off)."""
     if value is None:
         return None
     effort = value.strip().lower()
-    if not effort or effort in OFF_VALUES:
+    if not effort or effort in OFF_VALUES - {"none"}:
+        return None
+    if effort == "none" and "none" not in (supported_efforts(provider_name, model, rules) or ()):
         return None
     return effort
+
+
+def _canonical_effort(
+    value: str,
+    provider_name: str,
+    model: str,
+    rules: Mapping[str, Sequence[str]] | None,
+) -> tuple[str, str | None]:
+    effort = value.strip().lower()
+    if not effort or any(c.isspace() for c in effort):
+        raise ValueError("reasoning effort must be one non-empty word")
+    levels, aliases, label = _effort_facts(provider_name, model, rules)
+    canonical = effort
+    if levels is not None and effort not in levels:
+        canonical = aliases.get(effort, effort)
+    if levels is not None and canonical not in levels:
+        allowed = ", ".join(levels)
+        raise ValueError(
+            f"reasoning effort {effort!r} is not supported by {model} on {provider_name} "
+            f"(supported: {allowed}; off uses the provider default)"
+        )
+    if canonical == effort:
+        return effort, None
+    note = f"{effort} -> {canonical} ({label} supports {', '.join(levels or ())})"
+    return canonical, note
+
+
+def resolve_effort(
+    value: str | None,
+    provider_name: str,
+    model: str,
+    rules: Mapping[str, Sequence[str]] | None = None,
+) -> tuple[str | None, str | None]:
+    """The wire effort and an alias note, after applying the off spellings."""
+    effort = parse_effort(value, provider_name, model, rules)
+    if effort is None:
+        return None, None
+    return _canonical_effort(effort, provider_name, model, rules)
 
 
 def validate_effort(
@@ -108,17 +173,7 @@ def validate_effort(
     rules: Mapping[str, Sequence[str]] | None = None,
 ) -> str:
     """Canonical lowercase effort, or ValueError listing what this provider/model accepts."""
-    effort = value.strip().lower()
-    if not effort or any(c.isspace() for c in effort):
-        raise ValueError("reasoning effort must be one non-empty word")
-    levels = supported_efforts(provider_name, model, rules)
-    if levels is not None and effort not in levels:
-        allowed = ", ".join(levels)
-        raise ValueError(
-            f"reasoning effort {effort!r} is not supported by {model} on {provider_name} "
-            f"(supported: {allowed}; off uses the provider default)"
-        )
-    return effort
+    return _canonical_effort(value, provider_name, model, rules)[0]
 
 
 def allowed_text(
@@ -133,4 +188,4 @@ def allowed_text(
             "allowed: unknown for this provider/model "
             "(values are sent as typed; set efforts in config.toml)"
         )
-    return f"allowed: {', '.join(levels)} (off uses the provider default)"
+    return f"allowed: {' · '.join(levels)} (off uses the provider default)"

@@ -642,11 +642,38 @@ def test_effort_command_changes_the_next_request(tmp_path):
     asyncio.run(app.run())
     assert [r.reasoning_effort for r in provider.requests] == ["high", None]
     assert "reasoning effort: provider default" in term.text
-    assert "allowed: low, medium, high, xhigh" in term.text
+    assert "allowed: low · medium · high · xhigh" in term.text
     assert "reasoning effort: high" in term.text
     assert "reasoning effort 'max' is not supported" in term.text
     assert "off uses the provider default" in term.text
     assert app.status_snapshot().effort == ""
+
+
+def test_effort_command_maps_deepseek_aliases_and_sends_none(tmp_path):
+    lines = [
+        "/effort",
+        "/effort medium",
+        "first",
+        "/effort none",
+        "second",
+        "/effort bogus",
+        "/effort off",
+        "third",
+        "/quit",
+    ]
+    term = FakeTerm(lines)
+    app, provider = make_app(
+        tmp_path, [Turn(text="one"), Turn(text="two"), Turn(text="three")], term
+    )
+    app.config.model = "deepseek-chat"
+    asyncio.run(app.run())
+    assert [r.reasoning_effort for r in provider.requests] == ["high", "none", None]
+    assert "allowed: none · low · high · max" in term.text
+    assert "medium -> high (DeepSeek supports none, low, high, max)" in term.text
+    assert "reasoning effort: high" in term.text
+    assert "reasoning effort: none" in term.text
+    assert "reasoning effort 'bogus' is not supported" in term.text
+    assert "supported: none, low, high, max" in term.text
 
 
 def test_effort_unknown_for_the_model_is_accepted_with_a_hint(tmp_path):
@@ -667,6 +694,22 @@ def test_switching_to_a_model_without_that_effort_uses_the_provider_default(tmp_
     assert provider.requests[0].reasoning_effort is None
     assert "reasoning effort 'high' is not supported by other" in term.text
     assert "using the provider default" in term.text
+
+
+def test_switching_to_deepseek_canonicalizes_a_known_alias(tmp_path):
+    term = FakeTerm(["/effort medium", "/model deepseek-chat", "first", "/quit"])
+    app, provider = make_app(tmp_path, [Turn(text="one")], term)
+    asyncio.run(app.run())
+    assert provider.requests[0].reasoning_effort == "high"
+    assert "medium -> high (DeepSeek supports none, low, high, max)" in term.text
+
+
+def test_deepseek_none_does_not_follow_a_switch_to_a_model_without_it(tmp_path):
+    term = FakeTerm(["/effort none", "/model other", "first", "/quit"])
+    app, provider = make_app(tmp_path, [Turn(text="one")], term)
+    app.config.model = "deepseek-chat"
+    asyncio.run(app.run())
+    assert provider.requests[0].reasoning_effort is None
 
 
 def test_replay_shows_a_failed_command_as_failed(tmp_path):

@@ -37,7 +37,7 @@ from karox6.chat_features import (
 )
 from karox6.core import events as ev
 from karox6.core.digest import brief, clip, explain_error, is_tool_failure, outcome
-from karox6.effort import allowed_text, parse_effort, validate_effort
+from karox6.effort import allowed_text, resolve_effort
 from karox6.tools.jobs import incomplete_utf8_tail
 from karox6.tui_markdown import Markdown
 from karox6.tui_text import (
@@ -272,6 +272,8 @@ _UPDATE_ARGS: tuple[tuple[str, str], ...] = (
 )
 
 _EFFORT_ARGS: tuple[tuple[str, str], ...] = (
+    ("none", "thinking off where supported; otherwise the provider default"),
+    ("minimal", "the least reasoning, where the model has it"),
     ("low", "quick answers, little reasoning"),
     ("medium", "balanced"),
     ("high", "think harder (slower, more tokens)"),
@@ -1647,19 +1649,19 @@ class ChatApp:
         elif name == "/effort":
             if arg:
                 try:
-                    effort = parse_effort(arg)
-                    if effort is not None:
-                        effort = validate_effort(
-                            effort,
-                            self.config.provider_name,
-                            self.config.model,
-                            self.config.model_efforts,
-                        )
+                    effort, note = resolve_effort(
+                        arg,
+                        self.config.provider_name,
+                        self.config.model,
+                        self.config.model_efforts,
+                    )
                 except ValueError as exc:
                     self.write(self.paint("yellow", str(exc)) + "\n")
                 else:
                     # The session reads the config at its next request.
                     self.config.reasoning_effort = effort
+                    if note:
+                        self.write(note + "\n")
                     self._show_effort()
             else:
                 self._show_effort()
@@ -2048,12 +2050,15 @@ class ChatApp:
         if not effort:
             return
         try:
-            validate_effort(
+            self.config.reasoning_effort, note = resolve_effort(
                 effort, self.config.provider_name, self.config.model, self.config.model_efforts
             )
         except ValueError as exc:
             self.config.reasoning_effort = None
             self.write(self.paint("yellow", f"{exc}; using the provider default") + "\n")
+        else:
+            if note:
+                self.write(note + "\n")
 
     def _switch_model(self, chosen: str) -> None:
         args = self.bridge_agent_args

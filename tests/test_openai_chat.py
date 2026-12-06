@@ -62,6 +62,13 @@ def test_body_shape():
     assert body["custom"] == 1
 
 
+def test_reasoning_effort_none_is_sent_on_the_wire():
+    req = request()
+    req.reasoning_effort = "none"
+    _, body = run_response(sse(chunk({"content": "ok"}, "stop")), req=req)
+    assert body["reasoning_effort"] == "none"
+
+
 def test_wire_tool_calls_and_reasoning():
     req = request()
     req.messages += [

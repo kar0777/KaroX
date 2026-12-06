@@ -68,8 +68,8 @@ api_key_env = ""
 efforts = ["low", "medium", "high"]   # the levels this profile's model accepts
 
 # Or name the model (exact name or a * pattern); this still applies after /model switches:
-[models."deepseek-v4-1-flash-*"]
-efforts = ["low", "medium", "high", "xhigh"]
+[models."qwen3-coder*"]
+efforts = ["low", "medium", "high"]
 ```
 
 In the chat, `/setup` does the same without editing files: pick a provider, paste its key
@@ -84,9 +84,11 @@ Other useful settings: `reasoning_effort`, `efforts`, `temperature`, `context_wi
 `max_output_tokens`, prices (`price_input`, `price_output`, `price_cached`, USD per 1M
 tokens; they enable cost display and `--max-cost`). `efforts` is the list of reasoning
 levels the model accepts: `/effort` without an argument shows the current value and that
-list, and `/effort LEVEL` or `karox run --effort LEVEL` refuses a level outside it. Where
-KaroX does not know the levels it keeps accepting values as typed and `/effort` says so;
-the configured list wins over the levels built into the Anthropic and Gemini adapters.
+list, and `/effort LEVEL` or `karox run --effort LEVEL` refuses a level outside it. KaroX
+knows DeepSeek's documented levels (`none`, `low`, `high`, `max`; `minimal`, `medium` and
+`xhigh` map to `low`, `high` and `max` respectively) and the levels encoded in the
+Anthropic and Gemini adapters. Where KaroX does not know the levels it keeps accepting
+values as typed and `/effort` says so; the configured list wins over the built-ins.
 
 `context_window` is what the model accepts; `context_limit` (default 400000) is your
 working budget. History is compacted near the smaller of the two, so a 1M-token model
@@ -154,7 +156,7 @@ window the symbols are limited to what its fonts draw.
 | `/approve ask\|allow\|deny` | how destructive commands are handled |
 | `/reasoning` | show or hide the model's reasoning |
 | `/export [FILE]` | save the conversation as Markdown (default `karox-<session>.md` in the project) |
-| `/effort [LEVEL]` | how hard the model reasons: low, medium, high, xhigh, max or off (from its next request) |
+| `/effort [LEVEL]` | how hard the model reasons: a level `/effort` lists, or off (from its next request) |
 | `/update [check\|force]` | install the newest KaroX (see "Staying up to date") |
 | `/help`, `/quit` | help; leave (Ctrl+D works too) |
 

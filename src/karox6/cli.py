@@ -387,7 +387,8 @@ def _add_session_args(p: argparse.ArgumentParser, settings: dict[str, Any] | Non
         "--effort",
         dest="reasoning_effort",
         default=None,
-        help="reasoning effort to ask for (off/default/none: the provider default)",
+        help="reasoning effort to ask for (off/default: the provider default; none too "
+        "where it is not a level)",
     )
     p.add_argument("--temperature", type=float, default=None)
     p.add_argument("--price-input", type=float, default=None, help="USD per 1M tokens")
@@ -725,6 +726,13 @@ def _first_frame(args: argparse.Namespace) -> Any:
     from karox6.effort import parse_effort
 
     theme, legacy = _look(args, True)
+    provider_name = args.provider or default_provider(args.model, args.base_url)
+    effort = parse_effort(
+        args.reasoning_effort,
+        provider_name,
+        args.model or "",
+        getattr(args, "model_efforts", {}) or {},
+    )
     return splash.show(
         version=__version__,
         model=args.model,
@@ -732,7 +740,7 @@ def _first_frame(args: argparse.Namespace) -> Any:
         workspace=workspace,
         approval_mode=args.approve_dangerous,
         context_window=_initial_window(args),
-        effort=parse_effort(args.reasoning_effort) or "",
+        effort=effort or "",
         theme=theme,
         legacy_glyphs=legacy,
     )
@@ -888,6 +896,13 @@ async def _chat_async(args: argparse.Namespace, splash: Any = None) -> int:
     def make_app() -> ChatApp:
         import shutil
 
+        provider_name = args.provider or default_provider(args.model, args.base_url)
+        initial_effort = parse_effort(
+            args.reasoning_effort,
+            provider_name,
+            args.model or "",
+            getattr(args, "model_efforts", {}) or {},
+        )
         created = ChatApp(
             config=SessionConfig(
                 model=args.model,
@@ -896,7 +911,7 @@ async def _chat_async(args: argparse.Namespace, splash: Any = None) -> int:
                 home=home,
                 context_window=args.context_window,
                 context_limit=args.context_limit,
-                reasoning_effort=parse_effort(args.reasoning_effort),
+                reasoning_effort=initial_effort,
                 model_efforts=getattr(args, "model_efforts", {}) or {},
                 # /skills and /NAME work before the session starts (the first message)
                 skills=_skills_on(args),
@@ -1062,13 +1077,13 @@ def _session_config(
     system_prompt = None
     if args.system_prompt_file:
         system_prompt = args.system_prompt_file.read_text(encoding="utf-8")
-    from karox6.effort import parse_effort, validate_effort
+    from karox6.effort import resolve_effort
 
     model_efforts = getattr(args, "model_efforts", {}) or {}
-    effort = parse_effort(args.reasoning_effort)
-    if effort is not None:
-        provider_name = args.provider or default_provider(args.model, args.base_url)
-        effort = validate_effort(effort, provider_name, args.model, model_efforts)
+    provider_name = args.provider or default_provider(args.model, args.base_url)
+    effort, note = resolve_effort(args.reasoning_effort, provider_name, args.model, model_efforts)
+    if note and getattr(args, "command", None) == "run":
+        sys.stderr.write(f"karox: {note}\n")
     return SessionConfig(
         model=args.model,
         provider_name=args.provider,

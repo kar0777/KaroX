@@ -261,6 +261,27 @@ def test_headless_effort_off_means_the_provider_default(tmp_path):
     assert config.reasoning_effort is None
 
 
+def test_headless_deepseek_effort_aliases_and_none(tmp_path, capsys):
+    for typed, wire in (("medium", "high"), ("xhigh", "max"), ("minimal", "low")):
+        args = cli._parser().parse_args(
+            ["run", "--model", "deepseek-chat", "--effort", typed, "task"]
+        )
+        config = cli._session_config(args, tmp_path, tmp_path, stream_deltas=False)
+        assert config.reasoning_effort == wire
+    err = capsys.readouterr().err
+    assert "medium -> high (DeepSeek supports none, low, high, max)" in err
+    assert err.count("DeepSeek supports none, low, high, max") == 3
+    args = cli._parser().parse_args(["run", "--model", "deepseek-chat", "--effort", "none", "task"])
+    config = cli._session_config(args, tmp_path, tmp_path, stream_deltas=False)
+    assert config.reasoning_effort == "none"
+    args = cli._parser().parse_args(["run", "--model", "m", "--effort", "none", "task"])
+    config = cli._session_config(args, tmp_path, tmp_path, stream_deltas=False)
+    assert config.reasoning_effort is None
+    bad = cli._parser().parse_args(["run", "--model", "deepseek-chat", "--effort", "bogus", "task"])
+    with pytest.raises(ValueError, match="supported: none, low, high, max"):
+        cli._session_config(bad, tmp_path, tmp_path, stream_deltas=False)
+
+
 def test_run_rejects_an_unsupported_effort_before_starting(tmp_path, capsys, monkeypatch):
     monkeypatch.setenv("KAROX_CONFIG", str(tmp_path / "missing.toml"))
     args = [
