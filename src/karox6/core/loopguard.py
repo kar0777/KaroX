@@ -84,9 +84,10 @@ class LoopGuard:
 
 
 NO_PROGRESS_NOTICE = (
-    "You have made no progress for several steps. Pick the single most likely hypothesis, "
-    "make the minimal change for it (or none), run the relevant test, and finish with a "
-    "short summary of what is and is not resolved."
+    "Stop exploring and commit to the best conclusion supported by the evidence you "
+    "already have. Make a change only if the user's task asks for changes; for a read-only "
+    "or analysis task, change nothing. Run verification if it is relevant, then finish with "
+    "a short summary of what is resolved and what remains unresolved."
 )
 
 FINISH_GATE_MAX_STEPS = 8
@@ -122,8 +123,9 @@ _MAX_SUBMODULE_DEPTH = 3
 
 @dataclass(slots=True)
 class ProgressGuard:
-    """Detect prolonged stalls (no workspace diff change and no first-time file read, or
-    excessive output tokens since the last diff change) and emit a single wrap-up notice."""
+    """Detect prolonged stalls (no workspace diff change and no exploration through a
+    first-time file read or new shell command) and emit a single wrap-up notice. The token
+    branch applies the same stall test to runs that burn excessive output tokens."""
 
     min_step: int = 12
     stall_steps: int = 10
@@ -192,6 +194,7 @@ class ProgressGuard:
             step >= self.min_step
             and tokens_since_diff > self.token_threshold
             and self._no_diff >= self.token_no_diff_steps
+            and self._no_progress >= self.token_no_diff_steps
         )
         if stalled or over_tokens:
             self._fired = True

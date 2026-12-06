@@ -984,15 +984,13 @@ def test_progress_guard_resets_stall_on_first_time_read_only(tmp_path: Path) -> 
 def test_progress_guard_token_trigger_requires_step_12_and_resets_on_diff(
     tmp_path: Path,
 ) -> None:
-    files = {f"f{i:02d}.txt": f"line {i}\n" for i in range(18)}
-    files["app.py"] = "def f():\n    return 1\n"
-    ws = make_repo(tmp_path, files=files)
+    ws = make_repo(tmp_path)
     big = Usage(input_tokens=1000, output_tokens=10_000, requests=1)
 
-    # 1. Exploration-only run BEFORE step 12 (11 steps, 110k output tokens, 11 no-diff steps):
-    # must NOT fire before step 12!
+    # 1. A high-token stall BEFORE step 12 (11 steps, 110k output tokens, no first-time
+    # reads, new shell commands or diff changes): the token trigger respects the step minimum.
     early_turns = [
-        *[Turn(calls=[("read", {"file_path": f"f{i:02d}.txt"})], usage=big) for i in range(11)],
+        *[Turn(calls=[("glob", {"pattern": f"early{i}*"})], usage=big) for i in range(11)],
         Turn(text="done"),
     ]
     p_early = ScriptedProvider(early_turns)
@@ -1004,10 +1002,10 @@ def test_progress_guard_token_trigger_requires_step_12_and_resets_on_diff(
     )
     assert not [e for e in e_early if isinstance(e, ev.Notice) and e.kind == "progress_guard"]
 
-    # 2. Exploration-only run reaching step 12 (>60k tokens since start, >=8 no-diff steps):
-    # fires right after step 12 (visible on request 12, i.e., step 13).
+    # 2. The same stall reaching step 12 (>60k tokens, >=8 no-progress/no-diff steps):
+    # fires once right after step 12 (visible on request 12, i.e., step 13).
     step12_turns = [
-        *[Turn(calls=[("read", {"file_path": f"f{i:02d}.txt"})], usage=big) for i in range(13)],
+        *[Turn(calls=[("glob", {"pattern": f"stall{i}*"})], usage=big) for i in range(13)],
         Turn(text="done"),
     ]
     p_step12 = ScriptedProvider(step12_turns)
@@ -1024,11 +1022,11 @@ def test_progress_guard_token_trigger_requires_step_12_and_resets_on_diff(
     )
     assert p_step12.requests[12].messages[-1].content == NO_PROGRESS_NOTICE
 
-    # 3. Output tokens since last diff change: spending 70k before a diff change at step 6,
-    # then only 40k across 8 no-diff steps (steps 7..14) must NOT trigger!
+    # 3. Output tokens count since the last diff change: reaching 60k on the diff-changing
+    # step at step 6, then only 40k across 8 no-progress/no-diff steps (7..14), must NOT trigger.
     small = Usage(input_tokens=1000, output_tokens=5_000, requests=1)
     reset_turns: list[Any] = [
-        *[Turn(calls=[("read", {"file_path": f"f{i:02d}.txt"})], usage=big) for i in range(5)],
+        *[Turn(calls=[("glob", {"pattern": f"pre{i}*"})], usage=big) for i in range(5)],
         Turn(
             calls=[
                 (
@@ -1039,9 +1037,8 @@ def test_progress_guard_token_trigger_requires_step_12_and_resets_on_diff(
             usage=big,
         ),  # step 6: 60k total, diff changed -> token count since diff resets to 0
         *[
-            Turn(calls=[("read", {"file_path": f"f{i:02d}.txt"})], usage=small)
-            for i in range(5, 13)
-        ],  # steps 7..14: 8 no-diff steps, 40k tokens since diff (<= 60k) -> no fire
+            Turn(calls=[("glob", {"pattern": f"post{i}*"})], usage=small) for i in range(8)
+        ],  # steps 7..14: 8 no-progress/no-diff steps, 40k since diff (<= 60k) -> no fire
         Turn(text="done"),
     ]
     p_reset = ScriptedProvider(reset_turns)
@@ -1052,6 +1049,48 @@ def test_progress_guard_token_trigger_requires_step_12_and_resets_on_diff(
         )
     )
     assert not [e for e in e_reset if isinstance(e, ev.Notice) and e.kind == "progress_guard"]
+
+
+def test_no_progress_notice_does_not_push_an_edit() -> None:
+    text = NO_PROGRESS_NOTICE.lower()
+    assert "stop exploring" in text
+    assert "best conclusion" in text
+    assert "make a change only if the user's task asks for changes" in text
+    assert "read-only or analysis task" in text
+    assert "verification" in text
+    assert "what is resolved and what remains unresolved" in text
+    assert "make the minimal change" not in text
+
+
+def test_progress_guard_over_tokens_fires_once_for_a_real_stall() -> None:
+    # Keep the ordinary stall branch out of the way: this exercises the token branch itself.
+    guard = loopguard.ProgressGuard(stall_steps=99)
+    guard.reset("same-hash")
+    notices = [guard.observe(step, "same-hash", 0, step * 10_000) for step in range(1, 15)]
+    assert notices[:11] == [None] * 11
+    assert notices[11] == NO_PROGRESS_NOTICE
+    assert notices[12:] == [None] * 2
+
+
+@needs_git
+def test_progress_guard_token_trigger_ignores_active_read_only_exploration(tmp_path: Path) -> None:
+    files = {f"f{i:02d}.txt": f"line {i}\n" for i in range(8)}
+    ws = make_repo(tmp_path, files=files)
+    big = Usage(input_tokens=1000, output_tokens=10_000, requests=1)
+    turns: list[Any] = []
+    for i in range(16):
+        if i % 2 == 0:
+            calls = [("read", {"file_path": f"f{i // 2:02d}.txt"})]
+        else:
+            calls = [("bash", {"command": f"echo audit {i}"})]
+        turns.append(Turn(calls=calls, usage=big))
+    turns.append(Turn(text="done"))
+
+    provider = ScriptedProvider(turns)
+    cfg = SessionConfig(model="m", workspace=ws, home=tmp_path / "home", finish_gate=False)
+    events = run(Session(cfg, provider))
+    assert finished(events).status == "completed"
+    assert not [e for e in events if isinstance(e, ev.Notice) and e.kind == "progress_guard"]
 
 
 @needs_git
