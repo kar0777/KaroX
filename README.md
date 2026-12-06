@@ -110,6 +110,20 @@ karox mcp                          # serve KaroX to MCP clients over stdio
 
 ## <img src="docs/assets/icons/trophy.svg" width="24" height="24" alt=""> Why KaroX
 
+<!-- live-bench:start -->
+
+### Live leaderboard
+
+*Updated automatically from 1 complete benchmark runs (December 2026): real GitHub and Terminal-Bench-style tasks, hidden tests, 3 attempts per task, same free model and gateway for every CLI. Only runs where every CLI finished the same number of attempts are counted.*
+
+| # | CLI | solved | solve rate | agent time per attempt |
+|---:|---|---:|---:|---:|
+| 1 | **KaroX 6** | 179/201 | 89.1% | 17.7 min |
+| 2 | OpenCode | 178/201 | 88.6% | 14.8 min |
+| 3 | Claude Code | 178/201 | 88.6% | 13.1 min |
+
+<!-- live-bench:end -->
+
 ### Larger run: 60 tasks × 3 attempts
 
 *60 tasks (40 recent GitHub feature/bug tasks in Rust, Go, TypeScript and Python; 20 Terminal-Bench-style ops, ML and CAD tasks), 3 independent attempts per task per CLI, 60-minute limit, hidden tests. One free model for all three CLIs (an anonymous "stealth" model on OpenRouter, same gateway and sampling). KaroX 6.0.0.dev79, Claude Code 2.1.337, OpenCode 2.4.4. December 2026.*
