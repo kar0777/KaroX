@@ -121,11 +121,15 @@ _MAX_UNTRACKED_CONTENT_HASH = 100
 _MAX_SUBMODULE_DEPTH = 3
 
 
+_EXPLORATION_TOKEN_CEILING_MULTIPLIER = 4
+
+
 @dataclass(slots=True)
 class ProgressGuard:
     """Detect prolonged stalls (no workspace diff change and no exploration through a
-    first-time file read or new shell command) and emit a single wrap-up notice. The token
-    branch applies the same stall test to runs that burn excessive output tokens."""
+    first-time file read or new successful shell command) and emit a single wrap-up notice.
+    The normal token branch applies the same stall test to runs that burn excessive output
+    tokens; a much higher token ceiling fires even while exploration continues."""
 
     min_step: int = 12
     stall_steps: int = 10
@@ -155,9 +159,12 @@ class ProgressGuard:
         self._seen_commands = set()
         self._new_commands = 0
 
-    def note_command(self, command: str) -> None:
-        """Record a shell command; a command not run before counts as progress (agents that
-        read and search through the shell explore with new commands, not the read tool)."""
+    def note_command(self, command: str, *, success: bool = True) -> None:
+        """Record a successful shell command; one not run before counts as progress (agents
+        that read and search through the shell explore with new commands, not the read tool).
+        Failed commands are not remembered: when one later succeeds, it is new evidence."""
+        if not success:
+            return
         normalized = " ".join(command.split())
         key = hashlib.sha256(normalized.encode("utf-8", "replace")).hexdigest()
         if normalized and key not in self._seen_commands:
@@ -196,7 +203,10 @@ class ProgressGuard:
             and self._no_diff >= self.token_no_diff_steps
             and self._no_progress >= self.token_no_diff_steps
         )
-        if stalled or over_tokens:
+        over_ceiling = (
+            tokens_since_diff > self.token_threshold * _EXPLORATION_TOKEN_CEILING_MULTIPLIER
+        )
+        if stalled or over_tokens or over_ceiling:
             self._fired = True
             return NO_PROGRESS_NOTICE
         return None

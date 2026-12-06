@@ -33,6 +33,7 @@ from karox6.context.compaction import (
 from karox6.context.spill import limit_output
 from karox6.core import events as ev
 from karox6.core.config import SessionConfig as SessionConfig  # noqa: PLC0414
+from karox6.core.digest import is_tool_failure
 from karox6.core.loopguard import (
     FINISH_GATE_CAP_NOTICE,
     FINISH_GATE_MAX_STEPS,
@@ -382,6 +383,13 @@ class Session:
                 progress_guard = ProgressGuard()
                 progress_guard.reset(start_diff_hash, self.files.read_count, 0)
         status, reason, final_text = "completed", "", ""
+        tool_events: dict[str, ev.ToolFinished] = {}
+
+        def record_tool_events(event: ev.Event) -> None:
+            if isinstance(event, ev.ToolFinished):
+                tool_events[event.call_id] = event
+            emit(event)
+
         try:
             while True:
                 limit = self._limit_reached(steps, started)
@@ -535,7 +543,8 @@ class Session:
                             final_text = ""
                             continue
                     break
-                stop = await self._run_calls(message.tool_calls, ctx, emit)
+                tool_events.clear()
+                stop = await self._run_calls(message.tool_calls, ctx, record_tool_events)
                 if stop:
                     status, reason = "loop", stop
                     break
@@ -552,8 +561,12 @@ class Session:
                         for call in message.tool_calls:
                             if isinstance(self._lookup(call.name), ShellTool):
                                 command = _command_text(call.arguments)
+                                result = tool_events.get(call.id)
                                 if command:
-                                    progress_guard.note_command(command)
+                                    progress_guard.note_command(
+                                        command,
+                                        success=result is not None and not is_tool_failure(result),
+                                    )
                         progress_notice = progress_guard.observe(
                             steps,
                             diff_hash,
