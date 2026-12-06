@@ -41,10 +41,7 @@ def test_every_family_maps_the_whole_universal_scale_to_a_valid_value():
     for family in FAMILIES:
         assert tuple(family.mapping) == UNIVERSAL_EFFORTS, family.key
         for wire in family.mapping.values():
-            assert wire in family.native_levels or (wire == "none" and family.can_disable), (
-                family.key,
-                wire,
-            )
+            assert wire in family.native_levels or wire == "none", (family.key, wire)
 
 
 @pytest.mark.parametrize(
@@ -55,6 +52,8 @@ def test_every_family_maps_the_whole_universal_scale_to_a_valid_value():
         ("gpt-5.2", "openai-gpt-5-2"),
         ("gpt-6-luna", "openai-gpt-6-luna"),
         ("claude-sonnet-4-5", "claude-4-5"),
+        ("claude-sonnet-4.5", "claude-4-5"),
+        ("anthropic/claude-sonnet-4.6:free", "claude-4-6"),
         ("claude-opus-4-7", "claude-4-7"),
         ("claude-sonnet-5.5", "claude-sonnet-5-5"),
         ("gemini-2.5-pro", "gemini-2-5-pro"),
@@ -63,6 +62,7 @@ def test_every_family_maps_the_whole_universal_scale_to_a_valid_value():
         ("deepseek-chat", "deepseek"),
         ("grok-4.6", "grok-4-6"),
         ("mistral-large-4", "mistral-large-4"),
+        ("mistral-medium-3.5:free", "mistral-small-4"),
         ("qwen4", "qwen-3-8"),
         ("kimi-k3", "kimi-k3"),
         ("glm-5.3", "glm-5-3"),
@@ -88,7 +88,14 @@ def test_openrouter_fallback_needs_an_openrouter_route():
 
 
 def test_unconfirmed_rows_stay_unknown_instead_of_inventing_levels():
-    for model in ("gpt-5.5", "grok-3-mini", "magistral-small", "qwen3", "kimi-k2.5"):
+    for model in (
+        "gpt-5.5",
+        "grok-3-mini",
+        "magistral-small",
+        "qwen3",
+        "kimi-k2.5",
+        "hard12-karox6",
+    ):
         assert family_for_model(model) is None
         assert builtin_efforts("openai-chat", model) is None
 
@@ -132,6 +139,15 @@ def test_deepseek_none_is_thinking_off_but_off_still_means_provider_default():
     assert resolve_effort("NONE", "openai-chat", "deepseek-chat") == ("none", None)
     assert resolve_effort("off", "openai-chat", "deepseek-chat") == (None, None)
     assert resolve_effort("none", "openai-chat", "other-model") == (None, None)
+
+
+def test_glm_5_2_none_is_thinking_off_not_the_high_level():
+    assert resolve_effort("none", "openai-chat", "glm-5.2") == ("none", None)
+    assert validate_effort("none", "openai-chat", "glm-5.2") == "none"
+
+
+def test_gemini_2_5_pro_none_stays_none_for_the_minimum_budget():
+    assert resolve_effort("none", "gemini", "gemini-2.5-pro") == ("none", None)
 
 
 def test_nearest_level_mappings_for_other_families():

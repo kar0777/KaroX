@@ -245,7 +245,49 @@ def test_gemini_3_and_4_use_thinking_level_not_a_budget():
 def test_gemini_2_5_keeps_the_budget_wire_format():
     request = ModelRequest("gemini-2.5-flash", "", [Message("user", "hi")], reasoning_effort="none")
     body = GeminiProvider("https://example.test", "key").build_body(request)
+    assert body["generationConfig"]["thinkingConfig"] == {"thinkingBudget": 0}
+
+
+def test_gemini_2_5_pro_none_uses_its_minimum_budget_not_the_minimal_preset():
+    request = ModelRequest("gemini-2.5-pro", "", [Message("user", "hi")], reasoning_effort="none")
+    body = GeminiProvider("https://example.test", "key").build_body(request)
     assert body["generationConfig"]["thinkingConfig"] == {
-        "thinkingBudget": 0,
+        "thinkingBudget": 128,
+        "includeThoughts": True,
+    }
+
+
+@pytest.mark.parametrize("effort", ["xhigh", "max"])
+def test_gemini_2_5_flash_lite_uses_the_documented_top_budget(effort):
+    request = ModelRequest(
+        "gemini-2.5-flash-lite", "", [Message("user", "hi")], reasoning_effort=effort
+    )
+    body = GeminiProvider("https://example.test", "key").build_body(request)
+    assert body["generationConfig"]["thinkingConfig"] == {
+        "thinkingBudget": 24576,
+        "includeThoughts": True,
+    }
+
+
+def test_a_canonical_configured_gemini_effort_is_not_remapped():
+    request = ModelRequest(
+        "gemini-3-pro-preview",
+        "",
+        [Message("user", "hi")],
+        reasoning_effort="medium",
+        effort_is_canonical=True,
+    )
+    body = GeminiProvider("https://example.test", "key").build_body(request)
+    assert body["generationConfig"]["thinkingConfig"] == {
+        "thinkingLevel": "medium",
+        "includeThoughts": True,
+    }
+
+
+def test_unknown_gemini_thinking_level_models_do_not_lose_max():
+    request = ModelRequest("gemini-4-pro", "", [Message("user", "hi")], reasoning_effort="max")
+    body = GeminiProvider("https://example.test", "key").build_body(request)
+    assert body["generationConfig"]["thinkingConfig"] == {
+        "thinkingLevel": "max",
         "includeThoughts": True,
     }

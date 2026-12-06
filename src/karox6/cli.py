@@ -684,9 +684,11 @@ def _chat(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     from karox6.settings import default_home
 
     chat_exit.install(default_home())  # mouse modes off and a note on any exit
+    splash = None
     try:
-        splash = _first_frame(args)  # on screen before asyncio and prompt_toolkit are imported
         try:
+            # on screen before asyncio and prompt_toolkit are imported
+            splash = _first_frame(args)
             return run_async(_chat_async(args, splash), interrupts)
         except KeyboardInterrupt:
             return 0
@@ -722,11 +724,11 @@ def _first_frame(args: argparse.Namespace) -> Any:
     if not workspace.is_dir():
         return None
     from karox6 import __version__, splash
-    from karox6.effort import parse_effort
+    from karox6.effort import resolve_effort
 
     theme, legacy = _look(args, True)
     provider_name = args.provider or default_provider(args.model, args.base_url)
-    effort = parse_effort(
+    effort, _note = resolve_effort(
         args.reasoning_effort,
         provider_name,
         args.model or "",
@@ -759,7 +761,7 @@ def _look(args: argparse.Namespace, color: bool) -> tuple[Any, bool]:
 async def _chat_async(args: argparse.Namespace, splash: Any = None) -> int:
     from karox6.chat_features import McpState
     from karox6.core.config import SessionConfig
-    from karox6.effort import parse_effort
+    from karox6.effort import resolve_effort
     from karox6.settings import default_home
     from karox6.tui import (
         ChatApp,
@@ -835,7 +837,11 @@ async def _chat_async(args: argparse.Namespace, splash: Any = None) -> int:
         from karox6.core.store import resume_kwargs
 
         nonlocal mcp_handles
+        pre_effort = app.config.reasoning_effort
+        pre_efforts = dict(app.config.model_efforts)
         app.config = _session_config(args, workspace, home, stream_deltas=True)
+        app.config.reasoning_effort = pre_effort
+        app.config.model_efforts.update(pre_efforts)
         session_kwargs = (
             resume_kwargs(home, args.resume, workspace=workspace) if args.resume else {}
         )
@@ -897,13 +903,15 @@ async def _chat_async(args: argparse.Namespace, splash: Any = None) -> int:
         import shutil
 
         provider_name = args.provider or default_provider(args.model, args.base_url)
-        initial_effort = parse_effort(
+        initial_effort, effort_note = resolve_effort(
             args.reasoning_effort,
             provider_name,
             args.model or "",
             getattr(args, "model_efforts", {}) or {},
             args.base_url,
         )
+        if effort_note:
+            write_fn(effort_note + "\n")
         created = ChatApp(
             config=SessionConfig(
                 model=args.model,
@@ -936,6 +944,7 @@ async def _chat_async(args: argparse.Namespace, splash: Any = None) -> int:
             write_block=ui.write_block if ui is not None else None,
             live=ui.set_live if ui is not None else None,
             copy_to_clipboard=ui.copy_to_clipboard if ui is not None else None,
+            effort_base_url=args.base_url,
         )
         if ui is not None:
             ui.attach_app(created)

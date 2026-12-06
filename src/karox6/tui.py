@@ -272,7 +272,7 @@ _UPDATE_ARGS: tuple[tuple[str, str], ...] = (
 )
 
 _EFFORT_ARGS: tuple[tuple[str, str], ...] = (
-    ("none", "thinking off where supported; otherwise the provider default"),
+    ("none", "thinking off where supported; otherwise the lowest level or provider default"),
     ("minimal", "the least reasoning, where the model has it"),
     ("low", "quick answers, little reasoning"),
     ("medium", "balanced"),
@@ -547,6 +547,7 @@ class ChatApp:
         write_block: Callable[[str, str], None] | None = None,
         live: Callable[[str], None] | None = None,
         copy_to_clipboard: Callable[[str], str] | None = None,
+        effort_base_url: str | None = None,
     ) -> None:
         if approval_mode not in APPROVAL_MODES:
             raise ValueError(f"approval mode must be one of {APPROVAL_MODES}")
@@ -561,6 +562,7 @@ class ChatApp:
         self._write_block = write_block  # (collapsed, expanded): Ctrl+O switches them
         self._live = live  # shows the line of the answer still being streamed
         self._copy_text = copy_to_clipboard or _default_copy_text
+        self.effort_base_url = effort_base_url
         self._md = Markdown(self.paint, self.glyph, columns)
         self._last_turn_s: float | None = None  # how long the last turn took
         self.extra_tools = list(extra_tools or [])
@@ -1654,7 +1656,8 @@ class ChatApp:
                         self.config.provider_name,
                         self.config.model,
                         self.config.model_efforts,
-                        getattr(self.provider, "base_url", None),
+                        getattr(self.provider, "base_url", None)
+                        or getattr(self, "effort_base_url", None),
                     )
                 except ValueError as exc:
                     self.write(self.paint("yellow", str(exc)) + "\n")
@@ -1695,7 +1698,7 @@ class ChatApp:
             self.config.provider_name,
             self.config.model,
             self.config.model_efforts,
-            getattr(self.provider, "base_url", None),
+            getattr(self.provider, "base_url", None) or getattr(self, "effort_base_url", None),
         )
         self.write(self.paint("dim", f"  {allowed}") + "\n")
 

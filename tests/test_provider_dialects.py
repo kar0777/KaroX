@@ -32,7 +32,7 @@ def plain_request():
     return ModelRequest("m", "sys", [Message("user", "hi")])
 
 
-def serve(answers, request=None, calls=1, on_delta=None):
+def serve(answers, request=None, calls=1, on_delta=None, base_url="https://example.test/v1"):
     """``calls`` completions against a server that gives ``answers`` in order (a str is a
     200 SSE body, a tuple is (status, body)): (last result or error, bodies, provider)."""
     bodies = []
@@ -44,7 +44,7 @@ def serve(answers, request=None, calls=1, on_delta=None):
             return httpx.Response(answer[0], text=answer[1])
         return httpx.Response(200, text=answer)
 
-    provider = OpenAIChatProvider("https://example.test/v1")
+    provider = OpenAIChatProvider(base_url)
 
     async def go():
         provider._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
@@ -96,6 +96,34 @@ def test_a_refused_request_field_is_dropped_and_the_request_sent_again(message, 
     assert len(bodies) == 2
     assert not check(bodies[0])
     assert check(bodies[1])
+
+
+def test_a_refused_thinking_object_is_dropped_and_the_request_sent_again():
+    request = ModelRequest("deepseek-chat", "sys", [Message("user", "hi")], reasoning_effort="high")
+    result, bodies, _ = serve(
+        [refusal("Unknown parameter: thinking"), OK],
+        request,
+        base_url="https://api.deepseek.com/v1",
+    )
+    assert not isinstance(result, ProviderError)
+    assert bodies[0]["thinking"] == {"type": "enabled"}
+    assert "thinking" not in bodies[1]
+    assert bodies[1]["reasoning_effort"] == "high"
+
+
+def test_a_refused_reasoning_object_falls_back_to_reasoning_effort():
+    request = ModelRequest(
+        "openrouter/acme/foo", "sys", [Message("user", "hi")], reasoning_effort="low"
+    )
+    result, bodies, _ = serve(
+        [refusal("Unknown parameter: reasoning"), OK],
+        request,
+        base_url="https://openrouter.ai/api/v1",
+    )
+    assert not isinstance(result, ProviderError)
+    assert bodies[0]["reasoning"] == {"effort": "low"}
+    assert "reasoning" not in bodies[1]
+    assert bodies[1]["reasoning_effort"] == "low"
 
 
 def test_several_refusals_are_learned_one_after_another_and_remembered():

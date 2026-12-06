@@ -177,6 +177,25 @@ def test_truncation(tmp_path, count, status):
     assert len([e for e in events if e.type == "notice" and e.kind == "truncated"]) == min(count, 3)
 
 
+def test_an_all_thinking_cut_eases_effort_in_the_models_native_levels(tmp_path):
+    provider = ScriptedProvider(
+        [
+            Turn(text="", reasoning="still thinking", finish_reason="length"),
+            Turn(text="done"),
+        ]
+    )
+    cfg = config(tmp_path, reasoning_effort="high")
+    cfg.model = "deepseek-chat"
+    events = run(Session(cfg, provider))
+    assert finish(events).status == "completed"
+    assert [r.reasoning_effort for r in provider.requests] == ["high", "low"]
+    assert [r.effort_is_canonical for r in provider.requests] == [True, True]
+    assert any(
+        e.type == "notice" and e.kind == "effort" and "reasoning effort low" in e.text
+        for e in events
+    )
+
+
 def test_step_limit(tmp_path):
     provider = ScriptedProvider([Turn(calls=[("read", {"file_path": "a"})]) for _ in range(2)])
     result = finish(run(Session(config(tmp_path, max_steps=2), provider)))

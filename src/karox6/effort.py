@@ -146,7 +146,7 @@ FAMILIES: tuple[EffortFamily, ...] = (
     EffortFamily(
         "claude-4-5",
         "Claude 4.5",
-        r"claude-(?:opus|sonnet|haiku)-4-5(?:-.*)?",
+        r"claude-(?:opus|sonnet|haiku)-4[.-]5(?:-.*)?",
         ("minimal", "low", "medium", "high", "xhigh", "max"),
         "off",
         True,
@@ -155,7 +155,7 @@ FAMILIES: tuple[EffortFamily, ...] = (
     EffortFamily(
         "claude-4-6",
         "Claude 4.6",
-        r"claude-(?:opus|sonnet)-4-6(?:-.*)?",
+        r"claude-(?:opus|sonnet)-4[.-]6(?:-.*)?",
         ("low", "medium", "high", "max"),
         "high",
         True,
@@ -164,7 +164,7 @@ FAMILIES: tuple[EffortFamily, ...] = (
     EffortFamily(
         "claude-4-7",
         "Claude 4.7/4.8",
-        r"claude-(?:opus|sonnet)-4-[78](?:-.*)?",
+        r"claude-(?:opus|sonnet)-4[.-][78](?:-.*)?",
         ("low", "medium", "high", "xhigh", "max"),
         "high",
         True,
@@ -222,7 +222,7 @@ FAMILIES: tuple[EffortFamily, ...] = (
         ("minimal", "low", "medium", "high", "xhigh", "max"),
         "dynamic",
         False,
-        _mapping("minimal", "minimal", "low", "medium", "high", "xhigh", "max"),
+        _mapping("none", "minimal", "low", "medium", "high", "xhigh", "max"),
     ),
     EffortFamily(
         "gemini-2-5-flash-lite",
@@ -362,7 +362,7 @@ FAMILIES: tuple[EffortFamily, ...] = (
     EffortFamily(
         "mistral-small-4",
         "Mistral Small 4 / Medium 3.5",
-        r"(?:mistral-small-4|mistral-small-2603|mistral-medium-3-5)(?:-.*)?",
+        r"(?:mistral-small-4|mistral-small-2603|mistral-medium-3[.-]5)(?:-.*)?",
         ("none", "high"),
         None,
         True,
@@ -393,7 +393,7 @@ FAMILIES: tuple[EffortFamily, ...] = (
         ("high", "max"),
         "max",
         True,
-        _mapping("high", "high", "high", "high", "high", "max", "max"),
+        _mapping("none", "high", "high", "high", "high", "max", "max"),
     ),
     EffortFamily(
         "glm-5-3",

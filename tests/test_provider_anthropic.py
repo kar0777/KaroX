@@ -360,3 +360,11 @@ def test_claude_4_5_efforts_keep_the_budget_wire_format(effort, budget):
     assert body["thinking"] == {"type": "enabled", "budget_tokens": budget}
     assert body["max_tokens"] >= budget + 8192
     assert "output_config" not in body
+
+
+def test_dotted_and_free_claude_4_5_ids_keep_the_budget_levels():
+    for model in ("claude-sonnet-4.5", "anthropic/claude-sonnet-4.5:free"):
+        request = ModelRequest(model, "", [Message("user", "hi")], reasoning_effort="xhigh")
+        body = AnthropicProvider("https://example.test", "key").build_body(request)
+        assert body["thinking"] == {"type": "enabled", "budget_tokens": 32768}
+        assert "output_config" not in body
