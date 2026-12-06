@@ -253,6 +253,52 @@ def test_prompt_session_multiline_paste_and_ctrl_r_history(tmp_path):
     assert hist_path.is_file()
 
 
+def test_inline_prompt_completion_refreshes_after_backspace(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+
+    async def scenario():
+        with create_pipe_input() as inp:
+            sess = build_prompt_session(workspace=ws, input=inp, output=DummyOutput(), skills=False)
+            task = asyncio.create_task(sess.prompt_async("> "))
+            await asyncio.sleep(0.02)
+            buf = sess.default_buffer
+
+            inp.send_text("/")
+            for _ in range(100):
+                if buf.complete_state is not None:
+                    break
+                await asyncio.sleep(0.01)
+            assert buf.complete_state is not None
+            full_count = len(buf.complete_state.completions)
+            assert full_count > 10
+
+            inp.send_text("b")
+            for _ in range(100):
+                if buf.text == "/b" and buf.complete_state is not None:
+                    break
+                await asyncio.sleep(0.01)
+            assert buf.complete_state is not None
+            assert [c.text for c in buf.complete_state.completions] == ["/bridge"]
+
+            inp.send_text("\x7f")
+            for _ in range(100):
+                if (
+                    buf.text == "/"
+                    and buf.complete_state is not None
+                    and len(buf.complete_state.completions) == full_count
+                ):
+                    break
+                await asyncio.sleep(0.01)
+            assert buf.complete_state is not None
+            assert len(buf.complete_state.completions) == full_count
+
+            inp.send_text("\r")
+            assert await task == "/"
+
+    asyncio.run(scenario())
+
+
 # -- /help, /clear vs /new, /cost, /status, /compact, /reasoning -----------------------
 
 

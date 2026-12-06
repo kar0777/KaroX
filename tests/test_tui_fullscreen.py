@@ -324,6 +324,90 @@ def test_scroll_autoscroll_pageup_wheel_and_end_jump(tmp_path: Path) -> None:
     run_timed(go())
 
 
+def test_scrollbar_drag_track_click_and_wheel_scroll_transcript(tmp_path: Path) -> None:
+    async def go() -> None:
+        out = ScreenOutput(rows=15, columns=80)
+        with create_pipe_input() as keys:
+            ui = FullScreenTui(
+                workspace=tmp_path / "ws",
+                home=tmp_path / "home",
+                input=keys,
+                output=out,
+                complete_in_thread=False,
+            )
+            async with ui:
+                await eventually(lambda: ui._transcript_window.render_info is not None)
+                info = ui._transcript_window.render_info
+                assert info is not None
+                height = info.window_height
+                for i in range(height * 10):
+                    ui.write(f"line-{i:02d}\n")
+                last = f"line-{height * 10 - 1:02d}"
+                await eventually(lambda: any(last in row for row in rendered_rows(ui)))
+                assert ui.transcript.scroll_top == ui.transcript.max_scroll
+                assert ui.transcript.max_scroll > 0
+
+                info = ui._transcript_window.render_info
+                assert info is not None
+                x = info._x_offset + info.window_width  # the right-margin column
+                y0 = info._y_offset
+                content = info.content_height
+                thumb_height = int(min(height, max(1, height * height / content)))
+                thumb_top = int(height * info.vertical_scroll / content)
+                assert 0 <= thumb_top < height
+                assert thumb_height >= 1
+
+                def mouse(
+                    y: int,
+                    kind: MouseEventType,
+                    button: MouseButton = MouseButton.LEFT,
+                ) -> object:
+                    handler = ui.app.renderer.mouse_handlers.mouse_handlers[y0 + y][x]
+                    return handler(
+                        MouseEvent(
+                            position=Point(x=x, y=y0 + y),
+                            event_type=kind,
+                            button=button,
+                            modifiers=frozenset(),
+                        )
+                    )
+
+                # Dragging the thumb two rows up moves the scroll position proportionally.
+                mouse(thumb_top, MouseEventType.MOUSE_DOWN)
+                mouse(thumb_top - 2, MouseEventType.MOUSE_MOVE)
+                expected = round((thumb_top - 2) * content / height)
+                assert ui.transcript.scroll_top == max(0, min(ui.transcript.max_scroll, expected))
+                mouse(thumb_top - 2, MouseEventType.MOUSE_UP)
+
+                # A click above the thumb pages up; a click below it pages down again.
+                page = max(1, height - 2)
+                before = ui.transcript.scroll_top
+                mouse(0, MouseEventType.MOUSE_DOWN)
+                assert ui.transcript.scroll_top == max(0, before - page)
+                mouse(0, MouseEventType.MOUSE_UP)
+                thumb_top = int(height * ui.transcript.scroll_top / content)
+                assert thumb_top < height - 1
+                before = ui.transcript.scroll_top
+                mouse(height - 1, MouseEventType.MOUSE_DOWN)
+                assert ui.transcript.scroll_top == min(ui.transcript.max_scroll, before + page)
+                mouse(height - 1, MouseEventType.MOUSE_UP)
+
+                # The wheel works over the scrollbar column too.
+                before = ui.transcript.scroll_top
+                mouse(0, MouseEventType.SCROLL_UP, MouseButton.NONE)
+                assert ui.transcript.scroll_top == max(0, before - 3)
+
+                # Dragging to the track's last row reaches the end rather than stopping
+                # a few lines early because the one-cell thumb has less travel room.
+                thumb_top = int(height * ui.transcript.scroll_top / content)
+                mouse(thumb_top, MouseEventType.MOUSE_DOWN)
+                mouse(height - 1, MouseEventType.MOUSE_MOVE)
+                assert ui.transcript.scroll_top == ui.transcript.max_scroll
+                mouse(height - 1, MouseEventType.MOUSE_UP)
+
+    run_timed(go())
+
+
 # -- 4. Esc and Ctrl+C interrupt a running turn; double Ctrl+C exits -------------------
 
 
@@ -445,6 +529,99 @@ def test_slash_completion_menu_and_at_file_attachment(tmp_path: Path) -> None:
 
                 keys.send_text("/quit\r")
                 assert await asyncio.wait_for(running, 3) == 0
+
+    run_timed(go())
+
+
+def test_completion_menu_refreshes_after_backspace(tmp_path: Path) -> None:
+    async def go() -> None:
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        (ws / "demo.py").write_text("ANSWER = 7\n", encoding="utf-8")
+        (ws / "other.txt").write_text("other\n", encoding="utf-8")
+
+        out = ScreenOutput(rows=24, columns=100)
+        with create_pipe_input() as keys:
+            ui = FullScreenTui(
+                workspace=ws,
+                home=tmp_path / "home",
+                input=keys,
+                output=out,
+                complete_in_thread=False,
+                skills=False,
+            )
+            async with ui:
+                await eventually(lambda: ui.app.renderer.height_is_known)
+
+                keys.send_text("/")
+                await eventually(lambda: ui.input_buffer.complete_state is not None)
+                state = ui.input_buffer.complete_state
+                assert state is not None
+                full_count = len(state.completions)
+                assert full_count > 10
+
+                keys.send_text("b")
+                await eventually(
+                    lambda: (
+                        ui.input_buffer.text == "/b" and ui.input_buffer.complete_state is not None
+                    )
+                )
+                state = ui.input_buffer.complete_state
+                assert state is not None
+                assert [c.text for c in state.completions] == ["/bridge"]
+
+                keys.send_text("\x7f")
+                await eventually(lambda: ui.input_buffer.text == "/")
+                await eventually(
+                    lambda: (
+                        ui.input_buffer.complete_state is not None
+                        and len(ui.input_buffer.complete_state.completions) == full_count
+                    )
+                )
+
+                # Deleting a longer prefix all the way back to "/" brings the full list back too.
+                keys.send_text("comp")
+                await eventually(
+                    lambda: (
+                        ui.input_buffer.text == "/comp"
+                        and ui.input_buffer.complete_state is not None
+                    )
+                )
+                keys.send_text("\x7f" * 4)
+                await eventually(lambda: ui.input_buffer.text == "/")
+                await eventually(
+                    lambda: (
+                        ui.input_buffer.complete_state is not None
+                        and len(ui.input_buffer.complete_state.completions) == full_count
+                    )
+                )
+
+                # @file completion follows the same rule: deleting the filter shows all files.
+                keys.send_text("\x7f")  # leave the empty prompt first
+                await eventually(lambda: ui.input_buffer.text == "")
+                keys.send_text("check @dem")
+                await eventually(
+                    lambda: (
+                        ui.input_buffer.complete_state is not None
+                        and any(
+                            c.text == "@demo.py" for c in ui.input_buffer.complete_state.completions
+                        )
+                    )
+                )
+                keys.send_text("\x7f" * 3)
+                await eventually(lambda: ui.input_buffer.text == "check @")
+                await eventually(
+                    lambda: (
+                        ui.input_buffer.complete_state is not None
+                        and any(
+                            c.text == "@demo.py" for c in ui.input_buffer.complete_state.completions
+                        )
+                        and any(
+                            c.text == "@other.txt"
+                            for c in ui.input_buffer.complete_state.completions
+                        )
+                    )
+                )
 
     run_timed(go())
 
