@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from karox6.core.messages import Message, ToolCall, Usage, image_note, image_payload
+from karox6.effort import builtin_wire_effort, family_for_model, openrouter_route
 from karox6.providers.base import (
     STREAM_IDLE_S,
     Delta,
@@ -149,8 +150,22 @@ class OpenAIChatProvider:
             body[name] = request.max_output_tokens
         if request.temperature is not None and "no_temperature" not in quirks:
             body["temperature"] = request.temperature
-        if request.reasoning_effort and "no_reasoning_effort" not in quirks:
-            body["reasoning_effort"] = request.reasoning_effort
+        effort = request.reasoning_effort
+        if effort and not request.effort_is_canonical:
+            effort = builtin_wire_effort(effort, request.model, self.base_url)
+        if effort and "no_reasoning_effort" not in quirks:
+            if openrouter_route(request.model, self.base_url):
+                body["reasoning"] = {"effort": effort}
+            else:
+                family = family_for_model(request.model, self.base_url)
+                if family is not None and family.key == "deepseek":
+                    if effort == "none":
+                        body["thinking"] = {"type": "disabled"}
+                    else:
+                        body["reasoning_effort"] = effort
+                        body["thinking"] = {"type": "enabled"}
+                else:
+                    body["reasoning_effort"] = effort
         if self.stream:
             body["stream"] = True
             if "no_stream_options" not in quirks:

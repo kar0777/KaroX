@@ -213,3 +213,9 @@ def test_a_filtered_reply_is_not_the_final_answer():
     }
     result, _ = run([*TEXT, stopped])
     assert result.finish_reason == "content_filter"
+
+
+def test_reasoning_effort_is_nested_and_universal_input_is_mapped():
+    request = ModelRequest("gpt-5.1", "", [Message("user", "hi")], reasoning_effort="minimal")
+    body = OpenAIResponsesProvider("https://example.test", "key").build_body(request)
+    assert body["reasoning"] == {"effort": "none", "summary": "auto"}

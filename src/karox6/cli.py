@@ -387,8 +387,7 @@ def _add_session_args(p: argparse.ArgumentParser, settings: dict[str, Any] | Non
         "--effort",
         dest="reasoning_effort",
         default=None,
-        help="reasoning effort to ask for (off/default: the provider default; none too "
-        "where it is not a level)",
+        help="reasoning effort on the universal scale (off/default: the provider default)",
     )
     p.add_argument("--temperature", type=float, default=None)
     p.add_argument("--price-input", type=float, default=None, help="USD per 1M tokens")
@@ -732,6 +731,7 @@ def _first_frame(args: argparse.Namespace) -> Any:
         provider_name,
         args.model or "",
         getattr(args, "model_efforts", {}) or {},
+        args.base_url,
     )
     return splash.show(
         version=__version__,
@@ -902,6 +902,7 @@ async def _chat_async(args: argparse.Namespace, splash: Any = None) -> int:
             provider_name,
             args.model or "",
             getattr(args, "model_efforts", {}) or {},
+            args.base_url,
         )
         created = ChatApp(
             config=SessionConfig(
@@ -1081,7 +1082,9 @@ def _session_config(
 
     model_efforts = getattr(args, "model_efforts", {}) or {}
     provider_name = args.provider or default_provider(args.model, args.base_url)
-    effort, note = resolve_effort(args.reasoning_effort, provider_name, args.model, model_efforts)
+    effort, note = resolve_effort(
+        args.reasoning_effort, provider_name, args.model, model_efforts, args.base_url
+    )
     if note and getattr(args, "command", None) == "run":
         sys.stderr.write(f"karox: {note}\n")
     return SessionConfig(

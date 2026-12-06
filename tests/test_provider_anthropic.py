@@ -324,3 +324,39 @@ def test_xhigh_falls_back_to_high_on_4_6():
         request = ModelRequest(model, "", [Message("user", "hi")], reasoning_effort="xhigh")
         body = AnthropicProvider("https://example.test", "key").build_body(request)
         assert body["output_config"] == {"effort": sent}
+
+
+def test_none_disables_thinking_only_where_the_model_allows_it():
+    provider = AnthropicProvider("https://example.test", "key")
+    request = ModelRequest("claude-opus-5", "", [Message("user", "hi")], reasoning_effort="none")
+    body = provider.build_body(request)
+    assert body["thinking"] == {"type": "disabled"}
+    assert "output_config" not in body
+
+    request = ModelRequest(
+        "claude-sonnet-5.5", "", [Message("user", "hi")], reasoning_effort="none"
+    )
+    body = provider.build_body(request)
+    assert body["thinking"] == {"type": "adaptive"}
+    assert body["output_config"] == {"effort": "low"}
+
+
+@pytest.mark.parametrize(
+    ("effort", "budget"),
+    [
+        ("minimal", 1024),
+        ("low", 2048),
+        ("medium", 8192),
+        ("high", 16384),
+        ("xhigh", 32768),
+        ("max", 65536),
+    ],
+)
+def test_claude_4_5_efforts_keep_the_budget_wire_format(effort, budget):
+    request = ModelRequest(
+        "claude-sonnet-4-5", "", [Message("user", "hi")], reasoning_effort=effort
+    )
+    body = AnthropicProvider("https://example.test", "key").build_body(request)
+    assert body["thinking"] == {"type": "enabled", "budget_tokens": budget}
+    assert body["max_tokens"] >= budget + 8192
+    assert "output_config" not in body

@@ -1654,6 +1654,7 @@ class ChatApp:
                         self.config.provider_name,
                         self.config.model,
                         self.config.model_efforts,
+                        getattr(self.provider, "base_url", None),
                     )
                 except ValueError as exc:
                     self.write(self.paint("yellow", str(exc)) + "\n")
@@ -1691,7 +1692,10 @@ class ChatApp:
         now = self.config.reasoning_effort or "provider default"
         self.write(f"reasoning effort: {now}\n")
         allowed = allowed_text(
-            self.config.provider_name, self.config.model, self.config.model_efforts
+            self.config.provider_name,
+            self.config.model,
+            self.config.model_efforts,
+            getattr(self.provider, "base_url", None),
         )
         self.write(self.paint("dim", f"  {allowed}") + "\n")
 
@@ -2051,7 +2055,11 @@ class ChatApp:
             return
         try:
             self.config.reasoning_effort, note = resolve_effort(
-                effort, self.config.provider_name, self.config.model, self.config.model_efforts
+                effort,
+                self.config.provider_name,
+                self.config.model,
+                self.config.model_efforts,
+                getattr(self.provider, "base_url", None),
             )
         except ValueError as exc:
             self.config.reasoning_effort = None

@@ -262,15 +262,15 @@ def test_headless_effort_off_means_the_provider_default(tmp_path):
 
 
 def test_headless_deepseek_effort_aliases_and_none(tmp_path, capsys):
-    for typed, wire in (("medium", "high"), ("xhigh", "max"), ("minimal", "low")):
+    for typed, wire in (("medium", "high"), ("xhigh", "high"), ("minimal", "low")):
         args = cli._parser().parse_args(
             ["run", "--model", "deepseek-chat", "--effort", typed, "task"]
         )
         config = cli._session_config(args, tmp_path, tmp_path, stream_deltas=False)
         assert config.reasoning_effort == wire
     err = capsys.readouterr().err
-    assert "medium -> high (DeepSeek supports none, low, high, max)" in err
-    assert err.count("DeepSeek supports none, low, high, max") == 3
+    assert "medium -> high (DeepSeek supports low, high, max)" in err
+    assert err.count("DeepSeek supports low, high, max") == 3
     args = cli._parser().parse_args(["run", "--model", "deepseek-chat", "--effort", "none", "task"])
     config = cli._session_config(args, tmp_path, tmp_path, stream_deltas=False)
     assert config.reasoning_effort == "none"
@@ -278,7 +278,7 @@ def test_headless_deepseek_effort_aliases_and_none(tmp_path, capsys):
     config = cli._session_config(args, tmp_path, tmp_path, stream_deltas=False)
     assert config.reasoning_effort is None
     bad = cli._parser().parse_args(["run", "--model", "deepseek-chat", "--effort", "bogus", "task"])
-    with pytest.raises(ValueError, match="supported: none, low, high, max"):
+    with pytest.raises(ValueError, match="supported universal levels"):
         cli._session_config(bad, tmp_path, tmp_path, stream_deltas=False)
 
 

@@ -83,12 +83,15 @@ directly and `/models [TEXT]` prints the current provider's models.
 Other useful settings: `reasoning_effort`, `efforts`, `temperature`, `context_window`,
 `max_output_tokens`, prices (`price_input`, `price_output`, `price_cached`, USD per 1M
 tokens; they enable cost display and `--max-cost`). `efforts` is the list of reasoning
-levels the model accepts: `/effort` without an argument shows the current value and that
-list, and `/effort LEVEL` or `karox run --effort LEVEL` refuses a level outside it. KaroX
-knows DeepSeek's documented levels (`none`, `low`, `high`, `max`; `minimal`, `medium` and
-`xhigh` map to `low`, `high` and `max` respectively) and the levels encoded in the
-Anthropic and Gemini adapters. Where KaroX does not know the levels it keeps accepting
-values as typed and `/effort` says so; the configured list wins over the built-ins.
+levels the model accepts. `/effort` without an argument shows the current value; for a
+model KaroX knows it also shows the native levels, the default and whether thinking can
+be turned off. Users type one universal scale, `none`, `minimal`, `low`, `medium`,
+`high`, `xhigh` or `max`: `/effort LEVEL` and `karox run --effort LEVEL` map it to the
+nearest native level and say when they do. `none` turns thinking off where the model
+supports that (DeepSeek uses its `thinking` toggle rather than a `none` effort string);
+where it does not, `none` clamps to the lowest level. `off` always means the provider
+default. Where KaroX does not know the levels it keeps accepting values as typed and
+`/effort` says so; the configured list wins over the built-ins.
 
 `context_window` is what the model accepts; `context_limit` (default 400000) is your
 working budget. History is compacted near the smaller of the two, so a 1M-token model

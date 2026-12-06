@@ -780,6 +780,7 @@ class Session:
             temperature=self.config.temperature,
             reasoning_effort=self._effort or self.config.reasoning_effort,
             extra_body=dict(self.config.extra_body),
+            effort_is_canonical=self._effort is None,
         )
 
     def _recent_pictures(self, messages: list[Message]) -> list[Message]:

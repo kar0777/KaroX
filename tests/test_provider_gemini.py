@@ -220,3 +220,32 @@ def test_too_many_input_tokens_is_a_context_overflow():
 def test_an_empty_safety_stop_reports_the_filter_instead_of_retrying_as_empty():
     result, _ = run([{"candidates": [{"finishReason": "SAFETY"}]}])
     assert result.finish_reason == "content_filter"
+
+
+def test_gemini_3_and_4_use_thinking_level_not_a_budget():
+    provider = GeminiProvider("https://example.test", "key")
+    request = ModelRequest(
+        "gemini-3-pro-preview", "", [Message("user", "hi")], reasoning_effort="medium"
+    )
+    body = provider.build_body(request)
+    assert body["generationConfig"]["thinkingConfig"] == {
+        "thinkingLevel": "low",
+        "includeThoughts": True,
+    }
+
+    request = ModelRequest("gemini-4-neon", "", [Message("user", "hi")], reasoning_effort="max")
+    body = provider.build_body(request)
+    assert body["generationConfig"]["thinkingConfig"] == {
+        "thinkingLevel": "xhigh",
+        "includeThoughts": True,
+    }
+    assert "thinkingBudget" not in body["generationConfig"]["thinkingConfig"]
+
+
+def test_gemini_2_5_keeps_the_budget_wire_format():
+    request = ModelRequest("gemini-2.5-flash", "", [Message("user", "hi")], reasoning_effort="none")
+    body = GeminiProvider("https://example.test", "key").build_body(request)
+    assert body["generationConfig"]["thinkingConfig"] == {
+        "thinkingBudget": 0,
+        "includeThoughts": True,
+    }

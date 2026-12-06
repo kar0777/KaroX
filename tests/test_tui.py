@@ -668,12 +668,12 @@ def test_effort_command_maps_deepseek_aliases_and_sends_none(tmp_path):
     app.config.model = "deepseek-chat"
     asyncio.run(app.run())
     assert [r.reasoning_effort for r in provider.requests] == ["high", "none", None]
-    assert "allowed: none · low · high · max" in term.text
-    assert "medium -> high (DeepSeek supports none, low, high, max)" in term.text
+    assert "native levels: low · high · max" in term.text
+    assert "medium -> high (DeepSeek supports low, high, max)" in term.text
     assert "reasoning effort: high" in term.text
     assert "reasoning effort: none" in term.text
     assert "reasoning effort 'bogus' is not supported" in term.text
-    assert "supported: none, low, high, max" in term.text
+    assert "supported universal levels" in term.text
 
 
 def test_effort_unknown_for_the_model_is_accepted_with_a_hint(tmp_path):
@@ -701,7 +701,7 @@ def test_switching_to_deepseek_canonicalizes_a_known_alias(tmp_path):
     app, provider = make_app(tmp_path, [Turn(text="one")], term)
     asyncio.run(app.run())
     assert provider.requests[0].reasoning_effort == "high"
-    assert "medium -> high (DeepSeek supports none, low, high, max)" in term.text
+    assert "medium -> high (DeepSeek supports low, high, max)" in term.text
 
 
 def test_deepseek_none_does_not_follow_a_switch_to_a_model_without_it(tmp_path):
