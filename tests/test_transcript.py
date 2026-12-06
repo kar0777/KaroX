@@ -103,6 +103,17 @@ def test_a_long_word_after_a_list_or_quote_marker_starts_beside_the_marker():
     assert all(cell_width(row) <= 20 for row in quoted)
 
 
+def test_a_long_word_after_a_task_or_numbered_marker_starts_beside_it():
+    task_tail = ["      cd", "      ef", "      gh", "      ij"]
+    for marker in ("- [ ]", "- [x]", "* [ ]"):
+        rows = text_of(_wrap_fragments([("", f"{marker} abcdefghij")], 8))
+        assert rows == [f"{marker} ab", *task_tail]
+    assert text_of(_wrap_fragments([("", "1. abcdefghij")], 8)) == [
+        "1. abcde",
+        "   fghij",
+    ]
+
+
 def test_wide_characters_never_straddle_the_edge_beside_an_indent():
     for width in (1, 2, 3):
         rows = text_of(_wrap_fragments([("", "  日本語")], width))
@@ -205,6 +216,14 @@ def test_the_live_line_is_wrapped_incrementally_as_it_grows(monkeypatch):
         control.set_live(base + "x" * n)
         control.create_content(100, 20)
     assert fed < 1000  # not 100 x the whole 2500-character line
+
+
+def test_the_live_line_rewraps_when_the_style_of_its_prefix_changes():
+    control = _TranscriptControl()
+    control.set_live("hello")
+    control.create_content(40, 20)
+    control.set_live("\x1b[1mhello\x1b[0m world")
+    assert control.create_content(40, 20).get_line(1) == [("bold", "hello"), ("", " world")]
 
 
 def test_old_lines_are_dropped_past_the_cap_and_the_view_stays_consistent():
