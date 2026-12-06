@@ -17,8 +17,8 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
-from karox6.tui_text import _ANSI, Palette, cell_width
-from karox6.tui_wrap import wrap_plain
+from karox6.tui_text import Palette, cell_width
+from karox6.tui_wrap import _BREAK_AFTER, Run, wrap_plain, wrap_runs
 
 _FENCE = re.compile(r"^(\s*)(`{3,}|~{3,})\s*([^`\s]*)")
 _HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
@@ -146,13 +146,15 @@ class Markdown:
         return self._inline(line) + end
 
     def _inline(self, text: str, base: str = "") -> str:
-        p = self.paint
-        out: list[str] = []
+        return _paint_runs(self.paint, self._inline_runs(text, base))
+
+    def _inline_runs(self, text: str, base: str = "") -> list[Run]:
+        out: list[Run] = []
         pos = 0
 
         def plain(chunk: str) -> None:
             if chunk:
-                out.append(p(base, chunk) if base else chunk)
+                out.append((base, chunk))
 
         def join(role: str) -> str:
             return f"{base}+{role}" if base else role
@@ -162,17 +164,17 @@ class Markdown:
             pos = match.end()
             groups = match.groupdict()
             if groups["code_text"] is not None:
-                out.append(p(join("code"), groups["code_text"]))
+                out.append((join("code"), groups["code_text"]))
             elif groups["bold"] is not None or groups["bold2"] is not None:
-                out.append(p(join("bold"), groups["bold"] or groups["bold2"]))
+                out.append((join("bold"), groups["bold"] or groups["bold2"]))
             elif groups["italic"] is not None or groups["italic2"] is not None:
-                out.append(p(join("italic"), groups["italic"] or groups["italic2"]))
+                out.append((join("italic"), groups["italic"] or groups["italic2"]))
             elif groups["link"] is not None:
-                out.append(p(join("accent"), groups["link"]))
+                out.append((join("accent"), groups["link"]))
                 if groups["url"] != groups["link"]:
-                    out.append(p("muted", f" ({groups['url']})"))
+                    out.append(("muted", f" ({groups['url']})"))
         plain(text[pos:])
-        return "".join(out)
+        return out
 
     # -- tables -----------------------------------------------------------------------
 
@@ -185,15 +187,15 @@ class Markdown:
         aligns = [_align(cell) for cell in _cells(rows[1])]
         body = [_cells(row) for row in [rows[0], *rows[2:]]]
         count = max(len(r) for r in body)
-        cells = [[self._inline(c) for c in r] + [""] * (count - len(r)) for r in body]
+        cells: list[list[list[Run]]] = [
+            [self._inline_runs(c) for c in r] + [[] for _ in range(count - len(r))] for r in body
+        ]
         aligns += ["<"] * (count - len(aligns))
 
         limit = max(self.columns() - 1, 1)
         room = limit - 3 * (count - 1)
-        widths = [max(1, *(_width(r[i]) for r in cells)) for i in range(count)]
-        minimum = [
-            max(1, *(_minimum_width(_ANSI.sub("", r[i])) for r in cells)) for i in range(count)
-        ]
+        widths = [max(1, *(_runs_width(r[i]) for r in cells)) for i in range(count)]
+        minimum = [max(1, *(_minimum_width(_runs_text(r[i])) for r in cells)) for i in range(count)]
         if sum(minimum) > room:
             return self._stacked_table(cells, limit)
         while sum(widths) > room:
@@ -205,7 +207,7 @@ class Markdown:
 
         p = self.paint
         sep = p("subtle", " │ ")
-        out = []
+        out: list[str] = []
         wrapped = [
             [_table_cell_lines(cell, widths[i]) for i, cell in enumerate(row)] for row in cells
         ]
@@ -214,25 +216,23 @@ class Markdown:
             for line_no in range(height):
                 parts = []
                 for i, cell in enumerate(row):
-                    shown = cell[line_no] if line_no < len(cell) else ""
-                    pad = max(widths[i] - _width(shown), 0)
+                    shown = cell[line_no] if line_no < len(cell) else []
+                    pad = max(widths[i] - _runs_width(shown), 0)
                     if aligns[i] == ">":
-                        shown = " " * pad + shown
+                        padded = _pad_runs(shown, pad, 0)
                     elif aligns[i] == "^":
-                        shown = " " * (pad // 2) + shown + " " * (pad - pad // 2)
+                        padded = _pad_runs(shown, pad // 2, pad - pad // 2)
                     else:
-                        shown = shown + " " * pad
-                    parts.append(p("bold", shown) if n == 0 else shown)
+                        padded = _pad_runs(shown, 0, pad)
+                    parts.append(_paint_runs(p, padded, "bold" if n == 0 else ""))
                 out.append(sep.join(parts).rstrip() + "\n")
             if n == 0:
                 out.append(p.frame("─┼─".join("─" * w for w in widths)) + "\n")
         return "".join(out)
 
-    def _stacked_table(self, cells: list[list[str]], width: int) -> str:
+    def _stacked_table(self, cells: list[list[list[Run]]], width: int) -> str:
         """A narrow table as one ``key: value`` group per row, with nothing left out."""
-        headers = [
-            _ANSI.sub("", cell).strip() or f"column {i + 1}" for i, cell in enumerate(cells[0])
-        ]
+        headers = [_runs_text(cell).strip() or f"column {i + 1}" for i, cell in enumerate(cells[0])]
         records = cells[1:]
         if not records:
             return "".join(line + "\n" for key in headers for line in wrap_plain(key, width, ""))
@@ -242,7 +242,7 @@ class Markdown:
                 out.append("\n")
             for i, cell in enumerate(row):
                 key = headers[i]
-                value = _ANSI.sub("", cell).strip()
+                value = _runs_text(cell).strip()
                 text = f"{key}: {value}" if value else f"{key}:"
                 out.extend(line + "\n" for line in wrap_plain(text, width, "  "))
         return "".join(out)
@@ -262,18 +262,46 @@ def _align(cell: str) -> str:
     return ">" if cell.endswith(":") else "<"
 
 
-def _width(painted: str) -> int:
-    return cell_width(_ANSI.sub("", painted))
+def _runs_text(runs: list[Run]) -> str:
+    return "".join(text for _style, text in runs)
+
+
+def _runs_width(runs: list[Run]) -> int:
+    return sum(cell_width(text) for _style, text in runs)
+
+
+def _paint_runs(paint: Palette, runs: list[Run], base: str = "") -> str:
+    out: list[str] = []
+    for style, text in runs:
+        role = "+".join(part for part in (base, style) if part)
+        out.append(paint(role, text) if role else text)
+    return "".join(out)
+
+
+def _pad_runs(runs: list[Run], left: int, right: int) -> list[Run]:
+    out: list[Run] = []
+    if left:
+        out.append(("", " " * left))
+    out.extend(runs)
+    if right:
+        out.append(("", " " * right))
+    return out
 
 
 def _minimum_width(text: str) -> int:
     """The width one word of ``text`` needs even in the tightest column."""
-    return max((cell_width(word) for word in text.split()), default=0)
+    best = 0
+    for word in text.split():
+        start = 0
+        for index, char in enumerate(word):
+            if char in _BREAK_AFTER:
+                best = max(best, cell_width(word[start : index + 1]))
+                start = index + 1
+        best = max(best, cell_width(word[start:]))
+    return best
 
 
-def _table_cell_lines(painted: str, width: int) -> list[str]:
-    if _width(painted) <= width:
-        return [painted]
-    # The width calculations are for the visible text. Once a cell wraps, inline colour
-    # is dropped rather than risking a half-styled word; nothing textual is removed.
-    return wrap_plain(_ANSI.sub("", painted), width, "")
+def _table_cell_lines(cell: list[Run], width: int) -> list[list[Run]]:
+    if _runs_width(cell) <= width:
+        return [cell]
+    return wrap_runs(cell, width, "")

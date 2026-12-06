@@ -4,7 +4,7 @@ import random
 import time
 
 from karox6.tui_app import MAX_LOGICAL_LINES, _runs, _TranscriptControl, _wrap_fragments
-from karox6.tui_text import Palette
+from karox6.tui_text import Palette, cell_width
 
 
 def frame(control, width=40, height=10):
@@ -91,6 +91,30 @@ def test_wrapping_keeps_list_and_quote_indentation():
     ]
 
 
+def test_a_long_word_after_a_list_or_quote_marker_starts_beside_the_marker():
+    assert text_of(_wrap_fragments([("", "- abcdefghij")], 8)) == [
+        "- abcdef",
+        "  ghij",
+    ]
+
+    quoted = text_of(_wrap_fragments([("", "│ https://very/long/url")], 20))
+    assert quoted[0].startswith("│ ")
+    assert len(quoted[0]) > 2  # not an orphan bar on a row of its own
+    assert all(cell_width(row) <= 20 for row in quoted)
+
+
+def test_wide_characters_never_straddle_the_edge_beside_an_indent():
+    for width in (1, 2, 3):
+        rows = text_of(_wrap_fragments([("", "  日本語")], width))
+        assert rows == ["日", "本", "語"]
+        # one wide pair may not fit width 1
+        assert all(cell_width(row) <= max(width, 2) for row in rows)
+
+    narrowest = text_of(_wrap_fragments([("", "-日 abc-    日本")], 1))
+    assert narrowest == ["-", "日", "a", "b", "c", "-", "日", "本"]
+    assert all(cell_width(row) <= 2 for row in narrowest)  # punctuation fragments are not markers
+
+
 def test_tabs_expand_to_stops_of_four_across_writes():
     control = _TranscriptControl()
     control.append("a\tb")
@@ -132,6 +156,55 @@ def test_a_long_streamed_paragraph_costs_its_new_text_not_its_length():
     elapsed = time.perf_counter() - started
     assert control.total_visual_lines == 300
     assert elapsed < 2.0  # was ~30 s: every piece re-parsed and re-wrapped the whole line
+
+
+def test_a_resize_of_a_full_transcript_is_batched_and_cached(monkeypatch):
+    import karox6.tui_wrap as wrap_module
+
+    control = _TranscriptControl()
+    for _ in range(MAX_LOGICAL_LINES):
+        control.append("x" * 70 + "\n")
+    control.create_content(80, 20)
+
+    real_cell_width = wrap_module.cell_width
+    calls = 0
+
+    def counting_cell_width(text):
+        nonlocal calls
+        calls += 1
+        return real_cell_width(text)
+
+    monkeypatch.setattr(wrap_module, "cell_width", counting_cell_width)
+    control.create_content(30, 20)
+    assert control.total_visual_lines > MAX_LOGICAL_LINES  # the lines really re-wrap
+    assert calls < MAX_LOGICAL_LINES * 10  # words, not every character, are measured
+
+    calls = 0
+    control.create_content(80, 20)
+    assert calls < 1000  # the (line, width) wrap already exists
+
+
+def test_the_live_line_is_wrapped_incrementally_as_it_grows(monkeypatch):
+    from karox6.tui_wrap import WordWrapper
+
+    base = "word " * 500
+    control = _TranscriptControl()
+    control.set_live(base)
+    control.create_content(100, 20)
+
+    real_feed = WordWrapper.feed
+    fed = 0
+
+    def counting_feed(self, runs):
+        nonlocal fed
+        fed += sum(len(text) for _style, text in runs)
+        return real_feed(self, runs)
+
+    monkeypatch.setattr(WordWrapper, "feed", counting_feed)
+    for n in range(100):
+        control.set_live(base + "x" * n)
+        control.create_content(100, 20)
+    assert fed < 1000  # not 100 x the whole 2500-character line
 
 
 def test_old_lines_are_dropped_past_the_cap_and_the_view_stays_consistent():

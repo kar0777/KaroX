@@ -884,7 +884,7 @@ def test_tool_output_is_folded_and_ctrl_o_unfolds_it(launch: Launcher) -> None:
     # The long command wraps at word boundaries; joining the screen rows may lose the
     # space the wrap replaced.
     joined = "".join(t.lines())
-    assert re.search(r"● bash .*python.* ? ?✓ ?exit 0 · row 0 · [0-9.]+s", joined)
+    assert re.search(r"● bash .*python.* ? ?✓ ?exit 0 · row 5 · [0-9.]+s", joined)
     t.send("\x0f")  # Ctrl+O
     t.wait("└ row 0")
     assert all(f"    row {i}" in t.text() for i in range(1, 6))

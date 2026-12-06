@@ -575,16 +575,26 @@ def test_outcome_skips_bare_tags_and_brackets():
     assert outcome(done("x", "{}")) == ""  # noise alone says nothing
 
 
-def test_shell_outcome_picks_the_first_meaningful_line_not_the_last_noise():
+def test_shell_outcome_picks_the_last_meaningful_line_not_trailing_noise():
     done = ev.ToolFinished(
         call_id="c",
         name="bash",
         is_error=False,
-        output="\n{\nMigration applied\n}\nCOMMIT;\nEXIT:0\n[exit code: 0]",
+        output="\n{\nfirst line\nMigration applied\n}\nCOMMIT;\nEXIT:0\n[exit code: 0]",
         duration_ms=10,
         meta={"exit_code": 0},
     )
     assert outcome(done) == "exit 0 · Migration applied"
+
+    failed_tests = ev.ToolFinished(
+        call_id="p",
+        name="bash",
+        is_error=False,
+        output="=== test session starts ===\n1 failed in 0.1s\n[exit code: 1]",
+        duration_ms=10,
+        meta={"exit_code": 1},
+    )
+    assert outcome(failed_tests) == "exit 1 · 1 failed in 0.1s"
 
     noise_only = ev.ToolFinished(
         call_id="n",
@@ -604,6 +614,29 @@ def test_shell_outcome_picks_the_first_meaningful_line_not_the_last_noise():
         duration_ms=5,
     )
     assert outcome(read) == "3 lines"
+
+
+def test_error_outcomes_use_the_last_meaningful_line_and_are_never_empty():
+    def shell(output: str, **meta):
+        return ev.ToolFinished(
+            call_id="e",
+            name="bash",
+            is_error=True,
+            output=output,
+            duration_ms=1,
+            meta=meta,
+        )
+
+    assert outcome(shell("Traceback (most recent call last):\nValueError: boom\n")) == (
+        "ValueError: boom"
+    )
+    assert outcome(shell("a\nboom\n")) == "boom"
+    assert outcome(shell("[exit code: 1]")) == "[exit code: 1]"
+    assert outcome(shell("<error>")) == "<error>"
+    assert outcome(shell("")) == "error"
+
+    other = ev.ToolFinished(call_id="x", name="x", is_error=True, output="", duration_ms=1)
+    assert outcome(other) == "error"
 
 
 def test_skill_completion_follows_the_chat_setting(tmp_path, monkeypatch):

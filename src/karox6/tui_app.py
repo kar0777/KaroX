@@ -80,7 +80,7 @@ from karox6.tui_text import (
     status_bar_fragments,
 )
 from karox6.tui_theme import Theme, xterm_hex
-from karox6.tui_wrap import WordWrapper, continuation_indent, wrap_runs
+from karox6.tui_wrap import WordWrapper, continuation_fits, continuation_indent, wrap_runs_detailed
 
 if TYPE_CHECKING:
     from prompt_toolkit.key_binding.key_bindings import NotImplementedOrNone
@@ -96,6 +96,7 @@ _WHEEL_LINES = 3
 _TAB = 4
 
 Run = tuple[str, str]  # (prompt_toolkit style, text without control characters)
+_WrapResult = tuple[list[StyleAndTextTuples], list[str]]
 
 _SGR = re.compile("\x1b\\[([0-9;]*)m")
 _FG = {
@@ -296,16 +297,21 @@ def _continuation_for(runs: list[Run], width: int) -> tuple[str, list[Run]]:
     indent = continuation_indent(prefix)
     if not indent:
         return "", []
-    if cell_width(indent) >= width:
+    if not continuation_fits(width, cell_width(indent)):
         return "", []
-    if indent.strip():
+    if prefix.startswith(indent):
         return indent, _deco_runs(_slice_runs(runs, 0, len(indent)))
     return indent, [(DECO, indent)]
 
 
-def _wrap_complete(runs: list[Run], width: int) -> list[StyleAndTextTuples]:
+def _wrap_complete_detailed(runs: list[Run], width: int) -> _WrapResult:
     indent, indent_runs = _continuation_for(runs, width)
-    return cast(list[StyleAndTextTuples], wrap_runs(runs, width, indent, indent_runs))
+    rows, joins = wrap_runs_detailed(runs, width, indent, indent_runs)
+    return cast(list[StyleAndTextTuples], rows), joins
+
+
+def _wrap_complete(runs: list[Run], width: int) -> list[StyleAndTextTuples]:
+    return _wrap_complete_detailed(runs, width)[0]
 
 
 def _wrap_fragments(fragments: StyleAndTextTuples, width: int) -> list[StyleAndTextTuples]:
@@ -362,8 +368,10 @@ class _TranscriptControl(UIControl):
         self._chars: int = 0  # cells in the open (last) line, for tab stops
         self._wrap_width: int = 0
         self._wrapped_cache: list[list[StyleAndTextTuples]] = []
+        self._line_cache: list[dict[int, _WrapResult]] = [{}]
         self._visual_offsets: list[int] = []
         self._visual_lines: list[StyleAndTextTuples] = [[]]
+        self._visual_joins: list[str] = [""]
         self._dirty_from: int = 0
         # The open line's incremental word wrapper: (logical line index, runs fed, state).
         self._open_wrap: tuple[int, int, WordWrapper] | None = None
@@ -373,6 +381,9 @@ class _TranscriptControl(UIControl):
         self.expanded: bool = False
         self._live: list[Run] = []  # the answer's line still being streamed
         self._live_lines: list[StyleAndTextTuples] = []
+        self._live_joins: list[str] = []
+        # The live line's append-only wrapper: (width, plain text fed, state).
+        self._live_wrap: tuple[int, str, WordWrapper] | None = None
 
         self.follow: bool = True
         self.scroll_top: int = 0
@@ -421,12 +432,16 @@ class _TranscriptControl(UIControl):
         self._lines = [[]]
         self._chars = 0
         self._wrapped_cache = []
+        self._line_cache = [{}]
         self._visual_offsets = []
         self._visual_lines = [[]]
+        self._visual_joins = [""]
         self._dirty_from = 0
         self._open_wrap = None
         self._blocks = []
         self._live = []
+        self._live_joins = []
+        self._live_wrap = None
         self.follow = True
         self.scroll_top = 0
         self.total_visual_lines = 1
@@ -436,6 +451,8 @@ class _TranscriptControl(UIControl):
     def set_live(self, text: str) -> None:
         """Show ``text`` (one line, may hold colours) after the last line until replaced."""
         self._live = _runs(text.replace("\n", " ")) if text else []
+        if not text:
+            self._live_wrap = None
 
     def append_block(self, folded: str, full: str) -> None:
         """Lines that Ctrl+O switches between ``folded`` and ``full`` (each ends in a
@@ -463,6 +480,7 @@ class _TranscriptControl(UIControl):
             block[1] = len(lines)
         self._dirty_from = min(self._dirty_from, self._blocks[0][0])
         self._open_wrap = None
+        self._line_cache = [{} for _ in self._lines]
         self._reset_selection()  # line numbers moved
         self._reset_scrollbar_drag()
         return True
@@ -481,8 +499,10 @@ class _TranscriptControl(UIControl):
             for n, raw in enumerate(chunk.split("\n")):
                 if n:
                     self._lines.append([])
+                    self._line_cache.append({})
                     self._chars = 0
                 if raw:
+                    self._line_cache[-1].clear()
                     part = _expand_tabs(raw, self._chars) if "\t" in raw else raw
                     self._lines[-1].append((style, part))
                     self._chars += cell_width(part)
@@ -490,9 +510,11 @@ class _TranscriptControl(UIControl):
         if len(self._lines) > MAX_LOGICAL_LINES:
             drop = _TRIM_BATCH
             del self._lines[:drop]
+            del self._line_cache[:drop]
             self._wrapped_cache = []
             self._visual_offsets = []
             self._visual_lines = []
+            self._visual_joins = []
             self._dirty_from = 0
             self._open_wrap = None
             for block in self._blocks:
@@ -508,7 +530,20 @@ class _TranscriptControl(UIControl):
             return len(self._lines) - 1
         return len(self._lines)
 
-    def _wrap_open_line(self, index: int, line: list[Run], width: int) -> list[StyleAndTextTuples]:
+    def _wrap_complete_cached(self, index: int, width: int) -> _WrapResult:
+        """The immutable logical line's wrap at ``width``, kept for later resizes."""
+        cache = self._line_cache[index]
+        found = cache.get(width)
+        if found is not None:
+            cache[width] = cache.pop(width)  # most recently used
+            return found
+        if len(cache) >= 2:
+            cache.pop(next(iter(cache)))  # keep memory bounded, not the width in use
+        result = _wrap_complete_detailed(self._lines[index], width)
+        cache[width] = result
+        return result
+
+    def _wrap_open_line(self, index: int, line: list[Run], width: int) -> _WrapResult:
         """Word-wrap the growing last logical line, feeding its wrapper only new runs."""
         indent, indent_runs = _continuation_for(line, width)
         state: WordWrapper | None = None
@@ -526,7 +561,46 @@ class _TranscriptControl(UIControl):
             state = WordWrapper(width, indent, indent_runs)
         state.feed(line[fed:])
         self._open_wrap = (index, len(line), state)
-        return cast(list[StyleAndTextTuples], state.snapshot())
+        rows, joins = state.snapshot_detailed()
+        return cast(list[StyleAndTextTuples], rows), joins
+
+    def _replace_open_rows(
+        self, index: int, wrapped: list[StyleAndTextTuples], joins: list[str]
+    ) -> None:
+        """Replace only the tail rows that changed; completed wrap rows stay shared."""
+        old = self._wrapped_cache[index]
+        start = self._visual_offsets[index]
+        common = 0
+        while common < min(len(old), len(wrapped)) and old[common] == wrapped[common]:
+            common += 1
+        end = start + len(old)
+        self._visual_lines[start + common : end] = wrapped[common:]
+        self._visual_joins[start + common : end] = joins[common:]
+        self._wrapped_cache[index] = wrapped
+
+    def _wrap_live(self, width: int) -> _WrapResult:
+        """The streaming preview, fed only the suffix since the previous frame."""
+        plain = "".join(text for _style, text in self._live)
+        if not plain:
+            self._live_wrap = None
+            return [], []
+        indent, indent_runs = _continuation_for(self._live, width)
+        state: WordWrapper | None = None
+        if self._live_wrap is not None:
+            old_width, fed_text, old_state = self._live_wrap
+            if (
+                old_width == width
+                and old_state.indent_text == indent
+                and plain.startswith(fed_text)
+            ):
+                state = old_state
+                state.feed(_slice_runs(self._live, len(fed_text), len(plain)))
+        if state is None:
+            state = WordWrapper(width, indent, indent_runs)
+            state.feed(self._live)
+        rows, joins = state.snapshot_detailed()
+        self._live_wrap = (width, plain, state)
+        return cast(list[StyleAndTextTuples], rows), joins
 
     def _sync_wrap(self, width: int) -> None:
         width = max(1, width)
@@ -547,33 +621,53 @@ class _TranscriptControl(UIControl):
             self._wrapped_cache = []
             self._visual_offsets = []
             self._visual_lines = []
+            self._visual_joins = []
             self._dirty_from = 0
             self._open_wrap = None
+            self._live_wrap = None
 
         dirty = min(self._dirty_from, len(self._wrapped_cache), count)
-        if dirty < len(self._wrapped_cache):
-            cut = self._visual_offsets[dirty]
-            del self._visual_lines[cut:]
-            del self._wrapped_cache[dirty:]
-            del self._visual_offsets[dirty:]
-        elif dirty == 0:
-            self._visual_lines.clear()
-            self._wrapped_cache.clear()
-            self._visual_offsets.clear()
-
-        for i in range(dirty, count):
-            self._visual_offsets.append(len(self._visual_lines))
-            if i == count - 1:
-                wrapped = self._wrap_open_line(i, self._lines[i], width)
+        if dirty < count:
+            if (
+                dirty == count - 1
+                and len(self._wrapped_cache) == count
+                and len(self._visual_offsets) == count
+            ):
+                # The common streaming case: only the open line's tail rows can change.
+                wrapped, joins = self._wrap_open_line(dirty, self._lines[dirty], width)
+                self._replace_open_rows(dirty, wrapped, joins)
             else:
-                wrapped = _wrap_complete(self._lines[i], width)
-            self._wrapped_cache.append(wrapped)
-            self._visual_lines.extend(wrapped)
+                if dirty < len(self._wrapped_cache):
+                    cut = self._visual_offsets[dirty]
+                    del self._visual_lines[cut:]
+                    del self._visual_joins[cut:]
+                    del self._wrapped_cache[dirty:]
+                    del self._visual_offsets[dirty:]
+                elif dirty == 0:
+                    self._visual_lines.clear()
+                    self._visual_joins.clear()
+                    self._wrapped_cache.clear()
+                    self._visual_offsets.clear()
+
+                for i in range(dirty, count):
+                    self._visual_offsets.append(len(self._visual_lines))
+                    if i < len(self._lines) - 1:
+                        wrapped, joins = self._wrap_complete_cached(i, width)
+                    else:
+                        wrapped, joins = self._wrap_open_line(i, self._lines[i], width)
+                    self._wrapped_cache.append(wrapped)
+                    self._visual_lines.extend(wrapped)
+                    self._visual_joins.extend(joins)
 
         if not self._visual_lines:
             self._visual_lines = [[]]
+            self._visual_joins = [""]
         self._dirty_from = count
-        self._live_lines = _wrap_fragments(list(self._live), width) if self._live else []
+        if self._live:
+            self._live_lines, self._live_joins = self._wrap_live(width)
+        else:
+            self._live_lines = []
+            self._live_joins = []
         self.total_visual_lines = len(self._visual_lines) + len(self._live_lines)
         if anchor is not None and anchor[0] < len(self._visual_offsets):
             index, row = anchor
@@ -738,17 +832,24 @@ class _TranscriptControl(UIControl):
         if self._frozen is not None:
             return self._frozen
         return _RowsView(
-            self._visual_lines, self._visual_offsets, self._live_lines, len(self._lines)
+            self._visual_lines,
+            self._visual_offsets,
+            self._visual_joins,
+            self._live_lines,
+            self._live_joins,
+            len(self._lines),
         )
 
     def _freeze(self) -> _RowsView:
         """A copy of the rows that no streaming write changes: every row but the open
         line's is never touched again, so only its rows are copied."""
         rows, offsets = list(self._visual_lines), list(self._visual_offsets)
+        joins = list(self._visual_joins)
         start = offsets[-1] if offsets else 0
         rows[start:] = [list(row) for row in rows[start:]]
         live = [list(row) for row in self._live_lines]
-        return _RowsView(rows, offsets, live, len(self._lines))
+        live_joins = list(self._live_joins)
+        return _RowsView(rows, offsets, joins, live, live_joins, len(self._lines))
 
     def _normalized_selection(self) -> tuple[int, int, int, int] | None:
         """The selection as (first row, first character, last row, end), the end being
@@ -766,7 +867,8 @@ class _TranscriptControl(UIControl):
     def selection_text(self) -> str:
         """The selected text, plain: no colours, none of the decoration the chat itself
         drew (marked ``class:deco``), nothing else left out. Visual rows of one wrapped
-        logical line join without a newline; separate logical lines with one."""
+        logical line join with the whitespace the wrap stood for; separate logical lines
+        with one newline."""
         sel = self._normalized_selection()
         if sel is None:
             return ""
@@ -776,8 +878,11 @@ class _TranscriptControl(UIControl):
         prev_logical = -1
         for r in range(r1, min(r2, view.total - 1) + 1):
             logical = view.logical(r)
-            if r > r1 and logical != prev_logical:
-                parts.append("\n")
+            if r > r1:
+                if logical != prev_logical:
+                    parts.append("\n")
+                else:
+                    parts.append(view.join(r))
             prev_logical = logical
             parts.append(_slice_row(view.row(r), c1 if r == r1 else 0, c2 if r == r2 else 1 << 30))
         return "".join(parts)
@@ -833,7 +938,9 @@ class _RowsView(NamedTuple):
 
     rows: list[StyleAndTextTuples]
     offsets: list[int]  # the first visual row of each logical line
+    joins: list[str]  # whitespace elided before each visual row of one logical line
     live: list[StyleAndTextTuples]  # the answer line still streaming, after the rows
+    live_joins: list[str]
     logical_count: int
 
     @property
@@ -848,6 +955,13 @@ class _RowsView(NamedTuple):
 
     def plain(self, number: int) -> str:
         return "".join(fragment[1] for fragment in self.row(number))
+
+    def join(self, number: int) -> str:
+        known = len(self.rows)
+        if number < known:
+            return self.joins[number] if number < len(self.joins) else ""
+        live_number = number - known
+        return self.live_joins[live_number] if live_number < len(self.live_joins) else ""
 
     def logical(self, number: int) -> int:
         """Rows of one wrapped logical line share its index; the streaming line counts

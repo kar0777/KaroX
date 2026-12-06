@@ -43,7 +43,7 @@ def is_tool_failure(event: ev.ToolFinished) -> bool:
 
 
 def outcome(event: ev.ToolFinished, limit: int = 140) -> str:
-    """One line about a finished tool: exit code, read/search size, or first useful line."""
+    """One line about a finished tool: exit code, read/search size, or last useful line."""
     name = event.name.rsplit("/", 1)[-1]  # "agent-1/read" -> "read"
     lines = [ln.strip() for ln in event.output.strip().splitlines() if ln.strip()]
     meta = event.meta
@@ -53,19 +53,19 @@ def outcome(event: ev.ToolFinished, limit: int = 140) -> str:
         if meta.get("timed_out") and meta.get("job_id"):
             return clip(f"background job {meta['job_id']}", limit)
         content = [ln for ln in lines if _meaningful(ln)]
-        first = content[0] if content else ""
+        last = content[-1] if content else ""
         code = meta.get("exit_code")
         if isinstance(code, int):
-            summary = f"exit {code} · {first}" if first else f"exit {code}"
+            summary = f"exit {code} · {last}" if last else f"exit {code}"
             return clip(summary, limit)
         if event.is_error:
-            return clip(first, limit)
-        return first[:limit]
+            return clip(last or (lines[-1] if lines else "error"), limit)
+        return last[:limit]
     if not lines:
-        return ""
+        return "error" if event.is_error else ""
     if event.is_error:
         useful = [ln for ln in lines if _meaningful(ln)]
-        return (useful[0] if useful else "")[:limit]
+        return (useful[-1] if useful else lines[-1])[:limit]
     if name == "read":
         span = meta.get("lines")
         total = meta.get("total_lines")
@@ -102,9 +102,9 @@ def outcome(event: ev.ToolFinished, limit: int = 140) -> str:
         return f"{len(lines)} line" if len(lines) == 1 else f"{len(lines)} lines"
     if name == "skill" and meta.get("skill"):
         return f"loaded {meta['skill']}"
-    # the first line that says something: not a bare tag, bracket or command noise
+    # the last line that says something: not a bare tag, bracket or command noise
     told = [ln for ln in lines if _meaningful(ln)]
-    return told[0][:limit] if told else ""
+    return told[-1][:limit] if told else ""
 
 
 _BARE_MARK = re.compile(r"</?[\w-]+(?:\s[^<>]*)?>|[\[\]{}()]+,?")
