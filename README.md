@@ -6,7 +6,8 @@
 </p>
 
 <p align="center">
-  <strong>A small, fast coding-agent CLI: one agent core for headless automation, interactive chat and MCP.</strong>
+  <strong>⚔️ A small, fast coding-agent CLI — one sharp agent core for headless automation, interactive chat and MCP.</strong><br>
+  <sub>Fewer tokens, less memory, more solved tasks. Bring any model.</sub>
 </p>
 <p align="center">
 
@@ -26,13 +27,27 @@ https://github.com/user-attachments/assets/412a993c-6663-4246-88f7-f9d73d02cc20
   <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-6.0.0b1_beta-e0a23f" alt="Version 6.0.0b1 beta"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4bdc9c" alt="License: MIT"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-%3E%3D3.12-6f8a80" alt="Python 3.12 or newer"></a>
+  <a href="#-sponsors"><img src="https://img.shields.io/badge/sponsors-19_teams-7C3AED" alt="19 sponsors"></a>
 </p>
 
 <p align="center">
   <a href="README.ru.md">Русский</a>
 </p>
 
-## Install
+> [!NOTE]
+> 💛 **KaroX is built by one student and kept alive by its sponsors.** Model access, credits, compute and tooling from
+> [routing.run](https://routing.run) · [Vivgrid](https://vivgrid.com) · [Puter](https://puter.com) · [OmniaKey](https://omniakey.com) · [Browser Use](https://browser-use.com) · [Verda](https://www.verda.com) · [Tinfoil](https://tinfoil.sh) · [fal](https://fal.ai) · [Tavily](https://tavily.com) · [Cohere](https://cohere.com) · [Chutes](https://chutes.ai) · [EmpirioLabs](https://empiriolabs.ai) · [Langfuse](https://langfuse.com) · [AIReiter](https://aireiter.com) · [Scout APM](https://scoutapm.com) · **APIMaster** · **Merge Gateway** · [OpenRouter](https://openrouter.ai) · [Weights & Biases](https://wandb.ai)
+> make every benchmark and release here possible. [Thank you all →](SUPPORTERS.md)
+
+**In one glance:**
+
+- 🏆 **Most solved** in our biggest head-to-head: **84/180** vs OpenCode 67 and Claude Code 65 ([details](#-why-karox))
+- ⚡ **Fastest** to finish: 95 agent-hours vs 118 and 133 for the same 180 attempts
+- 🪶 **Light:** ~540 MB peak memory per task vs 1.3 GB (Claude Code) and 2.6 GB (OpenCode)
+- 🔌 **Any model:** OpenAI-compatible, Anthropic, Gemini, DeepSeek, GLM, local Ollama
+- 🤖 **Three ways to use it:** headless `karox run`, interactive `karox chat`, or an MCP server for ChatGPT/Claude web
+
+## 🚀 Install
 
 KaroX needs Python 3.12 or newer. The Python package is `karox6`; the command it installs is `karox`. With [uv](https://docs.astral.sh/uv/getting-started/installation/):
 
@@ -44,7 +59,7 @@ karox --version
 
 Other install and update paths, including wheels and the rescue scripts: [docs/guide.md](docs/guide.md#install).
 
-## 30-second quickstart
+## ⏱️ 30-second quickstart
 
 Add a model to `~/.karox6/config.toml`:
 
@@ -65,7 +80,7 @@ karox mcp                          # serve KaroX to MCP clients over stdio
 
 `karox run` is the headless one-task mode. With `--json`, it writes one JSON event per line for scripts and CI. `karox mcp --http 8765` serves the same agent as a remote MCP server; see [docs/chatgpt.md](docs/chatgpt.md) for web clients.
 
-## Why KaroX
+## 🏆 Why KaroX
 
 ### Larger run: 60 tasks × 3 attempts
 
@@ -136,7 +151,7 @@ Median size of a solved source patch: KaroX 26 lines, OpenCode 34, Claude Code 4
 
 The 15-task tables are an earlier, smaller sample (one attempt each). More runs are in progress. Full method and reproduction: [docs/benchmarks.md](docs/benchmarks.md). Public benchmark harness: [karox-hard12-bench](https://github.com/kar0777/karox-hard12-bench/tree/devin/bench).
 
-## Features
+## 🧰 Features
 
 | Area | What KaroX does |
 |---|---|
@@ -148,13 +163,13 @@ The 15-task tables are an earlier, smaller sample (one attempt each). More runs 
 | Safety | Destructive commands are held for approval or denied; MCP output is checked for secrets; runs can be confined to a root directory |
 | Platforms | Windows, Linux and macOS |
 
-## Beta status
+## 🧪 Beta status
 
 KaroX 6.0.0b1 is a beta. The headless API agent is the strongest part. The MCP bridge and the TUI are still maturing. Behavior and configuration may change before the stable release.
 
 The command is `karox`. The Python package remains `karox6`, so `python -m karox6` also works.
 
-## Documentation
+## 📚 Documentation
 
 | Document | Contents |
 |---|---|
@@ -163,10 +178,18 @@ The command is `karox`. The Python package remains `karox6`, so `python -m karox
 | [Benchmarks](docs/benchmarks.md) | Full benchmark method, all tables, caveats and reproduction steps |
 | [Русская версия](README.ru.md) | Russian README, with links to the Russian guides |
 
-## Contributing
+## 🤝 Contributing
 
 Contributions are welcome. Open an issue or pull request in [kar0777/KaroX](https://github.com/kar0777/KaroX), keep changes focused, and update tests and documentation when behavior changes. The [CI workflow](.github/workflows/ci.yml) runs Ruff, mypy, pytest, a performance gate and wheel smoke tests on Windows, Linux and macOS.
 
-## License
+## 💛 Sponsors
+
+KaroX exists thanks to the teams that gave model/API access, credits, compute, browser capacity, search, observability and research tooling:
+
+[routing.run](https://routing.run) · [Vivgrid](https://vivgrid.com) · [Puter](https://puter.com) · [OmniaKey](https://omniakey.com) · [Browser Use](https://browser-use.com) · [Verda](https://www.verda.com) · [Tinfoil](https://tinfoil.sh) · [fal](https://fal.ai) · [Tavily](https://tavily.com) · [Cohere](https://cohere.com) · [Chutes](https://chutes.ai) · [EmpirioLabs](https://empiriolabs.ai) · [Langfuse](https://langfuse.com) · [AIReiter](https://aireiter.com) · [Scout APM](https://scoutapm.com) · **APIMaster** · **Merge Gateway** · [OpenRouter](https://openrouter.ai) · [Weights & Biases](https://wandb.ai)
+
+Personal thank-yous and what each kind of support powers: [SUPPORTERS.md](SUPPORTERS.md). A listing is a thank-you, not an endorsement of a provider's security, privacy, pricing or model claims. Want to help? Open an issue or write to the maintainer through GitHub.
+
+## 📄 License
 
 [MIT](LICENSE). Third-party material: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

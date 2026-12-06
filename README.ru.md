@@ -6,7 +6,8 @@
 </p>
 
 <p align="center">
-  <strong>Небольшой быстрый CLI-агент для программирования: одно ядро для запусков без интерфейса, интерактивного чата и MCP.</strong>
+  <strong>⚔️ Небольшой быстрый CLI-агент для программирования — одно острое ядро для запусков без интерфейса, чата и MCP.</strong><br>
+  <sub>Меньше памяти, быстрее, больше решённых задач. Подходит любая модель.</sub>
 </p>
 <p align="center">
   <a href="https://github.com/kar0777/KaroX/releases/download/v6.0.0b1/karox-demo.mp4"><img src="docs/assets/karox-demo-preview.webp" alt="KaroX demo" width="860"></a><br>
@@ -17,13 +18,27 @@
   <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-6.0.0b1_beta-e0a23f" alt="Версия 6.0.0b1 beta"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4bdc9c" alt="Лицензия: MIT"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-%3E%3D3.12-6f8a80" alt="Python 3.12 или новее"></a>
+  <a href="#-спонсоры"><img src="https://img.shields.io/badge/спонсоры-19_команд-7C3AED" alt="19 спонсоров"></a>
 </p>
 
 <p align="center">
   <a href="README.md">English</a>
 </p>
 
-## Установка
+> [!NOTE]
+> 💛 **KaroX делает один студент, а держится проект на спонсорах.** Доступ к моделям, кредиты, вычисления и инструменты от
+> [routing.run](https://routing.run) · [Vivgrid](https://vivgrid.com) · [Puter](https://puter.com) · [OmniaKey](https://omniakey.com) · [Browser Use](https://browser-use.com) · [Verda](https://www.verda.com) · [Tinfoil](https://tinfoil.sh) · [fal](https://fal.ai) · [Tavily](https://tavily.com) · [Cohere](https://cohere.com) · [Chutes](https://chutes.ai) · [EmpirioLabs](https://empiriolabs.ai) · [Langfuse](https://langfuse.com) · [AIReiter](https://aireiter.com) · [Scout APM](https://scoutapm.com) · **APIMaster** · **Merge Gateway** · [OpenRouter](https://openrouter.ai) · [Weights & Biases](https://wandb.ai)
+> делают возможными все бенчмарки и релизы здесь. [Спасибо вам всем →](SUPPORTERS.md)
+
+**Коротко:**
+
+- 🏆 **Больше всех решённых** в нашем самом большом сравнении: **84/180** против OpenCode 67 и Claude Code 65 ([подробнее](#-почему-karox))
+- ⚡ **Быстрее всех:** 95 часов работы агента против 118 и 133 на тех же 180 попытках
+- 🪶 **Лёгкий:** ~540 МБ пиковой памяти на задачу против 1,3 ГБ (Claude Code) и 2,6 ГБ (OpenCode)
+- 🔌 **Любая модель:** OpenAI-совместимые, Anthropic, Gemini, DeepSeek, GLM, локальная Ollama
+- 🤖 **Три способа работы:** без интерфейса `karox run`, чат `karox chat` или MCP-сервер для ChatGPT/Claude в браузере
+
+## 🚀 Установка
 
 KaroX требуется Python 3.12 или новее. Пакет Python называется `karox6`; устанавливаемая команда — `karox`. С [uv](https://docs.astral.sh/uv/getting-started/installation/):
 
@@ -35,7 +50,7 @@ karox --version
 
 Другие способы установки и обновления, включая wheel и аварийные скрипты: [docs/guide.ru.md](docs/guide.ru.md#установка).
 
-## Быстрый старт за 30 секунд
+## ⏱️ Быстрый старт за 30 секунд
 
 Добавьте модель в `~/.karox6/config.toml`:
 
@@ -56,7 +71,7 @@ karox mcp                          # KaroX как MCP-сервер по stdio
 
 `karox run` — режим одной задачи без интерфейса. С `--json` он пишет по одному событию JSON в строке для скриптов и CI. `karox mcp --http 8765` поднимает того же агента как удалённый MCP-сервер; про веб-клиенты см. [docs/chatgpt.ru.md](docs/chatgpt.ru.md).
 
-## Почему KaroX
+## 🏆 Почему KaroX
 
 ### Крупный прогон: 60 задач × 3 попытки
 
@@ -127,7 +142,7 @@ KaroX 6.0.0.dev79, Claude Code 2.1.329 и OpenCode 2.3.2:
 
 Таблицы на 15 задачах — более ранняя и маленькая выборка (по одной попытке). Новые прогоны продолжаются. Полный метод и воспроизведение: [docs/benchmarks.md](docs/benchmarks.md) (англ.). Публичный бенчмарк: [karox-hard12-bench](https://github.com/kar0777/karox-hard12-bench/tree/devin/bench).
 
-## Возможности
+## 🧰 Возможности
 
 | Область | Что делает KaroX |
 |---|---|
@@ -139,13 +154,13 @@ KaroX 6.0.0.dev79, Claude Code 2.1.329 и OpenCode 2.3.2:
 | Безопасность | Опасные команды ждут подтверждения или отклоняются; вывод MCP проверяется на секреты; запуски можно ограничить корневой папкой |
 | Платформы | Windows, Linux и macOS |
 
-## Статус беты
+## 🧪 Статус беты
 
 KaroX 6.0.0b1 — бета. Самая сильная часть — headless API-агент. MCP-мост и TUI ещё зреют. Поведение и конфигурация могут измениться до стабильного релиза.
 
 Команда — `karox`. Пакет Python по-прежнему называется `karox6`, поэтому `python -m karox6` тоже работает.
 
-## Документация
+## 📚 Документация
 
 | Документ | Содержание |
 |---|---|
@@ -154,10 +169,18 @@ KaroX 6.0.0b1 — бета. Самая сильная часть — headless AP
 | [Benchmarks](docs/benchmarks.md) | Полный метод бенчмарка, все таблицы, оговорки и воспроизведение (англ.) |
 | [English README](README.md) | Английская версия README |
 
-## Участие в разработке
+## 🤝 Участие в разработке
 
 Участие приветствуется. Открывайте issue или pull request в [kar0777/KaroX](https://github.com/kar0777/KaroX), держите изменения сфокусированными и обновляйте тесты с документацией при изменении поведения. [CI](.github/workflows/ci.yml) запускает Ruff, mypy, pytest, проверку производительности и smoke-тесты wheel на Windows, Linux и macOS.
 
-## Лицензия
+## 💛 Спонсоры
+
+KaroX существует благодаря командам, которые дали доступ к моделям и API, кредиты, вычисления, браузерные мощности, поиск, наблюдаемость и исследовательские инструменты:
+
+[routing.run](https://routing.run) · [Vivgrid](https://vivgrid.com) · [Puter](https://puter.com) · [OmniaKey](https://omniakey.com) · [Browser Use](https://browser-use.com) · [Verda](https://www.verda.com) · [Tinfoil](https://tinfoil.sh) · [fal](https://fal.ai) · [Tavily](https://tavily.com) · [Cohere](https://cohere.com) · [Chutes](https://chutes.ai) · [EmpirioLabs](https://empiriolabs.ai) · [Langfuse](https://langfuse.com) · [AIReiter](https://aireiter.com) · [Scout APM](https://scoutapm.com) · **APIMaster** · **Merge Gateway** · [OpenRouter](https://openrouter.ai) · [Weights & Biases](https://wandb.ai)
+
+Личные благодарности и на что идёт поддержка: [SUPPORTERS.md](SUPPORTERS.md) (англ.). Упоминание здесь — это благодарность, а не гарантия безопасности, приватности, цен или заявлений провайдера. Хотите помочь? Откройте issue или напишите автору через GitHub.
+
+## 📄 Лицензия
 
 [MIT](LICENSE). Сторонние материалы: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
