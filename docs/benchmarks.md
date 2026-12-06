@@ -14,6 +14,28 @@ Benchmark run: December 2026.
 - **Cost:** model list price. For GLM-5.3-Flash the prices used are $0.15 / 1M input tokens, $0.03 / 1M cached input tokens and $0.50 / 1M output tokens.
 - **Harness:** [karox-hard12-bench](https://github.com/kar0777/karox-hard12-bench/tree/devin/bench), branch `devin/bench`.
 
+## Larger run: 60 tasks × 3 attempts (December 2026)
+
+Set `night60` in the harness (`data/sets/night60.txt`, with a per-task evidence table in `night60.md`): 40 recent GitHub feature/bug tasks (Rust, Go, TypeScript, Python) and 20 Terminal-Bench-style tasks (ops, ML, CAD, data). Tasks were picked by a helper agent before the run for diversity and fairness (tests must check only what the instruction states; tasks with broken verifiers or never solved by anyone were excluded), never by which CLI wins. Three independent attempts per task per CLI, 60-minute limit per attempt, Harbor sandbox, hidden tests. All three CLIs used the same free model (`stealth/tinsel-alpha` on OpenRouter, an anonymous model offered for free during its stealth period) through the same LiteLLM gateway and sampling profile. Versions: KaroX 6.0.0.dev79, Claude Code 2.1.337, OpenCode 2.4.4. Harness run 47571184651.
+
+| CLI | solved | GitHub tasks (120 attempts) | Terminal-Bench-style (60 attempts) | agent time (sum) | model calls | input tokens | output tokens |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| KaroX 6 | 84/180 | 66 | 18 | 5,704 min | 57,855 | 4.76B | 20.0M |
+| OpenCode | 67/180 | 46 | 21 | 7,054 min | 51,711 | 3.60B | 17.6M |
+| Claude Code | 65/180 | 43 | 22 | 8,007 min | 48,990 | 3.50B | 20.7M |
+
+Tasks with at least one solved attempt: KaroX 37/60, OpenCode 36/60, Claude Code 33/60 (GitHub tasks: 29, 23, 22 of 40). Tasks where one CLI alone had the most solved attempts: KaroX 16, OpenCode 10, Claude Code 6.
+
+Resources per attempt (the task's main container, which includes the project's own tests and builds the agent ran):
+
+| CLI | peak memory median | mean | p90 | CPU time median | mean |
+|---|---:|---:|---:|---:|---:|
+| KaroX 6 | 542 MB | 1,060 MB | 3,113 MB | 96 s | 253 s |
+| Claude Code | 1,279 MB | 1,738 MB | 2,763 MB | 67 s | 214 s |
+| OpenCode | 2,585 MB | 2,958 MB | 4,038 MB | 81 s | 253 s |
+
+Caveats: one model only, and it is a temporary stealth model, so absolute numbers will not carry over to other models. The provider did not cache prompts, so the input-token column is a volume, not a cost. Claude Code saw 180 HTTP 429 responses through the gateway (KaroX 0, OpenCode 0); 2 KaroX and 3 OpenCode attempts ended with a rate-limit exception. KaroX is behind on the Terminal-Bench-style slice, where it often stopped well before the time limit while the others kept working.
+
 ## GLM-5.3-Flash
 
 Tested versions: KaroX 6.0.0.dev79, Claude Code 2.1.329, OpenCode 2.3.2.

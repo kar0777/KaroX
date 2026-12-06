@@ -67,6 +67,28 @@ karox mcp                          # serve KaroX to MCP clients over stdio
 
 ## Why KaroX
 
+### Larger run: 60 tasks × 3 attempts
+
+*60 tasks (40 recent GitHub feature/bug tasks in Rust, Go, TypeScript and Python; 20 Terminal-Bench-style ops, ML and CAD tasks), 3 independent attempts per task per CLI, 60-minute limit, hidden tests. One free model for all three CLIs (an anonymous "stealth" model on OpenRouter, same gateway and sampling). KaroX 6.0.0.dev79, Claude Code 2.1.337, OpenCode 2.4.4. December 2026.*
+
+| CLI | solved | GitHub tasks (120) | Terminal-Bench-style (60) | agent time (sum) | model calls | input tokens |
+|---|---:|---:|---:|---:|---:|---:|
+| KaroX 6 | **84/180** | **66** | 18 | **95 h** | 57,855 | 4.76B |
+| OpenCode | 67/180 | 46 | 21 | 118 h | 51,711 | 3.60B |
+| Claude Code | 65/180 | 43 | 22 | 133 h | 48,990 | 3.50B |
+
+KaroX solved the most attempts and finished fastest. It is clearly ahead on real GitHub tasks (it solved at least one attempt on 29 of 40 tasks vs 22–23), and slightly behind on Terminal-Bench-style tasks, where it tends to stop earlier than the others; we are working on that. It also used ~30% more input tokens than OpenCode on this model (prompt caching was not available on this provider).
+
+**Machine resources** (per attempt, the task container including the tests the agent ran):
+
+| CLI | peak memory (median) | CPU time (median) |
+|---|---:|---:|
+| KaroX 6 | 542 MB | 96 s |
+| Claude Code | 1,279 MB | 67 s |
+| OpenCode | 2,585 MB | 81 s |
+
+### Smaller run: 15 tasks, two models
+
 *Method: 15 real, recent GitHub issues from public Python repos (set `speed15`), each in an isolated Docker container, graded by the task's own hidden tests (Harbor). One attempt per task per CLI. All CLIs use the same model through the same gateway with the same sampling settings. Cost = model list price (GLM-5.3-Flash: $0.15 / 1M input, $0.03 / 1M cached input, $0.50 / 1M output). December 2026.*
 
 ### GLM-5.3-Flash
@@ -112,7 +134,7 @@ The KaroX process itself idles at about 50-70 MB.
 
 Median size of a solved source patch: KaroX 26 lines, OpenCode 34, Claude Code 47.
 
-**Early results:** small sample — 15 tasks, one attempt each. Larger runs across Rust, Go, TypeScript, Python and ML are in progress. Full method and reproduction: [docs/benchmarks.md](docs/benchmarks.md). Public benchmark harness: [karox-hard12-bench](https://github.com/kar0777/karox-hard12-bench/tree/devin/bench).
+The 15-task tables are an earlier, smaller sample (one attempt each). More runs are in progress. Full method and reproduction: [docs/benchmarks.md](docs/benchmarks.md). Public benchmark harness: [karox-hard12-bench](https://github.com/kar0777/karox-hard12-bench/tree/devin/bench).
 
 ## Features
 
