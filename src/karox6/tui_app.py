@@ -351,6 +351,7 @@ class _TranscriptControl(UIControl):
 
         self.follow: bool = True
         self.scroll_top: int = 0
+        self._rendered_scroll_top: int = 0
         self.last_width: int = 80
         self.last_height: int = 20
         self.total_visual_lines: int = 1
@@ -373,6 +374,10 @@ class _TranscriptControl(UIControl):
     def _reset_selection(self) -> None:
         self._sel_anchor = self._sel_point = None
         self._frozen = None
+
+    def _reset_scrollbar_drag(self) -> None:
+        self._scrollbar_drag_offset = None
+        self._scrollbar_drag_anchor = None
 
     @property
     def max_scroll(self) -> int:
@@ -401,8 +406,7 @@ class _TranscriptControl(UIControl):
         self.scroll_top = 0
         self.total_visual_lines = 1
         self._reset_selection()
-        self._scrollbar_drag_offset = None
-        self._scrollbar_drag_anchor = None
+        self._reset_scrollbar_drag()
 
     def set_live(self, text: str) -> None:
         """Show ``text`` (one line, may hold colours) after the last line until replaced."""
@@ -435,6 +439,7 @@ class _TranscriptControl(UIControl):
         self._dirty_from = min(self._dirty_from, self._blocks[0][0])
         self._tail = None
         self._reset_selection()  # line numbers moved
+        self._reset_scrollbar_drag()
         return True
 
     def append(self, text: str) -> None:
@@ -469,6 +474,7 @@ class _TranscriptControl(UIControl):
                 block[0] -= drop
             self._blocks = [block for block in self._blocks if block[0] >= 0]
             self._reset_selection()  # line numbers moved
+            self._reset_scrollbar_drag()
             if not self.follow:
                 self.scroll_top = max(0, self.scroll_top - drop)
 
@@ -484,6 +490,7 @@ class _TranscriptControl(UIControl):
         if width != self._wrap_width:
             if self._wrap_width:
                 self._reset_selection()  # the rows re-wrap: their numbers mean other text
+                self._reset_scrollbar_drag()
                 if not self.follow and self._visual_offsets:
                     # Scrolled up: keep the text at the top of the view there, not the
                     # row number (which after re-wrapping is somewhere else entirely).
@@ -608,8 +615,7 @@ class _TranscriptControl(UIControl):
                 return NotImplemented
             top, thumb_height = thumb
             row = max(0.0, min(height - 1.0, row))
-            bottom = min(top + thumb_height, height - 1)
-            if top <= row <= bottom:
+            if top <= row < top + thumb_height:
                 self._scrollbar_drag_offset = row - top
                 self._scrollbar_drag_anchor = None
             else:
@@ -624,10 +630,12 @@ class _TranscriptControl(UIControl):
         if kind == MouseEventType.MOUSE_MOVE:
             if self._scrollbar_drag_offset is None:
                 return NotImplemented
+            if mouse_event.button not in (MouseButton.LEFT, MouseButton.UNKNOWN):
+                self._reset_scrollbar_drag()
+                return None
             content = self.total_visual_lines
             if height <= 0 or content <= height:
-                self._scrollbar_drag_offset = None
-                self._scrollbar_drag_anchor = None
+                self._reset_scrollbar_drag()
                 return None
             row = max(0.0, min(height - 1.0, row))
             thumb = self._scrollbar_thumb(height)
@@ -645,8 +653,7 @@ class _TranscriptControl(UIControl):
         if kind == MouseEventType.MOUSE_UP:
             if self._scrollbar_drag_offset is None:
                 return NotImplemented
-            self._scrollbar_drag_offset = None
-            self._scrollbar_drag_anchor = None
+            self._reset_scrollbar_drag()
             return None
         return NotImplemented
 
@@ -656,14 +663,18 @@ class _TranscriptControl(UIControl):
 
     @override
     def create_content(self, width: int, height: int) -> UIContent:
+        resized = max(1, width) != self.last_width or max(1, height) != self.last_height
         self.last_width = max(1, width)
         self.last_height = max(1, height)
+        if resized:
+            self._reset_scrollbar_drag()
         self._sync_wrap(self.last_width)
         max_top = self.max_scroll
         if self.follow:
             self.scroll_top = max_top
         else:
             self.scroll_top = max(0, min(self.scroll_top, max_top))
+        self._rendered_scroll_top = self.scroll_top
         visual = self._visual_lines
         live = self._live_lines
         known = len(visual)
@@ -754,15 +765,15 @@ class _TranscriptControl(UIControl):
             MouseEventType.MOUSE_UP,
         ):
             # The pointer may leave the scrollbar column during a drag. In the content
-            # it arrives as a document row; the visible row is that minus the scroll.
+            # it arrives as a document row of the frame that translated it; the visible
+            # row is that minus the scroll position fixed in that frame.
             return self._scrollbar_mouse(
-                mouse_event, mouse_event.position.y - self.scroll_top, self.last_height
+                mouse_event, mouse_event.position.y - self._rendered_scroll_top, self.last_height
             )
         if kind == MouseEventType.MOUSE_DOWN and self._scrollbar_drag_offset is not None:
             # Terminals can lose a release outside the transcript. A new press ends any
             # stale scrollbar drag instead of letting it capture the next selection.
-            self._scrollbar_drag_offset = None
-            self._scrollbar_drag_anchor = None
+            self._reset_scrollbar_drag()
         pos = (mouse_event.position.y, mouse_event.position.x)
         if kind == MouseEventType.MOUSE_DOWN:
             if mouse_event.button in (MouseButton.LEFT, MouseButton.UNKNOWN):
@@ -1892,6 +1903,7 @@ class FullScreenTui:
         keys = KeyBindings()
 
         in_prompt = Condition(lambda: self._mode == "prompt")
+        completion_running = Condition(lambda: self._input_buffer.completion_running)
         in_running = Condition(lambda: self._mode == "running")
         in_input = in_prompt | in_running
         in_question = Condition(lambda: self._mode == "question")
@@ -2080,7 +2092,7 @@ class FullScreenTui:
             else:
                 self._queued_inputs.append(exc)
 
-        @keys.add("escape", filter=in_prompt & has_completions)
+        @keys.add("escape", filter=in_prompt & (has_completions | completion_running))
         def _cancel_completion(event: KeyPressEvent) -> None:
             del event
             self._input_buffer.cancel_completion()
