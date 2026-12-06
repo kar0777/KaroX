@@ -11,8 +11,10 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 from karox6.core.messages import Message, ToolCall, Usage, image_note, image_payload
+from karox6.effort import builtin_wire_effort, family_for_model
 from karox6.providers.base import (
     STREAM_IDLE_S,
     Delta,
@@ -68,6 +70,8 @@ _QUIRKS = (
     ("no_temperature", "temperature"),
     ("no_stream_options", "stream_options"),
     ("no_reasoning_effort", "reasoning_effort"),
+    ("no_thinking", "thinking"),
+    ("no_reasoning", "reasoning"),
 )
 _REFUSAL_WORDS = (
     "unsupported",
@@ -80,6 +84,23 @@ _REFUSAL_WORDS = (
     "not permitted",
     "only the default",
 )
+
+
+def _host_is(base_url: str, domain: str) -> bool:
+    host = (urlsplit(base_url).hostname or "").lower()
+    return host == domain or host.endswith("." + domain)
+
+
+def _openrouter_api(base_url: str) -> bool:
+    return _host_is(base_url, "openrouter.ai")
+
+
+def _thinking_toggle_api(family_key: str, base_url: str) -> bool:
+    if family_key == "deepseek":
+        return _host_is(base_url, "api.deepseek.com")
+    if family_key == "glm-5-2":
+        return _host_is(base_url, "api.z.ai") or _host_is(base_url, "open.bigmodel.cn")
+    return False
 
 
 @dataclass(slots=True)
@@ -149,8 +170,26 @@ class OpenAIChatProvider:
             body[name] = request.max_output_tokens
         if request.temperature is not None and "no_temperature" not in quirks:
             body["temperature"] = request.temperature
-        if request.reasoning_effort and "no_reasoning_effort" not in quirks:
-            body["reasoning_effort"] = request.reasoning_effort
+        effort = request.reasoning_effort
+        if effort and not request.effort_is_canonical:
+            effort = builtin_wire_effort(effort, request.model, self.base_url)
+        if effort:
+            if _openrouter_api(self.base_url):
+                if "no_reasoning" not in quirks:
+                    body["reasoning"] = {"effort": effort}
+                elif "no_reasoning_effort" not in quirks:
+                    body["reasoning_effort"] = effort
+            else:
+                family = family_for_model(request.model, self.base_url)
+                toggle = (
+                    family is not None
+                    and _thinking_toggle_api(family.key, self.base_url)
+                    and "no_thinking" not in quirks
+                )
+                if toggle:
+                    body["thinking"] = {"type": "disabled" if effort == "none" else "enabled"}
+                if (effort != "none" or not toggle) and "no_reasoning_effort" not in quirks:
+                    body["reasoning_effort"] = effort
         if self.stream:
             body["stream"] = True
             if "no_stream_options" not in quirks:

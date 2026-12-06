@@ -92,6 +92,22 @@ def test_narrow_status_bar_keeps_the_model_and_the_approval_mode():
     assert tiny.strip().startswith("deep")
 
 
+def test_status_bar_keeps_the_effort_while_the_model_shrinks():
+    model = "very-long-model-name-that-will-not-fit-in-a-small-terminal-2026-preview"
+    full = {"model": model, "effort": "high", "cost_usd": 0.04, "turn_s": 12.3}
+    for width in (120, 80, 60):
+        text = bar(width, **full)
+        assert cell_width(text) == width
+        assert " · high" in text
+        assert text.count("high") == 1  # one intact copy
+    assert model in bar(120, **full)
+    assert "… · high" in bar(80, **full)
+    assert "… · high" in bar(60, **full)
+    assert "project" not in bar(60, **full)  # less important parts go before the effort
+    assert bar(60, **full).rstrip().endswith("ask")
+    assert " · high" not in bar(80, model=model)  # provider default takes no space
+
+
 def test_status_bar_gauge_update_and_roles():
     fragments = status_bar_fragments(snapshot(approval_mode="deny"), GLYPH, 100)
     assert ("error", "deny") in fragments

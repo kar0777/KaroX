@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from karox6.core.messages import Message, ToolCall, Usage, image_note, image_payload
+from karox6.effort import builtin_wire_effort, family_for_model
 from karox6.providers._stream import StreamProvider, stream_error
 from karox6.providers.base import (
     Delta,
@@ -20,8 +21,15 @@ from karox6.providers.base import (
 
 CACHE_MESSAGE_BREAKPOINTS = 2
 _CLAUDE_VERSION = re.compile(r"claude-(?:opus|sonnet|haiku)-(\d+)(?:[-.](\d{1,2}))?(?!\d)")
-_EFFORTS = {"minimal": "low", "low": "low", "medium": "medium", "high": "high"}
-_EFFORTS |= {"xhigh": "xhigh", "max": "max"}
+_EFFORTS = {"minimal", "low", "medium", "high", "xhigh", "max"}
+_EFFORT_BUDGETS = {
+    "minimal": 1024,
+    "low": 2048,
+    "medium": 8192,
+    "high": 16384,
+    "xhigh": 32768,
+    "max": 65536,
+}
 
 
 def adaptive_thinking(model: str) -> bool:
@@ -36,6 +44,18 @@ def adaptive_thinking(model: str) -> bool:
         return False
     major, minor = int(match.group(1)), int(match.group(2) or 0)
     return (major, minor) >= (4, 6)
+
+
+def effort_levels(model: str) -> tuple[str, ...]:
+    """Canonical effort names this adapter can usefully send for ``model``."""
+    family = family_for_model(model)
+    if family is not None and family.key.startswith("claude"):
+        return family.native_levels
+    levels = ["low", "medium", "high"]
+    if adaptive_thinking(model) and not re.search(r"-4[-.]6(?!\d)", model.lower()):
+        levels.append("xhigh")  # 4.6 has no xhigh (HTTP 400); max it does have
+    levels.append("max")
+    return tuple(levels)
 
 
 @dataclass(slots=True)
@@ -112,16 +132,31 @@ class AnthropicProvider(StreamProvider):
                 {"name": t.name, "description": t.description, "input_schema": t.parameters}
                 for t in request.tools
             ]
-        effort = _EFFORTS.get((request.reasoning_effort or "").lower())
-        budget = {"low": 2048, "medium": 8192, "high": 16384, "max": 32000}.get(
-            request.reasoning_effort or ""
-        )
-        if effort and adaptive_thinking(request.model):
+        effort = request.reasoning_effort
+        if effort and not request.effort_is_canonical:
+            effort = builtin_wire_effort(effort, request.model, self.base_url)
+        effort = (effort or "").lower()
+        family = family_for_model(request.model, self.base_url)
+        if effort == "none" and family is not None and not family.can_disable:
+            effort = family.mapping["none"]
+        adaptive = adaptive_thinking(request.model)
+        budget = None
+        if family is not None and family.key == "claude-4-5":
+            budget = _EFFORT_BUDGETS.get(effort)
+        else:
+            budget = {"low": 2048, "medium": 8192, "high": 16384, "max": 32000}.get(effort)
+        if effort == "none":
+            body["thinking"] = {"type": "disabled"}
+            if request.temperature is not None:
+                body["temperature"] = request.temperature
+        elif effort in _EFFORTS and adaptive:
             body["thinking"] = {"type": "adaptive"}
+            if effort == "minimal":
+                effort = "low"
             if effort == "xhigh" and re.search(r"-4[-.]6(?!\d)", request.model):
                 effort = "high"  # 4.6 has no xhigh (HTTP 400); max it does have
             body["output_config"] = {"effort": effort}
-        elif budget:
+        elif budget is not None:
             body["thinking"] = {"type": "enabled", "budget_tokens": budget}
             body["max_tokens"] = max(body["max_tokens"], budget + 8192)
         elif request.temperature is not None:

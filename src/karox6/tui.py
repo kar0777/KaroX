@@ -37,6 +37,7 @@ from karox6.chat_features import (
 )
 from karox6.core import events as ev
 from karox6.core.digest import brief, clip, explain_error, is_tool_failure, outcome
+from karox6.effort import allowed_text, resolve_effort
 from karox6.tools.jobs import incomplete_utf8_tail
 from karox6.tui_markdown import Markdown
 from karox6.tui_text import (
@@ -213,7 +214,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
     ),
     CommandSpec(
         "/effort",
-        "/effort [low|medium|high|xhigh|max|off]",
+        "/effort [LEVEL|off]",
         "show or change how hard the model reasons",
         "Model & Setup",
     ),
@@ -271,6 +272,8 @@ _UPDATE_ARGS: tuple[tuple[str, str], ...] = (
 )
 
 _EFFORT_ARGS: tuple[tuple[str, str], ...] = (
+    ("none", "thinking off where supported; otherwise the lowest level or provider default"),
+    ("minimal", "the least reasoning, where the model has it"),
     ("low", "quick answers, little reasoning"),
     ("medium", "balanced"),
     ("high", "think harder (slower, more tokens)"),
@@ -544,6 +547,7 @@ class ChatApp:
         write_block: Callable[[str, str], None] | None = None,
         live: Callable[[str], None] | None = None,
         copy_to_clipboard: Callable[[str], str] | None = None,
+        effort_base_url: str | None = None,
     ) -> None:
         if approval_mode not in APPROVAL_MODES:
             raise ValueError(f"approval mode must be one of {APPROVAL_MODES}")
@@ -558,6 +562,7 @@ class ChatApp:
         self._write_block = write_block  # (collapsed, expanded): Ctrl+O switches them
         self._live = live  # shows the line of the answer still being streamed
         self._copy_text = copy_to_clipboard or _default_copy_text
+        self.effort_base_url = effort_base_url
         self._md = Markdown(self.paint, self.glyph, columns)
         self._last_turn_s: float | None = None  # how long the last turn took
         self.extra_tools = list(extra_tools or [])
@@ -779,6 +784,7 @@ class ChatApp:
             if self._turn_running
             else self._last_turn_s,
             update=self.update_note,
+            effort=cfg.reasoning_effort or "",
         )
 
     def exit_summary(self) -> str:
@@ -1643,16 +1649,26 @@ class ChatApp:
         elif name == "/update":
             await self._update(arg.lower())
         elif name == "/effort":
-            low = arg.lower()
-            if low and low not in {value for value, _ in _EFFORT_ARGS} | {"default", "none"}:
-                choices = "|".join(value for value, _ in _EFFORT_ARGS)
-                self.write(self.paint("yellow", f"usage: /effort [{choices}]") + "\n")
-            else:
-                if low:  # the session reads the config at its next request
-                    effort = None if low in ("off", "default", "none") else low
+            if arg:
+                try:
+                    effort, note = resolve_effort(
+                        arg,
+                        self.config.provider_name,
+                        self.config.model,
+                        self.config.model_efforts,
+                        getattr(self.provider, "base_url", None)
+                        or getattr(self, "effort_base_url", None),
+                    )
+                except ValueError as exc:
+                    self.write(self.paint("yellow", str(exc)) + "\n")
+                else:
+                    # The session reads the config at its next request.
                     self.config.reasoning_effort = effort
-                now = self.config.reasoning_effort or "provider default"
-                self.write(f"reasoning effort: {now}\n")
+                    if note:
+                        self.write(note + "\n")
+                    self._show_effort()
+            else:
+                self._show_effort()
         elif name == "/reasoning":
             low = arg.lower()
             if low in ("on", "show", "true", "1"):
@@ -1674,6 +1690,17 @@ class ChatApp:
             meant = f"did you mean {self.paint('cyan', near)}? " if near else ""
             self.write(f"unknown command {name}; {meant}/help lists commands\n")
         return None
+
+    def _show_effort(self) -> None:
+        now = self.config.reasoning_effort or "provider default"
+        self.write(f"reasoning effort: {now}\n")
+        allowed = allowed_text(
+            self.config.provider_name,
+            self.config.model,
+            self.config.model_efforts,
+            getattr(self.provider, "base_url", None) or getattr(self, "effort_base_url", None),
+        )
+        self.write(self.paint("dim", f"  {allowed}") + "\n")
 
     def _all_skills(self) -> list[Any]:
         """Skills and slash commands found now (a skill added during the chat counts)."""
@@ -1885,6 +1912,7 @@ class ChatApp:
             self.bridge_env = {"KAROX_BRIDGE_API_KEY": key}
         with contextlib.suppress(Exception):
             await old.aclose()
+        self._check_effort_for_model()
         self.write(f"now using {model}\n")
 
     async def _provider(self, arg: str) -> None:
@@ -2023,6 +2051,26 @@ class ChatApp:
                 self.write(self.paint("yellow", note) + "\n")
         self._switch_model(chosen)
 
+    def _check_effort_for_model(self) -> None:
+        """An effort chosen for one model may not exist on the one switched to."""
+        effort = self.config.reasoning_effort
+        if not effort:
+            return
+        try:
+            self.config.reasoning_effort, note = resolve_effort(
+                effort,
+                self.config.provider_name,
+                self.config.model,
+                self.config.model_efforts,
+                getattr(self.provider, "base_url", None),
+            )
+        except ValueError as exc:
+            self.config.reasoning_effort = None
+            self.write(self.paint("yellow", f"{exc}; using the provider default") + "\n")
+        else:
+            if note:
+                self.write(note + "\n")
+
     def _switch_model(self, chosen: str) -> None:
         args = self.bridge_agent_args
         if "--model" in args and args.index("--model") + 1 < len(args):
@@ -2030,6 +2078,7 @@ class ChatApp:
         if chosen != self.config.model:
             self.config.model = chosen
             self.session.forget_model_state(provider_changed=False)
+            self._check_effort_for_model()
         self.write(f"model: {self.config.model}\n")
         self.write(self.paint("dim", f"  {self.session.model().describe()}") + "\n")
 

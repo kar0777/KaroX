@@ -95,3 +95,57 @@ def test_saved_profiles_with_non_bare_names_stay_valid_toml(tmp_path):
     assert load_settings("работа", path)["model"] == "m1"
     assert load_settings("my.profile", path)["model"] == "m2"
     assert "[profiles.plain]" in path.read_text(encoding="utf-8")
+
+
+def test_effort_lists_are_tied_to_models_and_profiles(tmp_path):
+    path = tmp_path / "config.toml"
+    path.write_text(
+        """model = "base-model"
+efforts = ["low", "high"]
+
+[models."deepseek-*"]
+efforts = ["low", "medium", "high", "xhigh"]
+
+[profiles.local]
+model = "local-model"
+efforts = ["medium", "high"]
+"""
+    )
+    base = load_settings(path=path)
+    assert base["efforts"] == ("low", "high")
+    assert base["model_efforts"]["base-model"] == ("low", "high")
+    assert base["model_efforts"]["deepseek-*"] == ("low", "medium", "high", "xhigh")
+    local = load_settings("local", path)
+    assert local["model_efforts"]["local-model"] == ("medium", "high")
+
+
+def test_effort_setting_requires_a_model_and_valid_names(tmp_path):
+    path = tmp_path / "config.toml"
+    for text, message in (
+        ('efforts = ["low"]\n', "needs a model"),
+        ('model = "m"\nefforts = "low"\n', "must be list"),
+        ('model = "m"\nefforts = []\n', "at least one"),
+        ('[models.m]\nother = ["low"]\n', "unknown setting models.m.other"),
+    ):
+        path.write_text(text)
+        with pytest.raises(SettingsError, match=message):
+            load_settings(path=path)
+
+
+def test_model_effort_tables_survive_saving_a_provider(tmp_path):
+    from karox6.settings import save_settings
+
+    path = tmp_path / "config.toml"
+    save_settings(
+        {
+            "model": "base",
+            "models": {"deepseek-*": {"efforts": ["low", "high"]}},
+            "profiles": {"local": {"model": "m"}},
+        },
+        path,
+    )
+    save_settings({"provider": "openai-chat"}, path)
+    text = path.read_text(encoding="utf-8")
+    assert '[models."deepseek-*"]' in text
+    assert 'efforts = ["low", "high"]' in text
+    assert load_settings(path=path)["model_efforts"]["deepseek-*"] == ("low", "high")

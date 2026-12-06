@@ -62,6 +62,13 @@ def test_body_shape():
     assert body["custom"] == 1
 
 
+def test_reasoning_effort_none_is_sent_on_the_wire():
+    req = request()
+    req.reasoning_effort = "none"
+    _, body = run_response(sse(chunk({"content": "ok"}, "stop")), req=req)
+    assert body["reasoning_effort"] == "none"
+
+
 def test_wire_tool_calls_and_reasoning():
     req = request()
     req.messages += [
@@ -490,3 +497,35 @@ def test_a_reply_the_server_aborted_is_not_a_final_answer():
     with pytest.raises(ProviderError) as exc:
         run_response(sse(chunk({"content": "Now I will fix the"}, "abort")))
     assert exc.value.code == "server"  # retried like any server error
+
+
+def test_deepseek_effort_uses_the_documented_chat_toggle():
+    req = request()
+    req.model = "deepseek-chat"
+    req.reasoning_effort = "none"
+    body = OpenAIChatProvider("https://api.deepseek.com/v1").build_body(req)
+    assert body["thinking"] == {"type": "disabled"}
+    assert "reasoning_effort" not in body
+
+    req.reasoning_effort = "medium"
+    body = OpenAIChatProvider("https://api.deepseek.com/v1").build_body(req)
+    assert body["reasoning_effort"] == "high"
+    assert body["thinking"] == {"type": "enabled"}
+
+
+def test_a_configured_deepseek_override_is_not_remapped_by_the_adapter():
+    req = request()
+    req.model = "deepseek-chat"
+    req.reasoning_effort = "medium"
+    req.effort_is_canonical = True
+    body = OpenAIChatProvider("https://api.deepseek.com/v1").build_body(req)
+    assert body["reasoning_effort"] == "medium"
+
+
+def test_openrouter_receives_the_reasoning_object():
+    req = request()
+    req.model = "acme/foo"
+    req.reasoning_effort = "high"
+    body = OpenAIChatProvider("https://openrouter.ai/api/v1").build_body(req)
+    assert body["reasoning"] == {"effort": "high"}
+    assert "reasoning_effort" not in body

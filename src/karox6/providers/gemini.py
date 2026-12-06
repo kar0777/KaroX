@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+import re
 import secrets
 from dataclasses import dataclass
 from typing import Any
 
 from karox6.core.messages import Message, ToolCall, Usage, image_note, image_payload
+from karox6.effort import builtin_wire_effort
 from karox6.providers._stream import StreamProvider, stream_error
 from karox6.providers.base import (
     Delta,
@@ -17,6 +19,31 @@ from karox6.providers.base import (
     ProviderError,
     is_empty,
 )
+
+EFFORT_LEVELS = ("low", "medium", "high", "max")
+_THINKING_LEVEL_MODEL = re.compile(r"gemini-[34](?:\.\d+)?-")
+_PRO_BUDGETS = {
+    "none": 128,
+    "minimal": 1024,
+    "low": 2048,
+    "medium": 8192,
+    "high": 16384,
+    "xhigh": 24576,
+    "max": 32768,
+}
+_FLASH_BUDGETS = _PRO_BUDGETS | {"none": 0, "max": 24576}
+_LEGACY_BUDGETS = {"low": 1024, "medium": 8192, "high": 24576, "max": -1}
+
+
+def _thinking_budget(model: str, effort: str) -> int | None:
+    name = model.lower()
+    if "gemini-2.5-pro" in name:
+        return _PRO_BUDGETS.get(effort)
+    if "gemini-2.5-flash-lite" in name:
+        return _FLASH_BUDGETS.get(effort)
+    if "gemini-2.5-flash" in name:
+        return _FLASH_BUDGETS.get(effort)
+    return _LEGACY_BUDGETS.get(effort)
 
 
 def _schema(value: Any) -> Any:
@@ -95,11 +122,24 @@ class GeminiProvider(StreamProvider):
             config["maxOutputTokens"] = request.max_output_tokens
         if request.temperature is not None:
             config["temperature"] = request.temperature
-        budget = {"low": 1024, "medium": 8192, "high": 24576, "max": -1}.get(
-            request.reasoning_effort or ""
-        )
-        if budget is not None:
-            config["thinkingConfig"] = {"thinkingBudget": budget, "includeThoughts": True}
+        effort = request.reasoning_effort
+        if effort and not request.effort_is_canonical:
+            effort = builtin_wire_effort(effort, request.model, self.base_url)
+        effort = (effort or "").lower()
+        if effort:
+            if _THINKING_LEVEL_MODEL.search(request.model.lower()):
+                level = "low" if effort == "none" else effort
+                config["thinkingConfig"] = {
+                    "thinkingLevel": level,
+                    "includeThoughts": True,
+                }
+            else:
+                budget = _thinking_budget(request.model, effort)
+                if budget is not None:
+                    thinking = {"thinkingBudget": budget}
+                    if budget != 0:
+                        thinking["includeThoughts"] = True
+                    config["thinkingConfig"] = thinking
         if config:
             body["generationConfig"] = config
         body.update(request.extra_body)

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from karox6.core.messages import Message, ToolCall, Usage, image_note, image_payload
+from karox6.effort import builtin_wire_effort
 from karox6.providers._stream import StreamProvider, stream_error
 from karox6.providers.base import (
     Delta,
@@ -83,8 +84,11 @@ class OpenAIResponsesProvider(StreamProvider):
             body["max_output_tokens"] = request.max_output_tokens
         if request.temperature is not None:
             body["temperature"] = request.temperature
-        if request.reasoning_effort:
-            body["reasoning"] = {"effort": request.reasoning_effort, "summary": "auto"}
+        effort = request.reasoning_effort
+        if effort and not request.effort_is_canonical:
+            effort = builtin_wire_effort(effort, request.model, self.base_url)
+        if effort:
+            body["reasoning"] = {"effort": effort, "summary": "auto"}
         body.update(request.extra_body)
         return body
 

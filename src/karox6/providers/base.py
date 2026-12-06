@@ -72,6 +72,7 @@ class ModelRequest:
     temperature: float | None = None
     reasoning_effort: str | None = None
     extra_body: dict[str, Any] = field(default_factory=dict)
+    effort_is_canonical: bool = False
 
 
 @dataclass(slots=True)

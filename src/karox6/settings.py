@@ -23,6 +23,8 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+from karox6.effort import clean_levels
+
 # setting -> accepted types (keys are the argparse destinations)
 SETTINGS: dict[str, tuple[type, ...]] = {
     "model": (str,),
@@ -39,6 +41,7 @@ SETTINGS: dict[str, tuple[type, ...]] = {
     "max_seconds": (int, float),
     "max_cost": (int, float),
     "reasoning_effort": (str,),
+    "efforts": (list,),
     "temperature": (int, float),
     "price_input": (int, float),
     "price_output": (int, float),
@@ -91,15 +94,71 @@ def load_settings(profile: str | None = None, path: Path | None = None) -> dict[
     except (OSError, tomllib.TOMLDecodeError) as exc:
         raise SettingsError(f"cannot read {path}: {exc}") from exc
     profiles = data.pop("profiles", {})
+    rules = _model_effort_rules(data.pop("models", {}), path)
     values = _validated(data, path)
+    _tie_efforts(rules, values, values.get("model"), path)
     if profile:
         if not isinstance(profiles, dict) or not isinstance(profiles.get(profile), dict):
             raise SettingsError(f"no [profiles.{profile}] in {path}")
-        values.update(_validated(profiles[profile], path, f"profiles.{profile}."))
+        table = dict(profiles[profile])
+        prefix = f"profiles.{profile}."
+        rules.update(_model_effort_rules(table.pop("models", {}), path, prefix))
+        overlay = _validated(table, path, prefix)
+        _tie_efforts(rules, overlay, overlay.get("model", values.get("model")), path, prefix)
+        values.update(overlay)
+    if rules:
+        values["model_efforts"] = rules
     for key, env in ENV.items():
         if os.environ.get(env):
             values.pop(key, None)  # the environment wins over the file
     return values
+
+
+def _effort_levels(value: Any, path: Path, prefix: str = "") -> tuple[str, ...]:
+    try:
+        return clean_levels(value)
+    except ValueError as exc:
+        raise SettingsError(f"{prefix}efforts in {path} {exc}") from exc
+
+
+def _tie_efforts(
+    rules: dict[str, tuple[str, ...]],
+    table: dict[str, Any],
+    model: Any,
+    path: Path,
+    prefix: str = "",
+) -> None:
+    """A flat ``efforts`` list belongs to the model of the table it was written in."""
+    if "efforts" not in table:
+        return
+    if not isinstance(model, str) or not model.strip():
+        raise SettingsError(
+            f"{prefix}efforts in {path} needs a model in the same table "
+            '(or [models."*"] for every model)'
+        )
+    rules[model.strip().lower()] = table["efforts"]
+
+
+def _model_effort_rules(tables: Any, path: Path, prefix: str = "") -> dict[str, tuple[str, ...]]:
+    """Validated ``[models.NAME] efforts = [...]`` tables, keyed in lower case."""
+    if tables in ({}, None):
+        return {}
+    if not isinstance(tables, dict):
+        raise SettingsError(f"{prefix}models in {path} must be a table")
+    rules: dict[str, tuple[str, ...]] = {}
+    for model, table in tables.items():
+        where = f"{prefix}models.{model}."
+        if not str(model).strip():
+            raise SettingsError(f"{prefix}models in {path} has an empty model name")
+        if not isinstance(table, dict):
+            raise SettingsError(f"{where}efforts in {path} is required")
+        unknown = sorted(set(table) - {"efforts"})
+        if unknown:
+            raise SettingsError(f"unknown setting {where}{unknown[0]} in {path} (known: efforts)")
+        if "efforts" not in table:
+            raise SettingsError(f"{where}efforts in {path} is required")
+        rules[str(model).strip().lower()] = _effort_levels(table["efforts"], path, where)
+    return rules
 
 
 def _validated(data: dict[str, Any], path: Path, prefix: str = "") -> dict[str, Any]:
@@ -111,7 +170,7 @@ def _validated(data: dict[str, Any], path: Path, prefix: str = "") -> dict[str, 
             raise SettingsError(f"unknown setting {prefix}{key} in {path} (known: {known})")
         if (isinstance(value, bool) and bool not in types) or not isinstance(value, types):
             raise SettingsError(f"{prefix}{key} in {path} must be {types[0].__name__}")
-        out[key] = value
+        out[key] = _effort_levels(value, path, prefix) if key == "efforts" else value
     return out
 
 
@@ -137,12 +196,8 @@ def save_settings(
         except (OSError, tomllib.TOMLDecodeError) as exc:
             raise SettingsError(f"cannot read {path}: {exc}") from exc
     data.update(updates)
-    profiles = data.pop("profiles", None)
-    lines = [f"{k} = {_toml_value(v)}" for k, v in data.items()]
-    if isinstance(profiles, dict):
-        for name, table in profiles.items():
-            lines += ["", f"[profiles.{_toml_key(name)}]"]
-            lines += [f"{k} = {_toml_value(v)}" for k, v in table.items()]
+    lines: list[str] = []
+    _toml_table_lines(lines, data)
     path.parent.mkdir(parents=True, exist_ok=True)
     text = "\n".join(lines) + "\n"
     try:
@@ -214,11 +269,29 @@ def _toml_key(name: str) -> str:
     return json.dumps(name, ensure_ascii=False)
 
 
+def _toml_table_lines(lines: list[str], table: dict[str, Any], prefix: str = "") -> None:
+    """Scalars first, then nested tables as TOML dotted table names."""
+    for key, value in table.items():
+        if not isinstance(value, dict):
+            lines.append(f"{key} = {_toml_value(value)}")
+    for key, value in table.items():
+        if isinstance(value, dict):
+            name = f"{prefix}{_toml_key(str(key))}"
+            if value and all(isinstance(item, dict) for item in value.values()):
+                # Purely a namespace (models/profiles): TOML does not need its header.
+                _toml_table_lines(lines, value, f"{name}.")
+            else:
+                lines += ["", f"[{name}]"]
+                _toml_table_lines(lines, value, f"{name}.")
+
+
 def _toml_value(value: Any) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, (int, float)):
         return repr(value)
+    if isinstance(value, (list, tuple)):
+        return "[" + ", ".join(_toml_value(item) for item in value) + "]"
     import json
 
     return json.dumps(str(value), ensure_ascii=False)  # a JSON string is a TOML basic string

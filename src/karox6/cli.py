@@ -382,7 +382,13 @@ def _add_session_args(p: argparse.ArgumentParser, settings: dict[str, Any] | Non
     )
     p.add_argument("--max-output-tokens", type=int, default=None)
     p.add_argument("--compact-at", type=int, default=None, help="tokens")
-    p.add_argument("--reasoning-effort", default=None)
+    p.add_argument(
+        "--reasoning-effort",
+        "--effort",
+        dest="reasoning_effort",
+        default=None,
+        help="reasoning effort on the universal scale (off/default: the provider default)",
+    )
     p.add_argument("--temperature", type=float, default=None)
     p.add_argument("--price-input", type=float, default=None, help="USD per 1M tokens")
     p.add_argument("--price-output", type=float, default=None)
@@ -678,9 +684,11 @@ def _chat(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     from karox6.settings import default_home
 
     chat_exit.install(default_home())  # mouse modes off and a note on any exit
+    splash = None
     try:
-        splash = _first_frame(args)  # on screen before asyncio and prompt_toolkit are imported
         try:
+            # on screen before asyncio and prompt_toolkit are imported
+            splash = _first_frame(args)
             return run_async(_chat_async(args, splash), interrupts)
         except KeyboardInterrupt:
             return 0
@@ -716,8 +724,17 @@ def _first_frame(args: argparse.Namespace) -> Any:
     if not workspace.is_dir():
         return None
     from karox6 import __version__, splash
+    from karox6.effort import resolve_effort
 
     theme, legacy = _look(args, True)
+    provider_name = args.provider or default_provider(args.model, args.base_url)
+    effort, _note = resolve_effort(
+        args.reasoning_effort,
+        provider_name,
+        args.model or "",
+        getattr(args, "model_efforts", {}) or {},
+        args.base_url,
+    )
     return splash.show(
         version=__version__,
         model=args.model,
@@ -725,6 +742,7 @@ def _first_frame(args: argparse.Namespace) -> Any:
         workspace=workspace,
         approval_mode=args.approve_dangerous,
         context_window=_initial_window(args),
+        effort=effort or "",
         theme=theme,
         legacy_glyphs=legacy,
     )
@@ -743,6 +761,7 @@ def _look(args: argparse.Namespace, color: bool) -> tuple[Any, bool]:
 async def _chat_async(args: argparse.Namespace, splash: Any = None) -> int:
     from karox6.chat_features import McpState
     from karox6.core.config import SessionConfig
+    from karox6.effort import resolve_effort
     from karox6.settings import default_home
     from karox6.tui import (
         ChatApp,
@@ -818,7 +837,11 @@ async def _chat_async(args: argparse.Namespace, splash: Any = None) -> int:
         from karox6.core.store import resume_kwargs
 
         nonlocal mcp_handles
+        pre_effort = app.config.reasoning_effort
+        pre_efforts = dict(app.config.model_efforts)
         app.config = _session_config(args, workspace, home, stream_deltas=True)
+        app.config.reasoning_effort = pre_effort
+        app.config.model_efforts.update(pre_efforts)
         session_kwargs = (
             resume_kwargs(home, args.resume, workspace=workspace) if args.resume else {}
         )
@@ -879,6 +902,16 @@ async def _chat_async(args: argparse.Namespace, splash: Any = None) -> int:
     def make_app() -> ChatApp:
         import shutil
 
+        provider_name = args.provider or default_provider(args.model, args.base_url)
+        initial_effort, effort_note = resolve_effort(
+            args.reasoning_effort,
+            provider_name,
+            args.model or "",
+            getattr(args, "model_efforts", {}) or {},
+            args.base_url,
+        )
+        if effort_note:
+            write_fn(effort_note + "\n")
         created = ChatApp(
             config=SessionConfig(
                 model=args.model,
@@ -887,6 +920,8 @@ async def _chat_async(args: argparse.Namespace, splash: Any = None) -> int:
                 home=home,
                 context_window=args.context_window,
                 context_limit=args.context_limit,
+                reasoning_effort=initial_effort,
+                model_efforts=getattr(args, "model_efforts", {}) or {},
                 # /skills and /NAME work before the session starts (the first message)
                 skills=_skills_on(args),
             ),
@@ -909,6 +944,7 @@ async def _chat_async(args: argparse.Namespace, splash: Any = None) -> int:
             write_block=ui.write_block if ui is not None else None,
             live=ui.set_live if ui is not None else None,
             copy_to_clipboard=ui.copy_to_clipboard if ui is not None else None,
+            effort_base_url=args.base_url,
         )
         if ui is not None:
             ui.attach_app(created)
@@ -1051,6 +1087,15 @@ def _session_config(
     system_prompt = None
     if args.system_prompt_file:
         system_prompt = args.system_prompt_file.read_text(encoding="utf-8")
+    from karox6.effort import resolve_effort
+
+    model_efforts = getattr(args, "model_efforts", {}) or {}
+    provider_name = args.provider or default_provider(args.model, args.base_url)
+    effort, note = resolve_effort(
+        args.reasoning_effort, provider_name, args.model, model_efforts, args.base_url
+    )
+    if note and getattr(args, "command", None) == "run":
+        sys.stderr.write(f"karox: {note}\n")
     return SessionConfig(
         model=args.model,
         provider_name=args.provider,
@@ -1064,7 +1109,8 @@ def _session_config(
         context_limit=args.context_limit,
         compact_at_tokens=args.compact_at,
         temperature=args.temperature,
-        reasoning_effort=args.reasoning_effort,
+        reasoning_effort=effort,
+        model_efforts=model_efforts,
         price=price,
         apply_patch=args.apply_patch,
         replay_reasoning=args.replay_reasoning,

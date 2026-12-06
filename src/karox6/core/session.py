@@ -72,6 +72,7 @@ from karox6.core.store import (
     SessionStore,
     new_session_id,
 )
+from karox6.effort import UNIVERSAL_EFFORTS, EffortFamily, configured_efforts, family_for_model
 from karox6.models import ModelInfo, image_limit, model_info, rejects_images, remember
 from karox6.providers.base import (
     UNAVAILABLE_STATUSES,
@@ -782,8 +783,22 @@ class Session:
         messages = _without_images(messages) if blind else self._recent_pictures(messages)
         return _tool_pictures(messages, show=not blind)
 
+    def _effort_family(self) -> EffortFamily | None:
+        base_url = getattr(self.provider, "base_url", None)
+        return family_for_model(self.config.model, base_url)
+
+    def _effort_is_canonical(self, effort: str) -> bool:
+        configured = configured_efforts(self.config.model_efforts, self.config.model)
+        if configured is not None:
+            return effort in configured
+        family = self._effort_family()
+        if family is None:
+            return True
+        return effort in family.native_levels or family.mapping.get(effort) == effort
+
     def _request(self, *, allow_tools: bool = True) -> ModelRequest:
         messages = self._wire(self.messages)
+        effort = self._effort or self.config.reasoning_effort
         return ModelRequest(
             model=self.config.model,
             system=self.system_prompt,
@@ -791,8 +806,9 @@ class Session:
             tools=tool_specs(self.tools) if allow_tools else [],
             max_output_tokens=self.config.max_output_tokens,
             temperature=self.config.temperature,
-            reasoning_effort=self._effort or self.config.reasoning_effort,
+            reasoning_effort=effort,
             extra_body=dict(self.config.extra_body),
+            effort_is_canonical=self._effort_is_canonical(effort) if effort else True,
         )
 
     def _recent_pictures(self, messages: list[Message]) -> list[Message]:
@@ -833,10 +849,33 @@ class Session:
         """After a reply that spent the whole output limit on reasoning: ask for one step
         less effort until a reply comes through. Only when an effort is configured (the
         provider then accepts the field); a gateway that pins the effort ignores it."""
-        easier = EASIER_EFFORT.get(self._effort or self.config.reasoning_effort or "")
+        effort = self._effort or self.config.reasoning_effort or ""
+        family = self._effort_family()
+        configured = configured_efforts(self.config.model_efforts, self.config.model)
+        easier = None
+        if configured is not None:
+            if effort in configured:
+                index = configured.index(effort)
+                if index:
+                    easier = configured[index - 1]
+        elif family is None:
+            easier = EASIER_EFFORT.get(effort)
+        else:
+            native = effort
+            if native not in family.native_levels and native in UNIVERSAL_EFFORTS:
+                native = family.mapping[native]
+            if native in family.native_levels:
+                index = family.native_levels.index(native)
+                if index:
+                    easier = family.native_levels[index - 1]
         if easier is not None:
             self._effort = easier
-            emit(ev.Notice(kind="effort", text=f"reasoning effort {easier} until a reply fits"))
+            emit(
+                ev.Notice(
+                    kind="effort",
+                    text=f"reasoning effort {easier} until a reply fits",
+                )
+            )
 
     def _replay_view(self, messages: list[Message]) -> list[Message]:
         """Drop reasoning the provider should not see again (``replay_reasoning`` policy)."""
