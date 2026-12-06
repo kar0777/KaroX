@@ -9,13 +9,12 @@ from prompt_toolkit.application import Application, get_app
 from prompt_toolkit.auto_suggest import DynamicAutoSuggest
 from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.completion import DynamicCompleter, ThreadedCompleter
+from prompt_toolkit.document import Document
 from prompt_toolkit.enums import DEFAULT_BUFFER
 from prompt_toolkit.filters import Condition, is_true
 from prompt_toolkit.shortcuts import CompleteStyle, PromptSession
 from prompt_toolkit.utils import to_str
 from prompt_toolkit.validation import DynamicValidator
-
-_AFTER_DELETE = "_karox_completion_after_delete"
 
 
 class CompletionBuffer(Buffer):
@@ -33,31 +32,49 @@ class CompletionBuffer(Buffer):
     def _create_completer_coroutine(self) -> Callable[..., Coroutine[Any, Any, None]]:
         inner = super()._create_completer_coroutine()
         running = False
-        retry_after_delete = False
+        self._completion_running = False
+        self._retry_completion_after_delete = False
 
         async def complete(*args: Any, **kwargs: Any) -> None:
-            nonlocal running, retry_after_delete
-            after_delete = bool(kwargs.pop(_AFTER_DELETE, False))
+            nonlocal running
             if running:
-                retry_after_delete = retry_after_delete or after_delete
                 return
             running = True
+            self._completion_running = True
             try:
                 await inner(*args, **kwargs)
-                while retry_after_delete:
-                    retry_after_delete = False
+                while self._retry_completion_after_delete:
+                    self._retry_completion_after_delete = False
                     # A restart caused by deletion is ordinary typing completion, not a
                     # replay of whatever manual selection options the first call had.
                     await inner()
             finally:
                 running = False
+                self._completion_running = False
 
         return complete
+
+    @property
+    def completion_running(self) -> bool:
+        return self._completion_running
+
+    @override
+    def cancel_completion(self) -> None:
+        self._retry_completion_after_delete = False
+        super().cancel_completion()
+
+    @override
+    def reset(self, document: Document | None = None, append_to_history: bool = False) -> None:
+        self._retry_completion_after_delete = False
+        super().reset(document=document, append_to_history=append_to_history)
 
     def _complete_after_delete(self, deleted: str) -> None:
         if not deleted or not self.completer or not self.complete_while_typing():
             return
-        get_app().create_background_task(self._async_completer(**{_AFTER_DELETE: True}))
+        if self._completion_running:
+            self._retry_completion_after_delete = True
+        else:
+            get_app().create_background_task(self._async_completer())
 
     @override
     def delete_before_cursor(self, count: int = 1) -> str:

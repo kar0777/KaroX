@@ -4,14 +4,17 @@ import asyncio
 import contextlib
 import re
 import sys
+import threading
 import time
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Iterator
 from pathlib import Path
 from types import TracebackType
 
 import pytest
 from prompt_toolkit.application import create_app_session
+from prompt_toolkit.completion import CompleteEvent, Completer, Completion
 from prompt_toolkit.data_structures import Point, Size
+from prompt_toolkit.document import Document
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
 from prompt_toolkit.output import DummyOutput
@@ -408,6 +411,70 @@ def test_scrollbar_drag_track_click_and_wheel_scroll_transcript(tmp_path: Path) 
     run_timed(go())
 
 
+def test_scrollbar_drag_into_content_uses_the_frames_scroll_until_a_redraw(
+    tmp_path: Path,
+) -> None:
+    async def go() -> None:
+        out = ScreenOutput(rows=15, columns=80)
+        with create_pipe_input() as keys:
+            ui = FullScreenTui(
+                workspace=tmp_path / "ws",
+                home=tmp_path / "home",
+                input=keys,
+                output=out,
+                complete_in_thread=False,
+            )
+            async with ui:
+                await eventually(lambda: ui._transcript_window.render_info is not None)
+                info = ui._transcript_window.render_info
+                assert info is not None
+                height = info.window_height
+                for i in range(height * 10):
+                    ui.write(f"line-{i:02d}\n")
+                last = f"line-{height * 10 - 1:02d}"
+                await eventually(lambda: any(last in row for row in rendered_rows(ui)))
+
+                info = ui._transcript_window.render_info
+                assert info is not None
+                content = info.content_height
+                thumb_height = int(min(height, max(1, height * height / content)))
+                travel = max(1, height - thumb_height)
+                thumb_top = int(height * info.vertical_scroll / content)
+                assert thumb_top >= 2
+                x_content = info._x_offset
+                x_scrollbar = info._x_offset + info.window_width
+                y0 = info._y_offset
+
+                def mouse_at(
+                    x: int,
+                    y: int,
+                    kind: MouseEventType,
+                    button: MouseButton = MouseButton.LEFT,
+                ) -> object:
+                    handler = ui.app.renderer.mouse_handlers.mouse_handlers[y0 + y][x]
+                    return handler(
+                        MouseEvent(
+                            position=Point(x=x, y=y0 + y),
+                            event_type=kind,
+                            button=button,
+                            modifiers=frozenset(),
+                        )
+                    )
+
+                # These events are handled synchronously, so both moves reach the mouse
+                # handlers of the frame at info.vertical_scroll before any redraw.
+                mouse_at(x_scrollbar, thumb_top, MouseEventType.MOUSE_DOWN)
+                mouse_at(x_content, thumb_top - 1, MouseEventType.MOUSE_MOVE)
+                first = round((thumb_top - 1) * ui.transcript.max_scroll / travel)
+                assert ui.transcript.scroll_top == first
+                mouse_at(x_content, thumb_top - 2, MouseEventType.MOUSE_MOVE)
+                second = round((thumb_top - 2) * ui.transcript.max_scroll / travel)
+                assert ui.transcript.scroll_top == second
+                mouse_at(x_content, thumb_top - 2, MouseEventType.MOUSE_UP)
+
+    run_timed(go())
+
+
 # -- 4. Esc and Ctrl+C interrupt a running turn; double Ctrl+C exits -------------------
 
 
@@ -622,6 +689,62 @@ def test_completion_menu_refreshes_after_backspace(tmp_path: Path) -> None:
                         )
                     )
                 )
+
+    run_timed(go())
+
+
+def test_escape_after_delete_does_not_reopen_a_threaded_completion(tmp_path: Path) -> None:
+    class SlowCompleter(Completer):
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+            self.entered = threading.Event()
+            self.release = threading.Event()
+
+        def get_completions(
+            self, document: Document, complete_event: CompleteEvent
+        ) -> Iterator[Completion]:
+            del complete_event
+            self.calls.append(document.text)
+            self.entered.set()
+            yield Completion("x", start_position=0)
+            self.release.wait(2)
+            yield Completion("y", start_position=0)
+
+    async def go() -> None:
+        completer = SlowCompleter()
+        out = ScreenOutput(rows=24, columns=100)
+        with create_pipe_input() as keys:
+            ui = FullScreenTui(
+                workspace=tmp_path / "ws",
+                home=tmp_path / "home",
+                input=keys,
+                output=out,
+                completer=completer,
+                complete_in_thread=True,
+                skills=False,
+            )
+            async with ui:
+                try:
+                    await eventually(lambda: ui.app.renderer.height_is_known)
+                    keys.send_text("/")
+                    await eventually(
+                        lambda: (
+                            (state := ui.input_buffer.complete_state) is not None
+                            and bool(state.completions)
+                        )
+                    )
+
+                    keys.send_text("\x7f")
+                    await eventually(lambda: ui.input_buffer.text == "")
+                    keys.send_text("\x1b")
+                    await eventually(lambda: not ui.input_buffer._retry_completion_after_delete)
+
+                    completer.release.set()
+                    await eventually(lambda: not ui.input_buffer._completion_running)
+                    assert completer.calls == ["/"]
+                    assert ui.input_buffer.complete_state is None
+                finally:
+                    completer.release.set()
 
     run_timed(go())
 
