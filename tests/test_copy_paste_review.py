@@ -602,12 +602,14 @@ def test_osc52_goes_out_from_the_event_loop_and_no_copy_loses_its_sequence(
 # -- the mouse selection ---------------------------------------------------------------------
 
 
-def _drag(t: _TranscriptControl, start: tuple[int, int], end: tuple[int, int]) -> list[str]:
+def _drag(
+    t: _TranscriptControl, start: tuple[int, int], end: tuple[int, int], width: int = 40
+) -> list[str]:
     """Press at (row, character), drag, release: what the pane copies. The mouse names
     the character it is over, a spot past the end of a row names the last one."""
     got: list[str] = []
     t.on_copy = got.append
-    t.create_content(40, 10)
+    t.create_content(width, 10)
     t.mouse_handler(_mouse(start[1], start[0], MouseEventType.MOUSE_DOWN, MouseButton.LEFT))
     t.mouse_handler(_mouse(end[1], end[0], MouseEventType.MOUSE_MOVE, MouseButton.LEFT))
     t.mouse_handler(_mouse(end[1], end[0], MouseEventType.MOUSE_UP, MouseButton.LEFT))
@@ -629,6 +631,26 @@ def test_a_selection_keeps_real_spaces_and_box_characters() -> None:
     t = _TranscriptControl()
     t.append("x  \n\n  y\n")
     assert _drag(t, (0, 0), (2, 2)) == ["x  \n\n  y"]
+
+
+def test_copying_wrapped_rows_restores_the_whitespace_at_their_breaks() -> None:
+    t = _TranscriptControl()
+    t.append("hello brave world\n")
+    assert _drag(t, (0, 0), (2, 99), width=10) == ["hello brave world"]
+
+    t = _TranscriptControl()
+    t.append("- alpha beta\n")
+    assert _drag(t, (0, 0), (1, 99), width=10) == ["- alpha beta"]
+
+    t = _TranscriptControl()
+    t.append("alpha  beta gamma\n")
+    assert _drag(t, (0, 0), (2, 99), width=8) == ["alpha  beta gamma"]
+
+
+def test_copying_a_wrapped_long_word_adds_no_invented_separator() -> None:
+    t = _TranscriptControl()
+    t.append("/alpha/beta/gamma\n")
+    assert _drag(t, (0, 0), (2, 99), width=8) == ["/alpha/beta/gamma"]
 
 
 def test_only_what_the_chat_marked_as_decoration_is_left_out_of_a_copy() -> None:

@@ -234,6 +234,35 @@ def test_markdown_tables_wrap_cells_at_widths_50_and_80() -> None:
         assert len(lines) > 4
 
 
+def test_markdown_tables_wrap_long_paths_instead_of_stacking_on_wide_terminals() -> None:
+    path = "/very-long-path/segment" * 8 + "/file.txt"
+    table = f"| File | Note |\n|---|---|\n| {path} | note |\n"
+    out = plain(render(table, len(table), width=100))
+    assert "─┼─" in out  # still a table: slashes are valid places to wrap the path
+    assert "file.txt" in out
+    assert all(cell_width(line) <= 100 for line in out.splitlines())
+
+
+def test_markdown_tables_keep_inline_styles_when_cells_wrap() -> None:
+    theme = Theme("dark", 24)
+    table = "| A |\n|---|---|\n| `alphabeta gamma delta epsilon` |\n"
+    out = render(table, len(table), theme=theme, width=16)
+    code = f"\x1b[{theme.sgr('code')}m"
+    body = out.splitlines()[2:]  # after the header and its rule
+    assert any(code in line for line in body)
+    text = plain(out)
+    for word in ("alphabeta", "gamma", "delta", "epsilon"):
+        assert word in text
+    assert all(cell_width(line) <= 16 for line in text.splitlines())
+
+
+def test_stacked_tables_respect_width_three_with_wide_characters() -> None:
+    table = "| Key | Value |\n|---|---|\n| x | 日本語 |\n"
+    out = plain(render(table, len(table), width=3))
+    assert "日本語" in "".join(out.split())
+    assert all(cell_width(line) <= 3 for line in out.splitlines())
+
+
 def test_markdown_tables_stack_rows_when_even_one_word_per_column_cannot_fit() -> None:
     table = (
         "| Name | Explanation | State |\n"
@@ -327,3 +356,14 @@ def test_tinted_lines_run_to_the_edge_at_any_width() -> None:
         assert texts[0] == "plain"  # untouched
         assert texts[1] == "+ added".ljust(width)  # padded to the edge, never wrapped
     assert pane.plain_text == "plain\n+ added\n"
+
+
+def test_a_wrapped_tinted_line_keeps_its_background_on_the_continuation_indent() -> None:
+    line = "\x1b[32;48;2;30;58;42m  +alpha beta gamma\x1b[K\x1b[0m\n"
+    pane = _TranscriptControl()
+    pane.append(line)
+    pane.create_content(10, 5)
+    continuation = pane._visual_lines[1]
+    assert continuation[0][1] == "  "
+    assert "bg:#1e3a2a" in continuation[0][0]
+    assert "class:deco" in continuation[0][0]

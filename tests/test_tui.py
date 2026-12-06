@@ -284,7 +284,7 @@ def test_render_stream_and_events(tmp_path):
     app.render(ev.ErrorEvent(code="x", message="bad"))
     text = term.text
     assert "thinking: hmm\n" in text
-    assert "● bash ls -la  ✗ a · 1.5s\n" in text
+    assert "● bash ls -la  ✗ boom · 1.5s\n" in text
     assert "    ● agent-1/read x  ✓ 2 lines · 0.0s\n" in text
     assert "retry 2 in 4s: 429" in text
     assert "✗ error: bad" in text
