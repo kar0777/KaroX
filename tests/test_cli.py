@@ -242,6 +242,47 @@ def test_max_cost_without_prices_is_refused(tmp_path):
         cli._session_config(args, tmp_path, tmp_path, stream_deltas=False)
 
 
+def test_headless_effort_is_validated_against_the_model_rules(tmp_path):
+    settings = {"model_efforts": {"m": ("low", "medium", "high", "xhigh")}}
+    good = cli._parser(settings).parse_args(["run", "--model", "m", "--effort", "HIGH", "task"])
+    config = cli._session_config(good, tmp_path, tmp_path, stream_deltas=False)
+    assert config.reasoning_effort == "high"
+    assert config.model_efforts == {"m": ("low", "medium", "high", "xhigh")}
+    bad = cli._parser(settings).parse_args(
+        ["run", "--model", "m", "--reasoning-effort", "max", "task"]
+    )
+    with pytest.raises(ValueError, match="supported: low, medium, high, xhigh"):
+        cli._session_config(bad, tmp_path, tmp_path, stream_deltas=False)
+
+
+def test_headless_effort_off_means_the_provider_default(tmp_path):
+    args = cli._parser().parse_args(["run", "--model", "m", "--effort", "off", "task"])
+    config = cli._session_config(args, tmp_path, tmp_path, stream_deltas=False)
+    assert config.reasoning_effort is None
+
+
+def test_run_rejects_an_unsupported_effort_before_starting(tmp_path, capsys, monkeypatch):
+    monkeypatch.setenv("KAROX_CONFIG", str(tmp_path / "missing.toml"))
+    args = [
+        "run",
+        "--model",
+        "claude-opus-4-7",
+        "--provider",
+        "anthropic",
+        "--effort",
+        "bogus",
+        "--home",
+        str(tmp_path),
+        "--cwd",
+        str(tmp_path),
+        "task",
+    ]
+    assert cli.main(args) == 2
+    err = capsys.readouterr().err
+    assert "reasoning effort 'bogus' is not supported" in err
+    assert "low, medium, high, xhigh, max" in err
+
+
 def test_config_theme_is_the_chat_default():
     """`theme = "light"` in config.toml used to be dead: set_defaults ran before
     add_argument("--theme", default=None), and argparse's own default shadowed it."""

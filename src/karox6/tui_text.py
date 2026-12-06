@@ -49,6 +49,7 @@ class StatusSnapshot:
     cost_usd: float | None = None
     turn_s: float | None = None  # the running or the last turn (None: none yet)
     update: str = ""
+    effort: str = ""  # explicit reasoning effort (empty: the provider default)
 
 
 class Palette:
@@ -339,13 +340,15 @@ def status_bar_fragments(
     glyph: dict[str, str],
     width: int,
 ) -> Fragments:
-    """The status bar as (role, text) pieces that fill exactly ``width`` cells: model,
-    project (branch) and a newer version on the left; context fill, cost, the turn's time
-    and the approval mode on the right. On a narrow terminal the least telling parts go
-    first (cost, time, the branch, the project, the fill gauge, the context), then the
-    model name is cut: the model and the approval mode always stay."""
+    """The status bar as (role, text) pieces that fill exactly ``width`` cells: model
+    and its effort, project (branch) and a newer version on the left; context fill, cost,
+    the turn's time and the approval mode on the right. On a narrow terminal the least
+    telling parts go first (cost, time, the branch, the project, the fill gauge, the
+    context), then the model name is cut: the effort, the model and the approval mode
+    always stay."""
     dot = glyph["dot"]
     model = _plain_text(snap.model) or "setup"
+    effort = _plain_text(snap.effort)
     project = _plain_text(snap.workspace_name)
     branch = _plain_text(snap.branch)
     bar = glyph.get("bar", "") if len(glyph.get("bar", "")) == 2 else "#-"
@@ -359,6 +362,8 @@ def status_bar_fragments(
 
     def build(level: int, clip: int = 0) -> tuple[Fragments, Fragments]:
         left: Fragments = [("", " "), ("accent+bold", clip_cells(model, clip) if clip else model)]
+        if effort:
+            left.append(("muted", f"{dot}{effort}"))
         if level < 4 and project:
             shown = f"{project} ({branch})" if level < 3 and branch else project
             left.append(("muted", f"{dot}{shown}"))
@@ -389,7 +394,8 @@ def status_bar_fragments(
         if cells(left) + cells(right) + 1 <= width:
             break
     else:
-        spare = width - cells(right) - 2
+        effort_cells = cell_width(f"{dot}{effort}") if effort else 0
+        spare = width - cells(right) - 2 - effort_cells
         left, right = build(6, clip=max(spare, 1))
     gap = max(width - cells(left) - cells(right), 1)
     return [*left, ("", " " * gap), *right]

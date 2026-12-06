@@ -65,6 +65,11 @@ api_key_env = "DEEPSEEK_API_KEY"   # the variable's name, never the key itself
 model = "qwen3-coder"
 base_url = "http://127.0.0.1:11434/v1"
 api_key_env = ""
+efforts = ["low", "medium", "high"]   # the levels this profile's model accepts
+
+# Or name the model (exact name or a * pattern); this still applies after /model switches:
+[models."deepseek-v4-1-flash-*"]
+efforts = ["low", "medium", "high", "xhigh"]
 ```
 
 In the chat, `/setup` does the same without editing files: pick a provider, paste its key
@@ -75,9 +80,13 @@ list the provider gives for that key. Every provider set up this way is kept as 
 picker: arrows move, typing filters, Enter chooses, Esc cancels; `/model NAME|NUMBER` switches
 directly and `/models [TEXT]` prints the current provider's models.
 
-Other useful settings: `reasoning_effort`, `temperature`, `context_window`,
+Other useful settings: `reasoning_effort`, `efforts`, `temperature`, `context_window`,
 `max_output_tokens`, prices (`price_input`, `price_output`, `price_cached`, USD per 1M
-tokens; they enable cost display and `--max-cost`).
+tokens; they enable cost display and `--max-cost`). `efforts` is the list of reasoning
+levels the model accepts: `/effort` without an argument shows the current value and that
+list, and `/effort LEVEL` or `karox run --effort LEVEL` refuses a level outside it. Where
+KaroX does not know the levels it keeps accepting values as typed and `/effort` says so;
+the configured list wins over the levels built into the Anthropic and Gemini adapters.
 
 `context_window` is what the model accepts; `context_limit` (default 400000) is your
 working budget. History is compacted near the smaller of the two, so a 1M-token model

@@ -91,6 +91,11 @@ ENTRY_POINTS = "[console_scripts]\nkarox = karox6.cli:main\n"
 LEGACY_ENTRY_POINTS = ENTRY_POINTS + "karox6 = karox6.cli:main\n"
 
 
+def _target_env() -> dict[str, str]:
+    """A test venv must import its own karox6, not this source tree through PYTHONPATH."""
+    return {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+
+
 def _git(repo: Path, *args: str) -> str:
     return subprocess.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@example.test", *args],
@@ -228,7 +233,11 @@ def test_update_replaces_a_running_launcher_on_windows(
     exe = Path(python).parent / "karox.exe"
     assert exe.is_file()
     running = subprocess.Popen(
-        [str(exe), "sleep", "60"], stdout=subprocess.PIPE, stdin=subprocess.DEVNULL, text=True
+        [str(exe), "sleep", "60"],
+        stdout=subprocess.PIPE,
+        stdin=subprocess.DEVNULL,
+        text=True,
+        env=_target_env(),
     )
     try:
         assert running.stdout is not None
@@ -240,7 +249,9 @@ def test_update_replaces_a_running_launcher_on_windows(
         result = update.run_update(source, lambda _l: None, python=python, workdir=tmp_path)
         assert result.status == "updated"
         assert update.installed(python, ask=True).version == version
-        out = subprocess.run([str(exe)], capture_output=True, text=True, check=True).stdout
+        out = subprocess.run(
+            [str(exe)], capture_output=True, text=True, check=True, env=_target_env()
+        ).stdout
         assert out.strip() == f"karox {version}"  # the new launcher works
         assert list(exe.parent.glob("karox.exe.*.old"))  # the running one, moved aside
     finally:
@@ -341,7 +352,7 @@ def test_install_script_is_idempotent(project: tuple[Path, str], tmp_path: Path)
     else:
         argv = ["sh", str(root / "install_latest.sh"), "--venv", str(venv), "--repo", str(repo)]
         argv += ["--branch", "karox6/main", "--python", sys.executable]
-    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    env = _target_env()
     first = subprocess.run(
         argv,
         capture_output=True,
@@ -502,7 +513,7 @@ def test_install_script_quotes_repo_and_branch(project: tuple[Path, str], tmp_pa
     else:
         argv = ["sh", str(root / "install_latest.sh"), "--venv", str(venv), "--repo", str(quoted)]
         argv += ["--branch", "it's/main", "--python", sys.executable]
-    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    env = _target_env()
     run = subprocess.run(
         argv,
         capture_output=True,
@@ -521,6 +532,7 @@ def test_install_script_quotes_repo_and_branch(project: tuple[Path, str], tmp_pa
         capture_output=True,
         text=True,
         check=True,
+        env=_target_env(),
     )
     assert probe.stdout.strip() == repr(str(quoted)) + " " + repr("it's/main")
 

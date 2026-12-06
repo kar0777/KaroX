@@ -382,7 +382,13 @@ def _add_session_args(p: argparse.ArgumentParser, settings: dict[str, Any] | Non
     )
     p.add_argument("--max-output-tokens", type=int, default=None)
     p.add_argument("--compact-at", type=int, default=None, help="tokens")
-    p.add_argument("--reasoning-effort", default=None)
+    p.add_argument(
+        "--reasoning-effort",
+        "--effort",
+        dest="reasoning_effort",
+        default=None,
+        help="reasoning effort to ask for (off/default/none: the provider default)",
+    )
     p.add_argument("--temperature", type=float, default=None)
     p.add_argument("--price-input", type=float, default=None, help="USD per 1M tokens")
     p.add_argument("--price-output", type=float, default=None)
@@ -716,6 +722,7 @@ def _first_frame(args: argparse.Namespace) -> Any:
     if not workspace.is_dir():
         return None
     from karox6 import __version__, splash
+    from karox6.effort import parse_effort
 
     theme, legacy = _look(args, True)
     return splash.show(
@@ -725,6 +732,7 @@ def _first_frame(args: argparse.Namespace) -> Any:
         workspace=workspace,
         approval_mode=args.approve_dangerous,
         context_window=_initial_window(args),
+        effort=parse_effort(args.reasoning_effort) or "",
         theme=theme,
         legacy_glyphs=legacy,
     )
@@ -743,6 +751,7 @@ def _look(args: argparse.Namespace, color: bool) -> tuple[Any, bool]:
 async def _chat_async(args: argparse.Namespace, splash: Any = None) -> int:
     from karox6.chat_features import McpState
     from karox6.core.config import SessionConfig
+    from karox6.effort import parse_effort
     from karox6.settings import default_home
     from karox6.tui import (
         ChatApp,
@@ -887,6 +896,8 @@ async def _chat_async(args: argparse.Namespace, splash: Any = None) -> int:
                 home=home,
                 context_window=args.context_window,
                 context_limit=args.context_limit,
+                reasoning_effort=parse_effort(args.reasoning_effort),
+                model_efforts=getattr(args, "model_efforts", {}) or {},
                 # /skills and /NAME work before the session starts (the first message)
                 skills=_skills_on(args),
             ),
@@ -1051,6 +1062,13 @@ def _session_config(
     system_prompt = None
     if args.system_prompt_file:
         system_prompt = args.system_prompt_file.read_text(encoding="utf-8")
+    from karox6.effort import parse_effort, validate_effort
+
+    model_efforts = getattr(args, "model_efforts", {}) or {}
+    effort = parse_effort(args.reasoning_effort)
+    if effort is not None:
+        provider_name = args.provider or default_provider(args.model, args.base_url)
+        effort = validate_effort(effort, provider_name, args.model, model_efforts)
     return SessionConfig(
         model=args.model,
         provider_name=args.provider,
@@ -1064,7 +1082,8 @@ def _session_config(
         context_limit=args.context_limit,
         compact_at_tokens=args.compact_at,
         temperature=args.temperature,
-        reasoning_effort=args.reasoning_effort,
+        reasoning_effort=effort,
+        model_efforts=model_efforts,
         price=price,
         apply_patch=args.apply_patch,
         replay_reasoning=args.replay_reasoning,

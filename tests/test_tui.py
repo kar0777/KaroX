@@ -635,13 +635,38 @@ def test_replay_keeps_only_the_last_exchanges(tmp_path):
 
 
 def test_effort_command_changes_the_next_request(tmp_path):
-    term = FakeTerm(["/effort high", "first", "/effort bogus", "/effort off", "second", "/quit"])
+    lines = ["/effort", "/effort high", "first", "/effort max", "/effort off", "second", "/quit"]
+    term = FakeTerm(lines)
     app, provider = make_app(tmp_path, [Turn(text="one"), Turn(text="two")], term)
+    app.config.model_efforts["test"] = ("low", "medium", "high", "xhigh")
     asyncio.run(app.run())
     assert [r.reasoning_effort for r in provider.requests] == ["high", None]
-    assert "reasoning effort: high" in term.text
-    assert "usage: /effort [low|medium|high|xhigh|max|off]" in term.text
     assert "reasoning effort: provider default" in term.text
+    assert "allowed: low, medium, high, xhigh" in term.text
+    assert "reasoning effort: high" in term.text
+    assert "reasoning effort 'max' is not supported" in term.text
+    assert "off uses the provider default" in term.text
+    assert app.status_snapshot().effort == ""
+
+
+def test_effort_unknown_for_the_model_is_accepted_with_a_hint(tmp_path):
+    term = FakeTerm(["/effort cosmic", "first", "/quit"])
+    app, provider = make_app(tmp_path, [Turn(text="one")], term)
+    asyncio.run(app.run())
+    assert provider.requests[0].reasoning_effort == "cosmic"
+    assert "reasoning effort: cosmic" in term.text
+    assert "allowed: unknown for this provider/model" in term.text
+    assert "values are sent as typed" in term.text
+
+
+def test_switching_to_a_model_without_that_effort_uses_the_provider_default(tmp_path):
+    term = FakeTerm(["/effort high", "/model other", "first", "/quit"])
+    app, provider = make_app(tmp_path, [Turn(text="one")], term)
+    app.config.model_efforts.update({"test": ("low", "high"), "other": ("low",)})
+    asyncio.run(app.run())
+    assert provider.requests[0].reasoning_effort is None
+    assert "reasoning effort 'high' is not supported by other" in term.text
+    assert "using the provider default" in term.text
 
 
 def test_replay_shows_a_failed_command_as_failed(tmp_path):

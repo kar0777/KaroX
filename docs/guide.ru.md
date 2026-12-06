@@ -66,6 +66,11 @@ api_key_env = "DEEPSEEK_API_KEY"   # имя переменной, а не сам
 model = "qwen3-coder"
 base_url = "http://127.0.0.1:11434/v1"
 api_key_env = ""
+efforts = ["low", "medium", "high"]   # уровни, которые принимает модель профиля
+
+# Или укажите модель (точное имя или шаблон с *); правило работает и после /model:
+[models."deepseek-v4-1-flash-*"]
+efforts = ["low", "medium", "high", "xhigh"]
 ```
 
 В чате то же делает `/setup`, без правки файлов: выберите провайдера, вставьте ключ
@@ -77,9 +82,14 @@ api_key_env = ""
 список выбора: стрелки — перемещение, ввод — фильтр, Enter — выбрать, Esc — отмена;
 `/model ИМЯ|НОМЕР` переключает сразу, `/models [ТЕКСТ]` печатает модели провайдера.
 
-Ещё полезно: `reasoning_effort`, `temperature`, `context_window`, `max_output_tokens`,
-цены (`price_input`, `price_output`, `price_cached`, USD за 1M токенов; с ними видна
-стоимость и работает `--max-cost`).
+Ещё полезно: `reasoning_effort`, `efforts`, `temperature`, `context_window`,
+`max_output_tokens`, цены (`price_input`, `price_output`, `price_cached`, USD за 1M
+токенов; с ними видна стоимость и работает `--max-cost`). `efforts` — список уровней
+рассуждения, которые принимает модель: `/effort` без аргумента показывает текущее значение
+и этот список, а `/effort УРОВЕНЬ` или `karox run --effort УРОВЕНЬ` отклоняет уровень вне
+него. Если KaroX уровней модели не знает, он по-прежнему принимает значение как введено,
+о чём сообщает `/effort`; настроенный список важнее уровней, встроенных в адаптеры
+Anthropic и Gemini.
 
 `context_window` — сколько принимает модель; `context_limit` (по умолчанию 400000) —
 ваш рабочий бюджет. История сжимается у меньшего из двух, так что модель с окном 1M

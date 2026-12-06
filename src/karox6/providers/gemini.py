@@ -18,6 +18,9 @@ from karox6.providers.base import (
     is_empty,
 )
 
+EFFORT_LEVELS = ("low", "medium", "high", "max")
+_EFFORT_BUDGETS = {"low": 1024, "medium": 8192, "high": 24576, "max": -1}
+
 
 def _schema(value: Any) -> Any:
     if isinstance(value, dict):
@@ -95,9 +98,7 @@ class GeminiProvider(StreamProvider):
             config["maxOutputTokens"] = request.max_output_tokens
         if request.temperature is not None:
             config["temperature"] = request.temperature
-        budget = {"low": 1024, "medium": 8192, "high": 24576, "max": -1}.get(
-            request.reasoning_effort or ""
-        )
+        budget = _EFFORT_BUDGETS.get(request.reasoning_effort or "")
         if budget is not None:
             config["thinkingConfig"] = {"thinkingBudget": budget, "includeThoughts": True}
         if config:

@@ -26,6 +26,7 @@ class SessionConfig:
     compact_at_tokens: int | None = None  # default: derived from the effective window
     temperature: float | None = None
     reasoning_effort: str | None = None
+    model_efforts: dict[str, tuple[str, ...]] = field(default_factory=dict)
     price: Price | None = None
     apply_patch: bool = False
     replay_reasoning: str = "turn"  # all | turn | none

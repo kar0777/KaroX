@@ -38,6 +38,15 @@ def adaptive_thinking(model: str) -> bool:
     return (major, minor) >= (4, 6)
 
 
+def effort_levels(model: str) -> tuple[str, ...]:
+    """Canonical effort names this adapter can usefully send for ``model``."""
+    levels = ["low", "medium", "high"]
+    if adaptive_thinking(model) and not re.search(r"-4[-.]6(?!\d)", model.lower()):
+        levels.append("xhigh")  # 4.6 has no xhigh (HTTP 400); max it does have
+    levels.append("max")
+    return tuple(levels)
+
+
 @dataclass(slots=True)
 class AnthropicProvider(StreamProvider):
     name: str = "anthropic"
