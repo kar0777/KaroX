@@ -276,7 +276,11 @@ def test_inline_prompt_completion_refreshes_after_backspace(tmp_path):
 
             inp.send_text("b")
             for _ in range(500):
-                if buf.text == "/b" and buf.complete_state is not None:
+                if (
+                    buf.text == "/b"
+                    and buf.complete_state is not None
+                    and [c.text for c in buf.complete_state.completions] == ["/bridge"]
+                ):
                     break
                 await asyncio.sleep(0.01)
             assert buf.complete_state is not None
