@@ -247,7 +247,11 @@ def test_keys_typed_under_the_first_frame_stay_as_typed():
         with pytest.raises(BlockingIOError):  # nothing was echoed over the frame
             os.read(master, 64)
         restore()
-        assert termios.tcgetattr(slave) == found
+        restored = termios.tcgetattr(slave)
+        pendin = getattr(termios, "PENDIN", 0)  # macOS marks pending input after a mode switch
+        restored[3] &= ~pendin
+        found[3] &= ~pendin
+        assert restored == found
     finally:
         os.close(master)
         os.close(slave)

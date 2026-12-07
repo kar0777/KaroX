@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 import re
 import sys
 import threading
@@ -82,6 +83,24 @@ async def eventually(predicate: Callable[[], bool], timeout: float = 3.0) -> Non
     async with asyncio.timeout(timeout):
         while not predicate():
             await asyncio.sleep(0.01)
+
+
+async def send_terminal_text(keys, text: str) -> None:
+    if sys.platform == "win32":
+        keys.send_text(text)
+        return
+    fd = keys.pipe.write_fd
+    os.set_blocking(fd, False)
+    data = memoryview(text.encode("utf-8"))
+    while data:
+        try:
+            written = os.write(fd, data)
+        except BlockingIOError:
+            written = 0
+        if written:
+            data = data[written:]
+        else:
+            await asyncio.sleep(0.001)
 
 
 def rendered_rows(ui: FullScreenTui) -> list[str]:
@@ -1281,7 +1300,7 @@ def test_a_long_paste_shows_one_placeholder_and_sends_everything(tmp_path: Path)
                 await eventually(lambda: ui.mode == "prompt")
 
                 t0 = time.perf_counter()
-                keys.send_text("see this \x1b[200~" + data + "\x1b[201~")
+                await send_terminal_text(keys, "see this \x1b[200~" + data + "\x1b[201~")
                 await eventually(
                     lambda: ui.input_buffer.text.startswith("see this [pasted 5,000 lines")
                 )
@@ -1297,7 +1316,7 @@ def test_a_long_paste_shows_one_placeholder_and_sends_everything(tmp_path: Path)
                 assert "[pasted 5,000 lines" in ui.transcript.plain_text  # compact echo
 
                 # The placeholder is just text: typing around it and deleting works.
-                keys.send_text("\x1b[200~" + data + "\x1b[201~")
+                await send_terminal_text(keys, "\x1b[200~" + data + "\x1b[201~")
                 await eventually(lambda: "[pasted" in ui.input_buffer.text)
                 buf = ui.input_buffer
                 buf.cursor_position = len(buf.text)
@@ -1336,7 +1355,7 @@ def test_a_paste_over_two_mb_asks_before_it_sends(tmp_path: Path) -> None:
             async with ui:
                 running = asyncio.create_task(app.run())
                 await eventually(lambda: ui.mode == "prompt")
-                keys.send_text("\x1b[200~" + data + "\x1b[201~")
+                await send_terminal_text(keys, "\x1b[200~" + data + "\x1b[201~")
                 # the parser collects the whole 2 MB before the placeholder shows
                 await eventually(lambda: "[pasted" in ui.input_buffer.text, timeout=10)
                 keys.send_text("\r")
@@ -1357,7 +1376,7 @@ def test_a_paste_over_two_mb_asks_before_it_sends(tmp_path: Path) -> None:
 def test_ctrl_v_pastes_clipboard_text_and_an_image_only_clipboard_attaches(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from karox6 import clipboard
+    from karox6 import clipboard, tui_app
 
     clip: dict[str, object] = {"text": "clipboard text here", "image": False}
     monkeypatch.setattr(clipboard, "grab_text", lambda: clip["text"])  # type: ignore[return-value]
@@ -1399,6 +1418,7 @@ def test_ctrl_v_pastes_clipboard_text_and_an_image_only_clipboard_attaches(
                 assert len(provider.requests[1].messages[-1].images) == 1
 
                 # A Windows Terminal sends an empty bracketed paste for the same.
+                monkeypatch.setattr(tui_app, "_windows_terminal", lambda: True)
                 keys.send_text("\x1b[200~\x1b[201~")
                 await eventually(lambda: len(app.pending_images) == 1)
                 await eventually(

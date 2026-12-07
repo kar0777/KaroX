@@ -692,10 +692,12 @@ def test_ctrl_v_pastes_clipboard_text_and_attaches_pictures(launch: Launcher) ->
     assert chat.last_user_message() == "text off the clipboard"
     # A clipboard with a picture but no text attaches it instead. Windows Terminal
     # sends nothing at all for Ctrl+V then, so an empty bracketed paste is how the
-    # ask arrives; Ctrl+V itself asks the same way. One of each here.
+    # ask arrives there; on POSIX an empty paste is just empty and Ctrl+V asks.
     (clip / "text").unlink()
     (clip / "image.png").write_bytes(encode_png(4, 3, bytes([10, 200, 30]) * 12))
     t.send("\x1b[200~\x1b[201~")
+    if sys.platform != "win32":
+        t.send("\x16")
     t.wait("[picture 1: 4x3 PNG, ")
     t.send("\x16")
     t.wait("[picture 2: 4x3 PNG, ")
@@ -884,7 +886,7 @@ def test_tool_output_is_folded_and_ctrl_o_unfolds_it(launch: Launcher) -> None:
     # The long command wraps at word boundaries; joining the screen rows may lose the
     # space the wrap replaced.
     joined = "".join(t.lines())
-    assert re.search(r"● bash .*python.* ? ?✓ ?exit 0 · row 5 · [0-9.]+s", joined)
+    assert re.search(r"● bash .*python.* ? ?✓ ?exit 0 ?· ?row 5 ?· ?[0-9.]+s", joined)
     t.send("\x0f")  # Ctrl+O
     t.wait("└ row 0")
     assert all(f"    row {i}" in t.text() for i in range(1, 6))
