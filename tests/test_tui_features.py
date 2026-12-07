@@ -265,8 +265,9 @@ def test_inline_prompt_completion_refreshes_after_backspace(tmp_path):
             buf = sess.default_buffer
 
             inp.send_text("/")
-            for _ in range(100):
-                if buf.complete_state is not None:
+            # completions arrive asynchronously: the state can exist while still empty
+            for _ in range(500):
+                if buf.complete_state is not None and len(buf.complete_state.completions) > 10:
                     break
                 await asyncio.sleep(0.01)
             assert buf.complete_state is not None
@@ -274,7 +275,7 @@ def test_inline_prompt_completion_refreshes_after_backspace(tmp_path):
             assert full_count > 10
 
             inp.send_text("b")
-            for _ in range(100):
+            for _ in range(500):
                 if buf.text == "/b" and buf.complete_state is not None:
                     break
                 await asyncio.sleep(0.01)
@@ -282,7 +283,7 @@ def test_inline_prompt_completion_refreshes_after_backspace(tmp_path):
             assert [c.text for c in buf.complete_state.completions] == ["/bridge"]
 
             inp.send_text("\x7f")
-            for _ in range(100):
+            for _ in range(500):
                 if (
                     buf.text == "/"
                     and buf.complete_state is not None
