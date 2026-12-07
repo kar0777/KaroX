@@ -167,3 +167,84 @@ def test_switching_models_forgets_what_the_old_one_taught(tmp_path):
     assert session.messages[1].extra == {}
     assert session.messages[1].tool_calls[0].extra == {}
     assert [m.role for m in session.messages] == ["user", "assistant"]  # history stays
+
+
+def test_review_sees_committed_changes_and_diffs_against_start_head(tmp_path):
+    import shlex
+    import sys
+
+    ws = repo(tmp_path)
+    py = shlex.quote(sys.executable.replace("\\", "/"))
+    cmd = (
+        f"{py} -c "
+        + shlex.quote("from pathlib import Path; Path('base.txt').write_text('updated\\n')")
+        + '; git add base.txt; git commit -qm "update base"'
+    )
+    provider = ScriptedProvider(
+        [
+            Turn(calls=[("bash", {"command": cmd})]),
+            Turn(text="done"),
+            Turn(text="checked 1 requirement, 0 findings"),
+        ]
+    )
+    config = SessionConfig(model="m", workspace=ws, home=tmp_path / "home", review=True)
+    events = run(Session(config, provider), "Update base.txt to updated.")
+    assert events[-1].status == "completed"
+    # Review must run (request index 2) and see both the changed file and its diff vs start HEAD.
+    assert len(provider.requests) == 3
+    review_user = next(m for m in provider.requests[2].messages if m.role == "user")
+    assert "- base.txt" in review_user.content
+    assert "-base" in review_user.content
+    assert "+updated" in review_user.content
+
+
+def test_review_git_diff_after_commit_rename_delete_unborn_and_nongit(tmp_path):
+    from karox6.core.review import git_diff
+    from karox6.tools.files import FileTracker
+
+    # 1. Edit, rename, delete + commit against start HEAD
+    ws = repo(tmp_path)
+    (ws / "keep.py").write_text("old_val = 1\n", encoding="utf-8")
+    (ws / "move.py").write_text("def moved():\n    return 1\n", encoding="utf-8")
+    git(ws, "add", ".")
+    git(ws, "commit", "-qm", "add files")
+
+    tracker = FileTracker(ws)
+    (ws / "keep.py").write_text("old_val = 2\n", encoding="utf-8")
+    git(ws, "mv", "move.py", "moved.py")
+    git(ws, "rm", "-q", "base.txt")
+    git(ws, "add", "keep.py")
+    git(ws, "commit", "-qm", "edit rename delete")
+
+    files = tracker.changed_files()
+    assert files == ["base.txt", "keep.py", "move.py", "moved.py"]
+    diff = git_diff(ws, files, base=tracker.git_base)
+    assert "-old_val = 1" in diff
+    assert "+old_val = 2" in diff
+    assert "-base" in diff
+    assert "rename from move.py" in diff
+    assert "rename to moved.py" in diff
+    # Pure 100% rename must not be duplicated as a brand-new /dev/null file.
+    assert "+++ b/moved.py" not in diff
+
+    # 2. Repo with no commits at start -> first commit is visible in diff
+    unborn = tmp_path / "unborn"
+    unborn.mkdir()
+    git(unborn, "init", "-q")
+    git(unborn, "config", "user.email", "t@example.com")
+    git(unborn, "config", "user.name", "t")
+    unborn_tracker = FileTracker(unborn)
+    (unborn / "fresh.py").write_text("hello = 1\n", encoding="utf-8")
+    git(unborn, "add", "fresh.py")
+    git(unborn, "commit", "-qm", "init")
+    unborn_files = unborn_tracker.changed_files()
+    assert unborn_files == ["fresh.py"]
+    unborn_diff = git_diff(unborn, unborn_files, base=unborn_tracker.git_base)
+    assert "+hello = 1" in unborn_diff
+
+    # 3. Non-git directory returns empty diff without crashing
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "a.py").write_text("x = 1\n", encoding="utf-8")
+    plain_tracker = FileTracker(plain)
+    assert git_diff(plain, ["a.py"], base=plain_tracker.git_base) == ""

@@ -177,19 +177,44 @@ def review_prompt(user_turns: list[str], diff: str, files: list[str]) -> str:
     return f"# Task\n\n{task}\n\n# Changed files\n\n{listed}\n\n# Change\n\n```diff\n{body}\n```"
 
 
-def git_diff(workspace: Path, files: list[str]) -> str:
-    """The change as a diff: tracked files against HEAD, new files in full."""
+def _empty_tree(workspace: Path, env: dict[str, str]) -> str | None:
+    try:
+        proc = subprocess.run(
+            ["git", "-c", "core.fsmonitor=false", "hash-object", "-t", "tree", "--stdin"],
+            cwd=workspace,
+            env=env,
+            input=b"",
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    oid = proc.stdout.decode("ascii", "replace").strip()
+    return oid if proc.returncode == 0 and oid else None
+
+
+def git_diff(workspace: Path, files: list[str], base: str | None = "HEAD") -> str:
+    """The change as a diff: tracked files against ``base`` (default HEAD; None means
+    an empty tree for a repo that had no commits at start), new files in full."""
+    if not files:
+        return ""
     env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"}
+    ref = _empty_tree(workspace, env) if base is None else base
+    if not ref:
+        return ""
     try:
         tracked = subprocess.run(
             [
                 "git",
                 "-c",
                 "core.fsmonitor=false",
+                "-c",
+                "core.quotePath=false",
                 "diff",
                 "--no-ext-diff",
                 "--no-textconv",
-                "HEAD",
+                ref,
                 "--",
                 *files,
             ],
@@ -209,6 +234,8 @@ def git_diff(workspace: Path, files: list[str]) -> str:
     for line in text.splitlines():
         if line.startswith("+++ b/"):
             shown.add(line[6:])
+        elif line.startswith("rename to "):
+            shown.add(line[10:])
     for rel in files:
         path = workspace / rel
         if rel in shown or not path.is_file() or path.stat().st_size > 200_000:

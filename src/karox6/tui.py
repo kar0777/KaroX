@@ -2216,7 +2216,7 @@ class ChatApp:
         from karox6.mcp.runs import git_diff
 
         workspace = self.session.workspace
-        text, untracked = await asyncio.to_thread(git_diff, workspace)
+        text, untracked = await asyncio.to_thread(git_diff, workspace, self.session.files.git_base)
         if text is None and self._first_snapshot is not None:
             # no git repository: the session's own snapshots (the ones /undo uses) know
             # what the workspace looked like before this session's first turn

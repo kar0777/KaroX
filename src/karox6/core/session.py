@@ -1249,7 +1249,7 @@ class Session:
         dirty = await asyncio.to_thread(_git_dirty, self.workspace)
         guard = Guard(self.workspace)
         await asyncio.to_thread(guard.save, files, dirty)
-        diff = await asyncio.to_thread(git_diff, self.workspace, files)
+        diff = await asyncio.to_thread(git_diff, self.workspace, files, self.files.git_base)
         prompt = review_prompt([m.content for m in _user_turns(self.messages)], diff, files)
         reporter = FindingTool()
         cfg = self.config

@@ -298,7 +298,7 @@ class RunManager:
     async def diff(self, run_id: str, *, max_chars: int = DIFF_CAP) -> dict[str, Any]:
         run = self.get(run_id)
         workspace = run.session.workspace
-        text, untracked = await asyncio.to_thread(git_diff, workspace)
+        text, untracked = await asyncio.to_thread(git_diff, workspace, run.session.files.git_base)
         if text is None:
             changed = await asyncio.to_thread(run.session.files.changed_files)
             return {
@@ -437,11 +437,13 @@ class RunManager:
             run.notify()
 
 
-def git_diff(workspace: Path) -> tuple[str | None, list[str]]:
-    def git(*args: str) -> subprocess.CompletedProcess[str]:
+def git_diff(workspace: Path, base: str | None = "HEAD") -> tuple[str | None, list[str]]:
+    def git(*args: str, input_text: str | None = None) -> subprocess.CompletedProcess[str]:
+        # never inherit stdin (the stdio MCP pipe): DEVNULL, or the given input
         return subprocess.run(
             ["git", "-C", str(workspace), *args],
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL if input_text is None else None,
+            input=input_text,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -456,7 +458,11 @@ def git_diff(workspace: Path) -> tuple[str | None, list[str]]:
         return None, []
     if inside.returncode != 0 or inside.stdout.strip() != "true":
         return None, []
-    diff = git("diff", "HEAD", "--no-color", "--", ".")
+    ref = base
+    if ref is None:
+        empty = git("hash-object", "-t", "tree", "--stdin", input_text="")
+        ref = empty.stdout.strip() if empty.returncode == 0 and empty.stdout.strip() else "HEAD"
+    diff = git("diff", ref, "--no-color", "--", ".")
     if diff.returncode != 0:  # no commits yet
         diff = git("diff", "--no-color", "--", ".")
     # -z: names as they are (core.quotePath would print "Ж.txt" as "\320\226.txt").

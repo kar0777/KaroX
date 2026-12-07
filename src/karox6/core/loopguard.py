@@ -440,16 +440,20 @@ class _EntryState:
     blob: str | None = None
 
 
-def _parse_porcelain_v2(data: bytes) -> list[_StatusItem]:
+def _parse_porcelain_v2(data: bytes) -> tuple[list[_StatusItem], str | None]:
     tokens = data.decode("utf-8", "replace").split("\0")
     items: list[_StatusItem] = []
+    head: str | None = None
     i = 0
     while i < len(tokens):
         entry = tokens[i]
         i += 1
         if not entry:
             continue
-        if entry.startswith("1 "):
+        if entry.startswith("# branch.oid "):
+            oid = entry[len("# branch.oid ") :].strip()
+            head = None if not oid or oid == "(initial)" else oid
+        elif entry.startswith("1 "):
             parts = entry.split(" ", 8)
             if len(parts) == 9:
                 _, xy, sub, _mH, _mI, _mW, hH, hI, path = parts
@@ -468,7 +472,7 @@ def _parse_porcelain_v2(data: bytes) -> list[_StatusItem]:
                 items.append(_StatusItem(path, True, xy, sub, h1, h2))
         elif entry.startswith("? "):
             items.append(_StatusItem(entry[2:], False, "??", "N...", "", ""))
-    return items
+    return items, head
 
 
 def _stat_entry(root: Path, rel: str, item: _StatusItem, *, hash_content: bool) -> _EntryState:
@@ -517,11 +521,11 @@ def _git_snapshot(
     *,
     prefix: str = "",
     depth: int = 0,
-) -> dict[str, _EntryState] | None:
-    proc = _run_git(root, "status", "--porcelain=v2", "-z", "--untracked-files=all")
+) -> tuple[dict[str, _EntryState], str | None] | None:
+    proc = _run_git(root, "status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all")
     if proc is None or proc.returncode != 0:
         return None
-    items = _parse_porcelain_v2(proc.stdout)
+    items, head = _parse_porcelain_v2(proc.stdout)
     untracked_count = sum(1 for it in items if not it.tracked)
     hash_untracked = untracked_count <= _MAX_UNTRACKED_CONTENT_HASH
     entries: dict[str, _EntryState] = {}
@@ -535,8 +539,9 @@ def _git_snapshot(
             sub_commit = len(item.sub) >= 2 and item.sub[1] == "C"
             child_entries: dict[str, _EntryState] | None = None
             if sub_dirty:
-                child_entries = _git_snapshot(root / rel, ignore, prefix=full_rel, depth=depth + 1)
-                if child_entries:
+                child_snap = _git_snapshot(root / rel, ignore, prefix=full_rel, depth=depth + 1)
+                if child_snap is not None:
+                    child_entries = child_snap[0]
                     entries.update(child_entries)
             if sub_commit or (not sub_dirty) or (child_entries is None):
                 sub_head = _run_git(root / rel, "rev-parse", "HEAD") if sub_commit else None
@@ -562,12 +567,69 @@ def _git_snapshot(
             item,
             hash_content=item.tracked or hash_untracked,
         )
-    return entries
+    return entries, head
 
 
-def _hash_snapshot(entries: dict[str, _EntryState]) -> str:
+def _git_committed_changes(
+    root: Path,
+    start_head: str | None,
+    current_head: str | None,
+    ignore: tuple[str, ...],
+) -> dict[str, bool] | None:
+    """Committed paths changed between ``start_head`` and ``current_head``.
+
+    Maps normalized path -> whether the path existed in ``start_head``. Returns ``{}``
+    without invoking git when HEAD has not moved (or is unborn now), and ``None`` on error.
+    """
+    if current_head == start_head or current_head is None:
+        return {}
+    if start_head is None:
+        proc = _run_git(root, "ls-tree", "-r", "--name-only", "-z", current_head)
+        if proc is None or proc.returncode != 0:
+            return None
+        out: dict[str, bool] = {}
+        for raw in proc.stdout.decode("utf-8", "replace").split("\0"):
+            rel = _norm_path(raw)
+            if rel and not _is_ignored(rel, ignore):
+                out[rel] = False
+        return out
+    proc = _run_git(root, "diff", "--name-status", "--no-renames", "-z", start_head, current_head)
+    if proc is None or proc.returncode != 0:
+        return None
+    tokens = proc.stdout.decode("utf-8", "replace").split("\0")
+    out = {}
+    i = 0
+    while i < len(tokens):
+        status = tokens[i]
+        i += 1
+        if not status:
+            continue
+        code = status[0]
+        if code in ("R", "C"):
+            if i + 1 >= len(tokens):
+                break
+            old_rel = _norm_path(tokens[i])
+            new_rel = _norm_path(tokens[i + 1])
+            i += 2
+            if code == "R" and old_rel and not _is_ignored(old_rel, ignore):
+                out[old_rel] = True
+            if new_rel and not _is_ignored(new_rel, ignore):
+                out[new_rel] = out.get(new_rel, False)
+        else:
+            if i >= len(tokens):
+                break
+            rel = _norm_path(tokens[i])
+            i += 1
+            if rel and not _is_ignored(rel, ignore):
+                out[rel] = code != "A"
+    return out
+
+
+def _hash_snapshot(entries: dict[str, _EntryState], head: str | None = None) -> str:
     hasher = hashlib.sha256()
     hasher.update(b"git\0")
+    hasher.update((head or "").encode("ascii", "replace"))
+    hasher.update(b"\0")
     for path in sorted(entries):
         e = entries[path]
         hasher.update(path.encode("utf-8", "replace"))
@@ -623,25 +685,30 @@ class WorkspaceMonitor:
     fallback_files: Callable[[], list[str]] | None = None
     in_git: bool = False
     disabled: bool = False
+    start_head: str | None = None
     _start_snapshot: dict[str, _EntryState] | None = None
     _last_hash: str = ""
 
     def initialize(self) -> str:
         """Capture the run-start baseline (one git call; decides ``in_git`` once)."""
         try:
-            snap = _git_snapshot(self.workspace, self.ignore)
+            snap_result = _git_snapshot(self.workspace, self.ignore)
         except subprocess.TimeoutExpired:
             self.in_git = True
             self.disabled = True
+            self.start_head = None
             self._start_snapshot = None
             self._last_hash = ""
             return self._last_hash
-        if snap is not None:
+        if snap_result is not None:
+            snap, head = snap_result
             self.in_git = True
+            self.start_head = head
             self._start_snapshot = snap
-            self._last_hash = _hash_snapshot(snap)
+            self._last_hash = _hash_snapshot(snap, head)
             return self._last_hash
         self.in_git = False
+        self.start_head = None
         self._start_snapshot = None
         self._last_hash = _hash_nogit(self.workspace, self.ignore, self.fallback_files)
         return self._last_hash
@@ -654,13 +721,14 @@ class WorkspaceMonitor:
             self._last_hash = _hash_nogit(self.workspace, self.ignore, self.fallback_files)
             return self._last_hash
         try:
-            snap = _git_snapshot(self.workspace, self.ignore)
+            snap_result = _git_snapshot(self.workspace, self.ignore)
         except subprocess.TimeoutExpired:
             self.disabled = True
             return self._last_hash
-        if snap is None:
+        if snap_result is None:
             return self._last_hash
-        self._last_hash = _hash_snapshot(snap)
+        snap, head = snap_result
+        self._last_hash = _hash_snapshot(snap, head)
         return self._last_hash
 
     def changes_since_start(self) -> GitChangeSummary | None:
@@ -668,23 +736,36 @@ class WorkspaceMonitor:
         if self.disabled or not self.in_git or self._start_snapshot is None:
             return None
         try:
-            now = _git_snapshot(self.workspace, self.ignore)
+            snap_result = _git_snapshot(self.workspace, self.ignore)
+            if snap_result is None:
+                return None
+            now, head = snap_result
+            committed = _git_committed_changes(self.workspace, self.start_head, head, self.ignore)
         except subprocess.TimeoutExpired:
             self.disabled = True
             return None
-        if now is None:
-            return None
-        changed = sorted(
+        if committed is None:
+            committed = {}
+        changed_set = {
             path
             for path, entry in now.items()
             if _entry_changed(self._start_snapshot.get(path), entry)
-        )
+        }
+        changed_set |= set(committed)
+        changed = sorted(changed_set)
         if not changed:
             return None
         modified_tests = [
             path
             for path in changed
             if is_test_file(path)
-            and ((now[path].tracked and now[path].existed_in_head) or path in self._start_snapshot)
+            and (
+                path in self._start_snapshot
+                or (
+                    committed[path]
+                    if path in committed
+                    else (now[path].tracked and now[path].existed_in_head)
+                )
+            )
         ]
         return GitChangeSummary(changed=changed, modified_tests=modified_tests)

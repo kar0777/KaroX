@@ -1236,3 +1236,158 @@ def test_flags_defaults_and_cli_config_switchable(
     )
     assert args_override.finish_gate is False
     assert args_override.progress_guard is True
+
+
+# -- commit tracking (HEAD movement during run) -------------------------------------------
+
+
+@needs_git
+def test_commit_tracking_edit_and_commit_stays_visible(tmp_path: Path) -> None:
+    ws = make_repo(tmp_path)
+    monitor = WorkspaceMonitor(ws)
+    h0 = monitor.initialize()
+    tracker = FileTracker(ws)
+
+    (ws / "app.py").write_text("def f():\n    return 2\n", encoding="utf-8")
+    git(ws, "add", "app.py")
+    git(ws, "commit", "-qm", "edit app")
+
+    assert monitor.diff_hash() != h0
+    changes = monitor.changes_since_start()
+    assert changes is not None
+    assert changes.changed == ["app.py"]
+    assert changes.modified_tests == []
+    assert tracker.changed_files() == ["app.py"]
+
+    # Editing and committing an existing test file marks it in modified_tests.
+    (ws / "tests" / "test_app.py").write_text("assert 1 == 1\n", encoding="utf-8")
+    git(ws, "add", "tests/test_app.py")
+    git(ws, "commit", "-qm", "edit test")
+    changes2 = monitor.changes_since_start()
+    assert changes2 is not None
+    assert changes2.changed == ["app.py", "tests/test_app.py"]
+    assert changes2.modified_tests == ["tests/test_app.py"]
+    assert tracker.changed_files() == ["app.py", "tests/test_app.py"]
+
+    # A brand-new test file committed and edited again stays out of modified_tests.
+    (ws / "tests" / "test_new.py").write_text("assert True\n", encoding="utf-8")
+    git(ws, "add", "tests/test_new.py")
+    git(ws, "commit", "-qm", "add new test")
+    (ws / "tests" / "test_new.py").write_text("assert 2 == 2\n", encoding="utf-8")
+    changes3 = monitor.changes_since_start()
+    assert changes3 is not None
+    assert changes3.changed == ["app.py", "tests/test_app.py", "tests/test_new.py"]
+    assert changes3.modified_tests == ["tests/test_app.py"]
+    assert tracker.changed_files() == ["app.py", "tests/test_app.py", "tests/test_new.py"]
+
+
+@needs_git
+def test_commit_tracking_dirty_at_start_untouched_stays_excluded(tmp_path: Path) -> None:
+    ws = make_repo(
+        tmp_path,
+        files={
+            "app.py": "x = 1\n",
+            "dirty.py": "d = 1\n",
+            "tests/test_app.py": "assert True\n",
+        },
+    )
+    # Pre-existing uncommitted edits before session start.
+    (ws / "dirty.py").write_text("d = 2\n", encoding="utf-8")
+    (ws / "note.txt").write_text("user note\n", encoding="utf-8")
+
+    monitor = WorkspaceMonitor(ws)
+    monitor.initialize()
+    tracker = FileTracker(ws)
+
+    # Agent edits and commits app.py without touching dirty.py or note.txt.
+    (ws / "app.py").write_text("x = 2\n", encoding="utf-8")
+    git(ws, "add", "app.py")
+    git(ws, "commit", "-qm", "edit app")
+
+    changes = monitor.changes_since_start()
+    assert changes is not None
+    assert changes.changed == ["app.py"]
+    assert changes.modified_tests == []
+    assert tracker.changed_files() == ["app.py"]
+
+    # Once dirty.py is edited again and committed, it becomes visible.
+    (ws / "dirty.py").write_text("d = 3\n", encoding="utf-8")
+    git(ws, "add", "dirty.py")
+    git(ws, "commit", "-qm", "edit dirty")
+
+    changes2 = monitor.changes_since_start()
+    assert changes2 is not None
+    assert changes2.changed == ["app.py", "dirty.py"]
+    assert tracker.changed_files() == ["app.py", "dirty.py"]
+
+
+@needs_git
+def test_commit_tracking_rename_and_delete_after_commit(tmp_path: Path) -> None:
+    ws = make_repo(
+        tmp_path,
+        files={
+            "old.py": "def helper():\n    return 42\n",
+            "drop.py": "obsolete = True\n",
+            "tests/test_old.py": "assert True\n",
+        },
+    )
+    monitor = WorkspaceMonitor(ws)
+    monitor.initialize()
+    tracker = FileTracker(ws)
+
+    git(ws, "mv", "old.py", "renamed.py")
+    git(ws, "rm", "-q", "drop.py")
+    git(ws, "rm", "-q", "tests/test_old.py")
+    git(ws, "commit", "-qm", "rename and delete")
+
+    expected = ["drop.py", "old.py", "renamed.py", "tests/test_old.py"]
+    changes = monitor.changes_since_start()
+    assert changes is not None
+    assert changes.changed == expected
+    assert changes.modified_tests == ["tests/test_old.py"]
+    assert tracker.changed_files() == expected
+
+
+@needs_git
+def test_commit_tracking_repo_with_no_commits_at_start(tmp_path: Path) -> None:
+    ws = tmp_path / "unborn"
+    ws.mkdir()
+    git(ws, "init", "-q")
+    git(ws, "config", "user.email", "t@example.com")
+    git(ws, "config", "user.name", "t")
+    (ws / "pre.txt").write_text("preexisting\n", encoding="utf-8")
+
+    monitor = WorkspaceMonitor(ws)
+    h0 = monitor.initialize()
+    tracker = FileTracker(ws)
+    assert monitor.in_git is True
+    assert monitor.changes_since_start() is None
+    assert tracker.changed_files() == []
+
+    (ws / "first.py").write_text("a = 1\n", encoding="utf-8")
+    git(ws, "add", "first.py")
+    git(ws, "commit", "-qm", "initial commit")
+
+    assert monitor.diff_hash() != h0
+    changes = monitor.changes_since_start()
+    assert changes is not None
+    assert changes.changed == ["first.py"]
+    assert changes.modified_tests == []
+    assert tracker.changed_files() == ["first.py"]
+
+
+def test_commit_tracking_non_git_directory(tmp_path: Path) -> None:
+    ws = tmp_path / "plain"
+    ws.mkdir()
+    tracker = FileTracker(ws)
+    monitor = WorkspaceMonitor(ws, fallback_files=tracker.changed_files)
+    h0 = monitor.initialize()
+    assert monitor.in_git is False
+    assert monitor.changes_since_start() is None
+    assert tracker.changed_files() == []
+
+    (ws / "a.py").write_text("x = 1\n", encoding="utf-8")
+    tracker.record_write(ws / "a.py")
+    assert tracker.changed_files() == ["a.py"]
+    assert monitor.diff_hash() != h0
+    assert monitor.changes_since_start() is None

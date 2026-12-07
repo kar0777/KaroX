@@ -27,9 +27,22 @@ class FileTracker:
     _read: set[str] = field(default_factory=set)
     _written: set[str] = field(default_factory=set)
     _git_baseline: set[str] | None = None
+    _in_git: bool = False
+    start_head: str | None = None
 
     def __post_init__(self) -> None:
-        self._git_baseline = _git_dirty(self.workspace)
+        status = _git_status(self.workspace)
+        if status is not None:
+            self._in_git = True
+            self._git_baseline, self.start_head = status
+
+    @property
+    def git_base(self) -> str | None:
+        """Git revision to diff against: start HEAD in a git repo (None if unborn at
+        start), or ``'HEAD'`` outside git."""
+        if not self._in_git:
+            return "HEAD"
+        return self.start_head
 
     @staticmethod
     def _key(path: Path) -> str:
@@ -86,12 +99,15 @@ class FileTracker:
     def changed_files(self) -> list[str]:
         """Workspace-relative paths changed during the session (sorted)."""
         out: set[str] = set()
-        now = _git_dirty(self.workspace)
-        if now is not None:
+        status = _git_status(self.workspace)
+        if status is not None:
+            now, head = status
             baseline = self._git_baseline or set()
             out |= now - baseline
             # A file that was already dirty and was written by a tool also counts.
             out |= {p for p in now & baseline if self._was_written(p)}
+            if self._in_git and head != self.start_head:
+                out |= _git_committed(self.workspace, self.start_head, head)
         for raw in self._written:
             path = Path(raw)
             try:
@@ -123,12 +139,23 @@ def is_generated(path: str) -> bool:
     return path.endswith((".pyc", ".pyo")) or any(part in GENERATED_DIRS for part in parts)
 
 
-def _git_dirty(workspace: Path) -> set[str] | None:
-    """Paths git reports as modified/added/deleted/untracked, or None outside a repo."""
+def _git_status(workspace: Path) -> tuple[set[str], str | None] | None:
+    """Return ``(dirty_paths, head_oid)`` (``head_oid`` is None before the first commit),
+    or ``None`` outside a git repository or on error."""
     try:
         proc = subprocess.run(
-            ["git", "status", "--porcelain=v1", "-z", "--untracked-files=all"],
+            [
+                "git",
+                "-c",
+                "core.fsmonitor=false",
+                "status",
+                "--porcelain=v2",
+                "--branch",
+                "-z",
+                "--untracked-files=all",
+            ],
             cwd=workspace,
+            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"},
             stdin=subprocess.DEVNULL,
             capture_output=True,
             timeout=20,
@@ -138,17 +165,87 @@ def _git_dirty(workspace: Path) -> set[str] | None:
         return None
     if proc.returncode != 0:
         return None
-    entries = proc.stdout.decode("utf-8", "replace").split("\0")
+    tokens = proc.stdout.decode("utf-8", "replace").split("\0")
     out: set[str] = set()
-    skip_next = False
-    for entry in entries:
-        if skip_next:
-            skip_next = False
+    head: str | None = None
+    i = 0
+    while i < len(tokens):
+        entry = tokens[i]
+        i += 1
+        if not entry:
             continue
-        if len(entry) < 4:
-            continue
-        status, path = entry[:2], entry[3:]
-        out.add(path)
-        if status[0] in "RC":  # rename/copy: the next entry is the source path
-            skip_next = True
-    return out
+        if entry.startswith("# branch.oid "):
+            oid = entry[len("# branch.oid ") :].strip()
+            head = None if not oid or oid == "(initial)" else oid
+        elif entry.startswith("1 "):
+            parts = entry.split(" ", 8)
+            if len(parts) == 9:
+                out.add(parts[8])
+        elif entry.startswith("2 "):
+            parts = entry.split(" ", 9)
+            orig = tokens[i] if i < len(tokens) else ""
+            if i < len(tokens):
+                i += 1
+            if len(parts) == 10:
+                out.add(parts[9])
+            if orig:
+                out.add(orig)
+        elif entry.startswith("u "):
+            parts = entry.split(" ", 10)
+            if len(parts) == 11:
+                out.add(parts[10])
+        elif entry.startswith("? "):
+            out.add(entry[2:])
+    return out, head
+
+
+def _git_dirty(workspace: Path) -> set[str] | None:
+    """Paths git reports as modified/added/deleted/untracked, or None outside a repo."""
+    status = _git_status(workspace)
+    return None if status is None else status[0]
+
+
+def _git_committed(workspace: Path, start_head: str | None, current_head: str | None) -> set[str]:
+    """Paths changed in commits between ``start_head`` and ``current_head``."""
+    if current_head == start_head or current_head is None:
+        return set()
+    if start_head is None:
+        cmd = [
+            "git",
+            "-c",
+            "core.fsmonitor=false",
+            "ls-tree",
+            "-r",
+            "--name-only",
+            "-z",
+            current_head,
+        ]
+    else:
+        cmd = [
+            "git",
+            "-c",
+            "core.fsmonitor=false",
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--name-only",
+            "--no-renames",
+            "-z",
+            start_head,
+            current_head,
+        ]
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=workspace,
+            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"},
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=20,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    if proc.returncode != 0:
+        return set()
+    return {p for p in proc.stdout.decode("utf-8", "replace").split("\0") if p}
