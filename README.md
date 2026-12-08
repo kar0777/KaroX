@@ -114,13 +114,13 @@ karox mcp                          # serve KaroX to MCP clients over stdio
 
 ### Live leaderboard
 
-*Updated automatically from 10 complete benchmark runs (December 2026): real GitHub and Terminal-Bench-style tasks, hidden tests, 3 attempts per task, same free model and gateway for every CLI. Only runs where every CLI finished the same number of attempts without provider rate limiting are counted.*
+*Updated automatically from 11 complete benchmark runs (December 2026): real GitHub and Terminal-Bench-style tasks, hidden tests, 3 attempts per task, same free model and gateway for every CLI. Only runs where every CLI finished the same number of attempts without provider rate limiting are counted.*
 
 | # | CLI | solved | solve rate | agent time per attempt |
 |---:|---|---:|---:|---:|
-| 1 | **KaroX 6** | 996/1434 | 69.5% | 13.7 min |
-| 2 | OpenCode | 958/1434 | 66.8% | 13.7 min |
-| 3 | Claude Code | 946/1434 | 66.0% | 14.1 min |
+| 1 | **KaroX 6** | 1069/1614 | 66.2% | 14.1 min |
+| 2 | OpenCode | 1036/1614 | 64.2% | 14.2 min |
+| 3 | Claude Code | 1036/1614 | 64.2% | 14.7 min |
 
 <!-- live-bench:end -->
 
