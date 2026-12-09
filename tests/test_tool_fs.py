@@ -254,13 +254,22 @@ def test_edit_missing_file(ctx):
     assert edit(ctx, "x", "y").is_error
 
 
-def test_edit_shows_the_changed_region_with_new_line_numbers(ctx):
+def test_exact_edit_answers_with_the_line_not_the_region(ctx):
     path = ctx.workspace / "file"
     path.write_text("".join(f"line{i}\n" for i in range(1, 31)))
     read(ctx)
     result = edit(ctx, "line10\n", "line10\nnew_a\nnew_b\nnew_c\n")
     assert not result.is_error
-    snippet = result.content.split("The edited region now reads:\n")[1].splitlines()
+    assert result.content == "Edited file: replaced 1 occurrence at line 10."
+    assert result.meta["line"] == 10
+
+
+def test_changed_region_numbers_lines_as_read_does():
+    from karox6.tools.fs import changed_snippet
+
+    before = "".join(f"line{i}\n" for i in range(1, 31))
+    after = before.replace("line10\n", "line10\nnew_a\nnew_b\nnew_c\n")
+    snippet = changed_snippet(before, after).split("The edited region now reads:\n")[1].splitlines()
     assert snippet[0] == "8: line8"
     assert "11: new_a" in snippet
     assert "13: new_c" in snippet

@@ -516,3 +516,14 @@ def test_job_output_reports_elapsed_and_time_left(ctx):
 
     content = asyncio.run(scenario())
     assert re.search(r"running for \d+ s; \d+ s left in this run", content)
+
+
+def test_spill_keeps_more_tail_and_names_long_lines(ctx):
+    from karox6.tools.shell import INLINE_CHARS
+
+    result = shell(ctx, command=python("print('h'*3000); print('x'*20000); print('t'*3000)"))
+    assert len(result.content) < INLINE_CHARS + 500
+    assert "Output truncated" in result.content
+    assert "longer than 2000 chars" in result.content
+    tail = result.content.split("[...]")[1]
+    assert "t" * 3000 in tail
