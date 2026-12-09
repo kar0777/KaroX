@@ -15,7 +15,8 @@ class TodoTool:
         "Record and update a task list to plan multi-step work and show progress; skip it for "
         "trivial single-step tasks. Send the whole list each time. Add one todo per concrete "
         "step before you start, keep the step being worked on `in_progress`, and mark each todo "
-        "`completed` as soon as it is done."
+        "`completed` as soon as it is done. Do not spend a separate call only to tick off the "
+        "last items: when the work is finished, give the final answer."
     )
     parameters: dict[str, Any] = {
         "type": "object",
@@ -60,8 +61,7 @@ class TodoTool:
             return ToolResult("Error: " + "; ".join(problems), is_error=True)
         self.items = items
         done = sum(1 for i in items if i["status"] == "completed")
-        lines = [f"{_MARK[i['status']]} {i['content']}" for i in items]
-        return ToolResult(
-            f"Todo list updated ({done}/{len(items)} done):\n" + "\n".join(lines),
-            meta={"todos": items},
-        )
+        # The model just sent the whole list: echoing it back only grows the context that
+        # every later call resends (ana3/d2 2026-12-09: 465 calls in 96 attempts). The
+        # items stay in meta for a UI.
+        return ToolResult(f"Todo list updated ({done}/{len(items)} done).", meta={"todos": items})
