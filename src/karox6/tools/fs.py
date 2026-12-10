@@ -367,23 +367,16 @@ class EditTool:
         ctx.files.record_write(path, observe=not unsure)
         note = f" (matched {how})" if how != "exactly" else ""
         plural = "s" if count != 1 else ""
-        # An exact match wrote what the model itself sent: echoing the region back only grew
-        # the context (ana3 2026-12-09: 1,187 edits, mean 691 chars vs Claude Code's ~100,
-        # with no fewer re-reads). An approximate match shows what was actually written.
         snippet = (
-            _shown_text(changed_snippet(text, updated.replace("\r\n", "\n")))
-            if count == 1 and how != "exactly"
-            else ""
+            _shown_text(changed_snippet(text, updated.replace("\r\n", "\n"))) if count == 1 else ""
         )
         copies = await _copies_note(ctx, path, old_n, new_n) if ctx.copy_notes else ""
         meta: dict[str, Any] = {"path": str(path), "match": how}
-        where = ""
         if count == 1 and how == "exactly":
             # 1-based line where the replaced text began (the chat numbers its preview)
             meta["line"] = text.count("\n", 0, text.find(old_n)) + 1
-            where = f" at line {meta['line']}"
         return ToolResult(
-            f"Edited {shown}: replaced {count} occurrence{plural}{where}{note}."
+            f"Edited {shown}: replaced {count} occurrence{plural}{note}."
             f"{_outside_note(ctx, path)}{snippet}{copies}",
             meta=meta,
         )

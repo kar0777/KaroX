@@ -93,7 +93,7 @@ def test_read_write_edit_round_trip(tmp_path):
         )
         assert (error, text) == (
             False,
-            "Edited pkg/a.txt: replaced 1 occurrence at line 2.",
+            "Edited pkg/a.txt: replaced 1 occurrence.\nThe edited region now reads:\n1: one\n2: 2",
         )
         assert (root / "pkg" / "a.txt").read_text() == "one\n2\n"
         (root / "b.txt").write_text("old\n")
