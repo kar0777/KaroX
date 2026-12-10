@@ -7,7 +7,7 @@
 
 <p align="center">
   <strong><img src="docs/assets/icons/katana.svg" width="18" height="18" alt=""> A small, fast coding-agent CLI — one sharp agent core for headless automation, interactive chat and MCP.</strong><br>
-  <sub>Fewer tokens, less memory, more solved tasks. Bring any model.</sub>
+  <sub>Solves as much as Claude Code and OpenCode, with a fraction of the memory. Bring any model.</sub>
 </p>
 <p align="center">
 
@@ -67,8 +67,8 @@ https://github.com/user-attachments/assets/412a993c-6663-4246-88f7-f9d73d02cc20
 
 **In one glance:**
 
-- <img src="docs/assets/icons/trophy.svg" width="18" height="18" alt=""> **Most solved** in our biggest head-to-head: **84/180** vs OpenCode 67 and Claude Code 65 ([details](#why-karox))
-- <img src="docs/assets/icons/bolt.svg" width="18" height="18" alt=""> **Fastest** to finish: 95 agent-hours vs 118 and 133 for the same 180 attempts
+- <img src="docs/assets/icons/trophy.svg" width="18" height="18" alt=""> **On par on solves:** 66.2% vs 64.2% for OpenCode and Claude Code over 1,614 attempts each, within run-to-run noise ([details](#why-karox))
+- <img src="docs/assets/icons/bolt.svg" width="18" height="18" alt=""> **Cheaper than Claude Code:** the same 9/15 solves for $3.88 vs $16.67 on GLM-5.3-Flash, with ~4x fewer model calls
 - <img src="docs/assets/icons/feather.svg" width="18" height="18" alt=""> **Light:** ~540 MB peak memory per task vs 1.3 GB (Claude Code) and 2.6 GB (OpenCode)
 - <img src="docs/assets/icons/plug.svg" width="18" height="18" alt=""> **Any model:** OpenAI-compatible, Anthropic, Gemini, DeepSeek, GLM, local Ollama
 - <img src="docs/assets/icons/bot.svg" width="18" height="18" alt=""> **Three ways to use it:** headless `karox run`, interactive `karox chat`, or an MCP server for ChatGPT/Claude web
@@ -124,6 +124,8 @@ karox mcp                          # serve KaroX to MCP clients over stdio
 
 <!-- live-bench:end -->
 
+A gap of two points over 1,614 attempts is about one standard error, so read this table as a tie on solves. Where KaroX does stand out is memory and cost against Claude Code.
+
 ### Larger run: 60 tasks × 3 attempts
 
 *60 tasks (40 recent GitHub feature/bug tasks in Rust, Go, TypeScript and Python; 20 Terminal-Bench-style ops, ML and CAD tasks), 3 independent attempts per task per CLI, 60-minute limit, hidden tests. One free model for all three CLIs (an anonymous "stealth" model on OpenRouter, same gateway and sampling). KaroX 6.0.0.dev79, Claude Code 2.1.337, OpenCode 2.4.4. December 2026.*
@@ -134,7 +136,9 @@ karox mcp                          # serve KaroX to MCP clients over stdio
 | OpenCode | 67/180 | 46 | 21 | 118 h | 51,711 | 3.60B |
 | Claude Code | 65/180 | 43 | 22 | 133 h | 48,990 | 3.50B |
 
-KaroX solved the most attempts and finished fastest. It is clearly ahead on real GitHub tasks (it solved at least one attempt on 29 of 40 tasks vs 22–23), and slightly behind on Terminal-Bench-style tasks, where it tends to stop earlier than the others; we are working on that. It also used ~30% more input tokens than OpenCode on this model (prompt caching was not available on this provider).
+This is a single run, and it is not counted in the leaderboard above: Claude Code got 180 rate-limit (429) responses in it. Results on this task set swing a lot between runs: KaroX builds scored between 68 and 91 of 180 on it, and in two later four-CLI runs the order was Claude Code 90, OpenCode 78, KaroX 73, then KaroX 91 (of 177), Claude Code 86, OpenCode 68.
+
+In this run KaroX solved the most attempts and used the least agent time. In this run it was clearly ahead on real GitHub tasks (it solved at least one attempt on 29 of 40 tasks vs 22–23) and behind on Terminal-Bench-style tasks. Neither gap holds up: across seven complete runs on this set (different KaroX builds), KaroX, Claude Code and OpenCode solved 443, 420 and 400 of 840 GitHub-task attempts, and 136, 131 and 120 of about 420 Terminal-Bench-style attempts. Without this run the GitHub numbers are 377, 377 and 354. It also used ~30% more input tokens than OpenCode on this model (prompt caching was not available on this provider).
 
 **Machine resources** (per attempt, the task container including the tests the agent ran):
 
