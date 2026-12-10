@@ -28,6 +28,7 @@ from karox6.providers.base import (
     retry_after_seconds,
     stream_lines,
 )
+from karox6.providers.leaked_calls import recover_leaked_calls
 
 if TYPE_CHECKING:
     import httpx
@@ -259,6 +260,15 @@ class OpenAIChatProvider:
         except json.JSONDecodeError as exc:
             raise ProviderError("server", f"invalid JSON from server: {exc}") from exc
         response = acc.result()
+        if request.tools and not response.message.tool_calls and response.finish_reason == "stop":
+            # A host that did not parse the model's call markup sends it as text; taken as
+            # the final answer it would end the run after one step.
+            leaked = recover_leaked_calls(
+                response.message.content, (tool.name for tool in request.tools)
+            )
+            if leaked is not None:
+                response.message.content, response.message.tool_calls = leaked
+                response.finish_reason = "tool_calls"
         cap = body.get("max_tokens") or body.get("max_completion_tokens")  # as sent
         if cap and response.finish_reason != "length" and response.usage.output_tokens == cap:
             # Some routers report tool_calls (or stop) for a reply cut at max_tokens; its
