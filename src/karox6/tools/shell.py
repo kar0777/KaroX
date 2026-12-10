@@ -28,7 +28,11 @@ from karox6.tools.testwatch import hang_note, watch_wait
 
 DEFAULT_TIMEOUT_MS = 120_000
 MAX_TIMEOUT_MS = 600_000
-INLINE_CHARS = 30_000
+# Output past this goes to the command's log file; the answer keeps a short head and a longer
+# tail (test and build results end there). 30k showed ~30k chars per truncated answer that the
+# model never followed up in the log, 19x Claude Code's preview (ana3 2026-12-09).
+INLINE_CHARS = 12_000
+INLINE_HEAD_RATIO = 0.3
 
 ENV_OVERRIDES = {
     "NO_COLOR": "1",
@@ -320,6 +324,7 @@ class ShellTool:
             name=self.name,
             max_chars=INLINE_CHARS,
             full_path=log_path,
+            head_ratio=INLINE_HEAD_RATIO,
         )
         if spill is not None:
             meta["spill_path"] = str(spill)

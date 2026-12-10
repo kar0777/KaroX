@@ -19,10 +19,12 @@ def test_statuses(ctx):
             {"content": "c", "status": "completed"},
         ],
     )
-    assert "[ ] a" in result.content
-    assert "[~] b" in result.content
-    assert "[x] c" in result.content
-    assert "1/3" in result.content
+    assert result.content == "Todo list updated (1/3 done)."
+    assert result.meta["todos"] == [
+        {"content": "a", "status": "pending"},
+        {"content": "b", "status": "in_progress"},
+        {"content": "c", "status": "completed"},
+    ]
 
 
 def test_empty(ctx):
@@ -30,7 +32,9 @@ def test_empty(ctx):
 
 
 def test_default_status(ctx):
-    assert "[ ] a" in run(TodoTool(), ctx, [{"content": "a"}]).content
+    assert run(TodoTool(), ctx, [{"content": "a"}]).meta["todos"] == [
+        {"content": "a", "status": "pending"}
+    ]
 
 
 @pytest.mark.parametrize("item", ["x", {"content": " "}, {"content": "x", "status": "bad"}])

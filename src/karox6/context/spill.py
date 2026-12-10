@@ -13,11 +13,20 @@ DEFAULT_MAX_CHARS = 30_000
 GAP = "\n\n[...]\n\n"
 
 
-def spill_notice(total_chars: int, path: Path | None) -> str:
+LONG_LINE = 2000  # read cuts longer lines (tools/fs.py READ_MAX_LINE)
+
+
+def spill_notice(total_chars: int, path: Path | None, *, long_lines: bool = False) -> str:
     where = str(path) if path is not None else "(unavailable)"
+    hint = (
+        f" Some lines are longer than {LONG_LINE} chars and read cuts them: look inside those "
+        "with the shell (e.g. `cut -c`, `fold -w 1000`, a short script)."
+        if long_lines
+        else ""
+    )
     return (
         f"(Output truncated: {total_chars} chars in total. Full output saved to: {where}. "
-        "Use read with offset/limit, or grep this path to search within it.)"
+        f"Use read with offset/limit, or grep this path to search within it.{hint})"
     )
 
 
@@ -49,7 +58,8 @@ def limit_output(
     if len(text) <= max_chars:
         return text, None
     path = full_path if full_path is not None else write_spill(spill_dir, name, text)
-    notice = spill_notice(len(text), path)
+    long_lines = any(len(line) > LONG_LINE for line in text.splitlines())
+    notice = spill_notice(len(text), path, long_lines=long_lines)
     budget = max(max_chars - len(notice) - len(GAP) - 2, 200)
     head_len = int(budget * head_ratio)
     tail_len = budget - head_len
