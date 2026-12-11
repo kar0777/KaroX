@@ -297,8 +297,8 @@ def short_path(path: str, home: str | None = None) -> str:
 def banner_text(
     *,
     version: str,
-    model: str,
-    provider: str,
+    model: str | None,
+    provider: str | None,
     workspace: str,
     branch: str,
     approval_mode: str,
@@ -318,8 +318,12 @@ def banner_text(
         )
 
     mode = paint({"allow": "warning", "deny": "error"}.get(approval_mode, ""), approval_mode)
+    if model:
+        model_row = paint("bold", _plain_text(model)) + paint("muted", f"{dot}{provider}")
+    else:
+        model_row = paint("muted", "none yet (/setup adds one)")
     rows = [
-        ("model", paint("bold", _plain_text(model)) + paint("muted", f"{dot}{provider}")),
+        ("model", model_row),
         ("project", project),
         ("approvals", mode + paint("muted", "  (/approve to change)")),
         ("", ""),
@@ -329,6 +333,9 @@ def banner_text(
     fancy = glyph.get("box", "ascii") == "fancy"
     title = paint("brand", "KaroX") + " " + paint("muted", version)
     card = _box(title, rows, fancy, max_width, paint if paint.enabled else None)
+    if not model:
+        hint = paint("accent", "/bridge") + paint("muted", " lets ChatGPT or Claude work here.")
+        return card + "\n" + hint + "\n"
     hint = paint("muted", "Type a task to start.")
     bridge = " connects ChatGPT or Claude."
     if max_width is None or len("Type a task to start. /bridge" + bridge) <= max_width:

@@ -287,9 +287,9 @@ def test_first_run_without_a_model_starts_with_setup(launch: Launcher) -> None:
     del env["KAROX_API_KEY"]
     chat = launch.start([Reply(text="first answer")], model=False, ready="filter ›", env=env)
     t = chat.term
-    t.wait("Provider (8)")  # the picker: presets, nothing saved yet
+    t.wait("Provider (10)")  # the picker: presets and the no-key way, nothing saved yet
     t.send("other")  # typing filters the list
-    t.wait("Provider (1 of 8)")
+    t.wait("Provider (1 of 10)")
     t.key("enter")
     t.wait("Server URL")
     t.line(chat.model.url)
@@ -307,6 +307,42 @@ def test_first_run_without_a_model_starts_with_setup(launch: Launcher) -> None:
     assert 'model = "fake-two"' in config
     assert chat.model.url in config
     assert "[profiles.my-box]" in config  # kept for /provider and /setup
+
+
+def test_first_run_without_a_key_opens_the_chat_for_the_bridge(launch: Launcher) -> None:
+    env = launch.env()
+    del env["KAROX_API_KEY"]
+    chat = launch.start([Reply(text="later answer")], model=False, ready="filter ›", env=env)
+    t = chat.term
+    t.wait("Provider (10)")
+    t.send("no api key")
+    t.wait("Provider (1 of 10)")
+    t.key("enter")
+    t.wait("lets ChatGPT or Claude work here.")  # the welcome card's hint
+    t.wait(lambda _s: any("/bridge" in line for line in typed(t)))  # typed in, not sent
+    t.key(*["backspace"] * len("/bridge"))
+    t.line("hi")  # a task without a model: how to get one, no crash
+    t.wait("No model here yet.")
+    t.line("/status")  # a command that needs the agent says the same
+    t.wait(lambda s: s.count("No model here yet.") == 2)
+    assert not chat.model.requests
+    t.line("/setup")  # a model added later becomes the chat's model
+    t.wait("Provider (9)")
+    t.send("other")
+    t.key("enter")
+    t.wait("Server URL")
+    t.line(chat.model.url)
+    t.wait("Name for this provider")
+    t.key("enter")
+    t.wait("Hidden input")
+    t.key("enter")
+    t.wait("Model (2)")
+    t.key("enter")
+    t.wait("Type a task to start.")
+    chat.turn("hello")
+    assert "later answer" in t.text()
+    t.key("ctrl-d")
+    assert t.wait_exit() == 0
 
 
 def test_inline_mode_stays_in_the_scrollback(launch: Launcher) -> None:
@@ -393,13 +429,13 @@ def test_key_is_hidden_and_setup_switches_the_model(launch: Launcher) -> None:
     t.key("esc")
     t.wait("key unchanged")
     t.line("/setup")
-    t.wait("Provider (8)")
+    t.wait("Provider (9)")
     t.key("esc")
     t.wait("setup cancelled")
     t.line("/setup")
-    t.wait("Provider (8)")
+    t.wait("Provider (9)")
     t.send("other")
-    t.wait("Provider (1 of 8)")
+    t.wait("Provider (1 of 9)")
     t.key("enter")
     t.wait("Server URL")
     t.line(chat.model.url)

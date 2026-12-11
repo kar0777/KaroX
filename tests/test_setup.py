@@ -70,7 +70,7 @@ async def _two_models(kind, base_url, key):
 def test_every_provider_is_kept_with_its_own_key(tmp_path, monkeypatch):
     monkeypatch.setenv("KAROX_CONFIG", str(tmp_path / "config.toml"))
     home = tmp_path / "home"
-    read, secret, out = _talk(["8", "https://inference.dahl.global/v1", "", "glm 5.3", "2"])
+    read, secret, out = _talk(["9", "https://inference.dahl.global/v1", "", "glm 5.3", "2"])
     choice = asyncio.run(run_setup(read, secret, out.append, home, lister=_two_models))
     assert (choice.model, choice.name) == ("glm-5.3-pro", "dahl")
     assert "3. qwen3-coder" in "".join(out)
@@ -161,3 +161,43 @@ def test_a_hand_written_profile_never_gets_the_unnamed_key(tmp_path, monkeypatch
     assert choice.key is None
     assert choice.name == "local"
     assert (tmp_path / "config.toml.bak").is_file()  # the hand-written file is kept
+
+
+def test_a_preset_says_where_to_get_its_key(tmp_path, monkeypatch):
+    monkeypatch.setenv("KAROX_CONFIG", str(tmp_path / "config.toml"))
+    read, secret, out = _talk(["2", ""])  # DeepSeek, its default model
+    choice = asyncio.run(run_setup(read, secret, out.append, tmp_path / "home", lister=_no_list))
+    assert choice.provider == "openai-chat"
+    assert "Get a key at https://platform.deepseek.com/api_keys" in "".join(out)
+
+
+def test_ollama_asks_no_key(tmp_path, monkeypatch):
+    monkeypatch.setenv("KAROX_CONFIG", str(tmp_path / "config.toml"))
+    asked: list[str] = []
+
+    async def secret(prompt):
+        asked.append(prompt)
+        return "sk-never"
+
+    read, _secret, out = _talk(["8", "qwen3-coder"])
+    choice = asyncio.run(run_setup(read, secret, out.append, tmp_path / "home", lister=_no_list))
+    assert (choice.base_url, choice.model, choice.key) == (
+        "http://127.0.0.1:11434/v1",
+        "qwen3-coder",
+        None,
+    )
+    assert not asked
+
+
+def test_the_no_key_way_is_offered_only_when_asked(tmp_path, monkeypatch):
+    from karox6.setup import BRIDGE_ONLY
+
+    monkeypatch.setenv("KAROX_CONFIG", str(tmp_path / "config.toml"))
+    read, secret, out = _talk(["10"])
+    choice = asyncio.run(run_setup(read, secret, out.append, tmp_path / "home", offer_bridge=True))
+    assert choice is BRIDGE_ONLY
+    assert choice.bridge_only
+    assert "10. No API key" in "".join(out)
+    assert not (tmp_path / "config.toml").exists()  # nothing saved
+    read, secret, out = _talk(["10"])
+    assert asyncio.run(run_setup(read, secret, out.append, tmp_path / "home")) is None

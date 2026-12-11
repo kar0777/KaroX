@@ -988,8 +988,20 @@ async def _chat_async(args: argparse.Namespace, splash: Any = None) -> int:
         created.picker = ui.pick if ui is not None else None
         return created
 
+    def adopt(choice: Any) -> None:
+        """The provider the lazy start (``initialize``) builds: a setup.Choice."""
+        args.provider, args.base_url, args.model = (
+            choice.provider,
+            choice.base_url,
+            choice.model,
+        )
+        args.saved_key = choice.name
+        if choice.key:  # what was just typed, not a variable set for another server
+            args.api_key_env = None
+
     app: ChatApp | None = None
     summary: str | None = None
+    no_model = False
     banner = True
     if ui is not None and not chose_model:
         # The welcome card is part of the very first frame (it used to pop in a frame
@@ -1004,22 +1016,22 @@ async def _chat_async(args: argparse.Namespace, splash: Any = None) -> int:
 
                 try:
                     choice = await run_setup(
-                        read_answer, read_secret, write_fn, home, picker=pick_fn
+                        read_answer, read_secret, write_fn, home, picker=pick_fn, offer_bridge=True
                     )
                 except (EOFError, KeyboardInterrupt):
                     return 2
-                if choice is None:
-                    return 2
-                args.provider, args.base_url, args.model = (
-                    choice.provider,
-                    choice.base_url,
-                    choice.model,
-                )
-                args.saved_key = choice.name
-                if choice.key:  # what was just typed, not a variable set for another server
-                    args.api_key_env = None
+                if choice is None or choice.bridge_only:
+                    # No model: the chat opens all the same. /bridge needs none (ChatGPT or
+                    # Claude does the thinking), and /setup adds one later.
+                    no_model = True
+                else:
+                    adopt(choice)
             if app is None:
                 app = make_app()
+            if no_model:
+                app.adopt_model = adopt
+                if ui is not None:
+                    ui.prefill("/bridge")
             _start_update_check(args, home, app)
             _start_catalog_refresh(args, home, app)
             try:

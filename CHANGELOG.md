@@ -1,5 +1,17 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- First start without an API key: the setup lists "No API key: use ChatGPT or Claude in the browser". The chat opens with `/bridge` typed in; a task or a model command before a model exists says how to add one, and `/setup` makes its choice the chat's model.
+- The setup says where each provider's key comes from, and has an "Ollama on this computer" entry that asks no key.
+
+### Fixed
+
+- Leaving the first-start setup with Esc no longer closes KaroX with exit code 2: the chat opens without a model (Ctrl+D still quits).
+- `karox uninstall`, `karox update`, `--version` and `--help` work with a broken config.toml.
+
 ## [6.0.0b3] — December 2026
 
 Third beta: one-line install and uninstall, a guided `/bridge`, and sturdier tool calls.

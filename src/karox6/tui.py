@@ -507,6 +507,11 @@ class _PromptInterrupt(KeyboardInterrupt):
         self.empty = empty
 
 
+class NoModelYet(Exception):
+    """The chat runs without a model (the first start chose /bridge only): a task or a
+    command that needs the agent says how to add one instead of failing."""
+
+
 def _default_copy_text(text: str) -> str:
     """How ``/copy`` copies when no clipboard writer was injected: the system
     clipboard; OSC 52 is sent to stdout only when it is a terminal."""
@@ -612,6 +617,9 @@ class ChatApp:
         self._bridge_instance: Bridge | None = None
         self.bridge_agent_args = list(bridge_agent_args or [])
         self.bridge_env = dict(bridge_env or {})
+        # Set while the chat has no model yet: takes the first /setup choice (the caller
+        # fills in what the lazy start builds the provider from).
+        self.adopt_model: Callable[[Any], None] | None = None
         self._read_secret = read_secret or self._read_answer
         self._question_lock = asyncio.Lock()
         self._turn_running = False
@@ -630,6 +638,8 @@ class ChatApp:
         return self._bridge_instance
 
     async def _ensure_session(self) -> None:
+        if self.adopt_model is not None:
+            raise NoModelYet
         if self._initialize is not None:
             if self._session_task is None:
                 kwargs = await self._initialize(self)
@@ -700,11 +710,14 @@ class ChatApp:
                 self._next_images = None
             if not text:
                 continue
-            if text.startswith("/"):
-                if await self.command(text) == "quit":
-                    break
-                continue
-            exit_armed = await self.turn(text) == "cancelled"
+            try:
+                if text.startswith("/"):
+                    if await self.command(text) == "quit":
+                        break
+                    continue
+                exit_armed = await self.turn(text) == "cancelled"
+            except NoModelYet:
+                self._no_model_hint()
         await self.close()
         self.write("\n")
         return 0
@@ -767,7 +780,7 @@ class ChatApp:
             pct = 0
             session_id = None
         return StatusSnapshot(
-            model=cfg.model,
+            model=cfg.model or "",  # "": no model yet (shown as "setup")
             provider=cfg.provider_name,
             workspace_name=ws.name or str(ws),
             branch=self._branch_name(),
@@ -817,6 +830,8 @@ class ChatApp:
     async def turn(self, text: str, *, label: str | None = None) -> str:
         """Run one user turn with interruptible terminal output. ``label`` is what the
         turn is called in /undo when ``text`` is a built-in prompt (``/init``)."""
+        if self.adopt_model is not None:
+            raise NoModelYet  # before the progress display starts
         phase = "Preparing session" if self._initialize is not None else "Model thinking"
         return await self._run_with_display(lambda: self._consume(text, label), phase)
 
@@ -1562,6 +1577,15 @@ class ChatApp:
         name, _, rest = line.partition(" ")
         arg = rest.strip()
         name = name.lower()
+        if self.adopt_model is not None:
+            # No model yet: the bridge and the plain commands work, the model commands
+            # all mean "set one up".
+            if name in ("/setup", "/key", "/model", "/models", "/provider"):
+                await self._first_setup()
+                return None
+            if name == "/bridge":
+                await self._bridge(arg)
+                return None
         if name in _SESSION_COMMANDS:
             await self._ensure_session()
         if name in ("/quit", "/exit", "/q"):
@@ -1867,6 +1891,40 @@ class ChatApp:
             self.bridge_env = {name: key for name in self.bridge_env}
         self.write(f"key saved (encrypted for your user) in {where}; in use now\n")
 
+    def _no_model_hint(self) -> None:
+        self.write(
+            "No model here yet. "
+            + self.paint("accent", "/bridge")
+            + " lets ChatGPT or Claude in the browser work in this folder; "
+            + self.paint("accent", "/setup")
+            + " adds a model with its API key.\n"
+        )
+
+    async def _first_setup(self) -> None:
+        """/setup while the chat has no model: the choice becomes the chat's model."""
+        from karox6.setup import run_setup
+
+        adopt = self.adopt_model
+        try:
+            choice = await run_setup(
+                self.read_answer,
+                self.read_secret,
+                self.write,
+                self.config.home,
+                picker=self.picker,
+            )
+        except (EOFError, KeyboardInterrupt):
+            choice = None
+        if choice is None or adopt is None:
+            self.write("still no model: /bridge works without one\n")
+            return
+        adopt(choice)
+        self.adopt_model = None
+        self.config.model = choice.model
+        self.config.provider_name = choice.provider
+        self.key_name = choice.name
+        self.write(f"model: {choice.model}. Type a task to start.\n")
+
     async def _setup(self) -> None:
         from karox6.setup import run_setup
 
@@ -2124,7 +2182,7 @@ class ChatApp:
             await asyncio.to_thread(
                 b.start,
                 mode=mode,
-                root=self.session.workspace,
+                root=Path(self.config.workspace).resolve(),  # also with no session yet
                 agent_args=self.bridge_agent_args,
                 env=self.bridge_env,
             )

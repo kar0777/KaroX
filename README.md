@@ -101,7 +101,9 @@ Open a terminal in your project folder and type:
 karox
 ```
 
-The first start asks three things: the provider (DeepSeek, OpenAI, Anthropic, Gemini, OpenRouter, Mistral, or any OpenAI-compatible server such as a local Ollama), the model (from the provider's own list) and the API key (stored encrypted for your user). Then type a task. `/` lists every command; `/setup` changes the model later.
+The first start asks three things: the provider (DeepSeek, OpenAI, Anthropic, Gemini, OpenRouter, Mistral, or any OpenAI-compatible server such as a local Ollama), the model (from the provider's own list) and the API key (stored encrypted for your user). Each provider shows where to get its key; Ollama on your own computer needs none. Then type a task. `/` lists every command; `/setup` changes the model later.
+
+**No API key?** Pick "No API key: use ChatGPT or Claude in the browser". The chat opens with `/bridge` already typed: press Enter, and ChatGPT or Claude works in your project folder through KaroX's tools.
 
 **Connect ChatGPT or Claude:** type `/bridge` in the chat. If Tailscale is missing, KaroX offers to install it and to sign in, then shows the connector URL and the steps for ChatGPT and Claude. Details and costs: [docs/chatgpt.md](docs/chatgpt.md).
 

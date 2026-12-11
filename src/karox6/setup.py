@@ -34,6 +34,8 @@ class Preset:
     provider: str
     base_url: str
     model: str  # "" = ask
+    key_url: str = ""  # where to get a key ("" = not known)
+    keyless: bool = False  # a server on this computer: no key to ask for
 
 
 PRESETS = (
@@ -50,14 +52,62 @@ PRESETS = (
         "openai-chat",
         "https://api.deepseek.com/v1",
         "deepseek-chat",
+        "https://platform.deepseek.com/api_keys",
     ),
-    Preset("OpenAI", "openai", "openai-chat", "https://api.openai.com/v1", ""),
-    Preset("OpenRouter", "openrouter", "openai-chat", "https://openrouter.ai/api/v1", ""),
-    Preset("Mistral", "mistral", "openai-chat", "https://api.mistral.ai/v1", ""),
-    Preset("Anthropic", "anthropic", "anthropic", "https://api.anthropic.com", ""),
-    Preset("Google Gemini", "gemini", "gemini", "https://generativelanguage.googleapis.com", ""),
+    Preset(
+        "OpenAI",
+        "openai",
+        "openai-chat",
+        "https://api.openai.com/v1",
+        "",
+        "https://platform.openai.com/api-keys",
+    ),
+    Preset(
+        "OpenRouter",
+        "openrouter",
+        "openai-chat",
+        "https://openrouter.ai/api/v1",
+        "",
+        "https://openrouter.ai/keys",
+    ),
+    Preset(
+        "Mistral",
+        "mistral",
+        "openai-chat",
+        "https://api.mistral.ai/v1",
+        "",
+        "https://console.mistral.ai/api-keys",
+    ),
+    Preset(
+        "Anthropic",
+        "anthropic",
+        "anthropic",
+        "https://api.anthropic.com",
+        "",
+        "https://console.anthropic.com/settings/keys",
+    ),
+    Preset(
+        "Google Gemini",
+        "gemini",
+        "gemini",
+        "https://generativelanguage.googleapis.com",
+        "",
+        "https://aistudio.google.com/apikey",
+    ),
+    Preset(
+        "Ollama on this computer (no key)",
+        "ollama",
+        "openai-chat",
+        "http://127.0.0.1:11434/v1",
+        "",
+        keyless=True,
+    ),
     Preset("Other OpenAI-compatible server", "", "openai-chat", "", ""),
 )
+
+# First start only: no provider, no key. ChatGPT or Claude in the browser does the
+# thinking and works in this folder through /bridge.
+BRIDGE_ONLY_LABEL = "No API key: use ChatGPT or Claude in the browser (/bridge)"
 
 
 @dataclass(frozen=True)
@@ -79,6 +129,10 @@ class Choice:
     model: str
     key: str | None
     name: str = ""  # the saved key's name (credentials-<name>); "" = the unnamed one
+    bridge_only: bool = False  # no model here: ChatGPT or Claude works through /bridge
+
+
+BRIDGE_ONLY = Choice("", "", "", None, bridge_only=True)
 
 
 async def run_setup(
@@ -89,8 +143,10 @@ async def run_setup(
     *,
     lister: Lister | None = None,
     picker: Picker | None = None,
+    offer_bridge: bool = False,
 ) -> Choice | None:
-    """Ask, save and return the choice; None when the user leaves with an empty answer."""
+    """Ask, save and return the choice; None when the user leaves with an empty answer.
+    ``offer_bridge``: list the no-key way too (it returns BRIDGE_ONLY)."""
     saved = saved_providers()
     entries: list[tuple[str, Any]] = []
     labels: list[str] = []
@@ -100,6 +156,9 @@ async def run_setup(
     for p in PRESETS:
         entries.append(("preset", p))
         labels.append(f"+ {p.label}")
+    if offer_bridge:
+        entries.append(("bridge", None))
+        labels.append(f"+ {BRIDGE_ONLY_LABEL}")
     if picker is not None:
         picked = await picker("Provider", labels, labels[0] if saved else None)
         if picked is None or picked not in labels:
@@ -119,6 +178,8 @@ async def run_setup(
             write("setup cancelled\n")
             return None
         kind, item = entries[int(answer) - 1]
+    if kind == "bridge":
+        return BRIDGE_ONLY
     talk = _Talk(read_line, read_secret, write, home, lister, picker)
     if kind == "saved":
         return await _saved(talk, item, saved[item])
@@ -159,10 +220,14 @@ async def _new(talk: _Talk, preset: Preset) -> Choice | None:
         typed = (await talk.read_line(f"Name for this provider [{guess}]: ")).strip()
         name = _clean_name(typed) or guess
     old = load_key(home, name)
-    ask = "API key (hidden; Enter keeps the saved one): "
-    if not old:
-        ask = "API key (hidden; Enter to skip): "
-    key = (await talk.read_secret(ask)).strip() or old
+    key = old
+    if not preset.keyless:
+        ask = "API key (hidden; Enter keeps the saved one): "
+        if not old:
+            ask = "API key (hidden; Enter to skip): "
+            if preset.key_url:
+                write(f"Get a key at {preset.key_url}\n")
+        key = (await talk.read_secret(ask)).strip() or old
     model = await _model(talk, preset.provider, base_url, key, preset.model)
     if model is None:
         return None
