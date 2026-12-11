@@ -1,5 +1,26 @@
 # Changelog
 
+## [6.0.0b3] — December 2026
+
+Third beta: one-line install and uninstall, a guided `/bridge`, and sturdier tool calls.
+
+### Added
+
+- One-line install: `irm https://raw.githubusercontent.com/kar0777/KaroX/main/install.ps1 | iex` (Windows) or `curl -LsSf https://raw.githubusercontent.com/kar0777/KaroX/main/install.sh | sh` (macOS, Linux). It installs uv when it is missing (uv brings Python 3.12+), then the newest release, and says what to type next. The same line updates.
+- `karox uninstall` (and `uninstall.ps1` / `uninstall.sh` for a KaroX that no longer starts): removes the program, older venv installs with their launchers, and the data folder; it lists everything, stops a running KaroX or `/bridge`, and asks once (`--keep-data`, `--yes`).
+- `/bridge` without Tailscale offers to install it (winget on Windows, Homebrew on macOS; Linux gets the commands), then to sign in, opening the login link, and points to the one DNS setting that may be left.
+- Tool calls that a host leaves in the reply text instead of parsing them (DeepSeek DSML, DeepSeek tool tokens, `<tool_call>` tags of Qwen, Hermes and GLM) are recovered as real calls; before, the agent took them for its final answer and stopped.
+
+### Changed
+
+- The README quickstart is "type `karox`": the chat asks for the provider, the model and the key. The welcome line mentions `/bridge`.
+- Benchmark claims in the README are the ones that hold across runs: a tie on solves, much less memory, lower cost than Claude Code.
+- `todo_write` answers in one line; shell output keeps 12k characters inline with more of the tail; the spill notice names long lines.
+
+### Fixed
+
+- Changes the agent committed stay visible to the progress guard, the review and the run diff.
+
 ## [6.0.0b2] — December 2026
 
 Second beta: chat polish, effort that knows your model, and a calmer agent loop.
