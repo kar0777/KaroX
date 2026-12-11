@@ -10,6 +10,7 @@ model is picked from the provider's own list when the server has one.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -23,6 +24,7 @@ ReadLine = Callable[[str], Awaitable[str]]
 Write = Callable[[str], None]
 Lister = Callable[[str, str, str | None], Awaitable[list[Any]]]  # names or ModelEntry
 Picker = Callable[..., Awaitable[str | None]]  # (title, items, current, notes=...)
+Busy = Callable[[str], AbstractContextManager[Any]]  # the chat's activity line
 
 SHOW_ALL = 300  # a list this long is printed whole; a longer one is filtered by typing
 
@@ -120,6 +122,7 @@ class _Talk:
     home: Path
     lister: Lister | None
     picker: Picker | None = None  # the full-screen list picker, when there is one
+    busy: Busy | None = None  # shows a slow step on the chat's activity line
 
 
 @dataclass
@@ -144,6 +147,7 @@ async def run_setup(
     lister: Lister | None = None,
     picker: Picker | None = None,
     offer_bridge: bool = False,
+    busy: Busy | None = None,
 ) -> Choice | None:
     """Ask, save and return the choice; None when the user leaves with an empty answer.
     ``offer_bridge``: list the no-key way too (it returns BRIDGE_ONLY)."""
@@ -185,7 +189,7 @@ async def run_setup(
         kind, item = entries[int(answer) - 1]
     if kind == "bridge":
         return BRIDGE_ONLY
-    talk = _Talk(read_line, read_secret, write, home, lister, picker)
+    talk = _Talk(read_line, read_secret, write, home, lister, picker, busy)
     if kind == "saved":
         return await _saved(talk, item, saved[item])
     return await _new(talk, item)
@@ -254,9 +258,11 @@ async def _model(
     write = talk.write
     models: list[str] = []
     notes: dict[str, str] = {}
-    write("asking the provider for its models...\n")
     try:
-        models, notes = await fetch(provider, base_url, key, talk.home, talk.lister)
+        if talk.busy is None:
+            write("asking the provider for its models...\n")
+        with talk.busy("asking the provider for its models") if talk.busy else nullcontext():
+            models, notes = await fetch(provider, base_url, key, talk.home, talk.lister)
     except CatalogError as exc:
         write(f"  no list ({exc}); type the model's name\n")
     if models:

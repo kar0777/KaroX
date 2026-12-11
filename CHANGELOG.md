@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- Slow commands no longer freeze the chat in silence. `/update` (and `/update check`) and starting `/bridge` run beside the chat: a line above the input shows what is happening with a spinner and the time, you can keep talking to the model, and the outcome is written when it is done (never in the middle of an answer). Fetching a provider's model list, installing and signing in to Tailscale and stopping the bridge show on the same line; a message typed meanwhile shows as "1 queued".
+
 ## [6.0.0b4] — December 2026
 
 Fourth beta: a first start without an API key, through `/bridge`.

@@ -90,12 +90,13 @@ class Bridge:
             bind_to_karox(self.process.pid)
         self.mode, self.root, self.url = mode, root, None
         deadline = time.monotonic() + START_TIMEOUT_S
+        process = self.process  # stop() from another thread may clear the attribute
         while time.monotonic() < deadline:
             found = URL_RE.search(self._log())
             if found:
                 self.where, self.url = found.group(1), found.group(2)
                 return self.url
-            if self.process.poll() is not None:
+            if process.poll() is not None:
                 break
             time.sleep(0.5)
         tail = self.log_tail()

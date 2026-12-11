@@ -1302,6 +1302,7 @@ class FullScreenTui:
         self._question_prompt: str = ""
         self._secret_prompt: str = ""
         self._turn_active: bool = False
+        self._jobs_ticker: asyncio.Future[None] | None = None  # see _jobs_changed
         self._turn_status_fn: Callable[[], str] | None = None
         self._turn_interrupt_fn: Callable[[], None] | None = None
 
@@ -1554,7 +1555,24 @@ class FullScreenTui:
     def attach_app(self, chat_app: ChatApp) -> None:
         self._chat_app = chat_app
         chat_app.paint.mark_frames = True  # the conversation pane copies without the frames
+        chat_app.on_jobs = self._jobs_changed
         self.invalidate()
+
+    def _jobs_changed(self) -> None:
+        """Background work started or ended: keep the activity line's spinner and time
+        moving while any runs (a turn has its own ticker)."""
+        self.invalidate()
+        if self._jobs_ticker is None and self._chat_app is not None and self._chat_app.jobs():
+            self._jobs_ticker = asyncio.ensure_future(self._tick_jobs())
+
+    async def _tick_jobs(self) -> None:
+        try:
+            while self._chat_app is not None and self._chat_app.jobs() and not self._closed:
+                await asyncio.sleep(0.12)
+                self.invalidate()
+        finally:
+            self._jobs_ticker = None
+            self.invalidate()
 
     def columns(self) -> int:
         """Cells a line of the conversation can take (the scrollbar column left out)."""
@@ -1923,8 +1941,27 @@ class FullScreenTui:
             room = self._width() - 6 - sum(cell_width(t) for _, t in tail) - 24
             left += [("", clip_cells(_plain_text(phase), max(room, 10))), *tail]
         right: list[tuple[str, str]] = []
+        jobs = self._chat_app.jobs() if self._chat_app is not None else []
+        if jobs:
+            spin = g.get("spin", "|/-\\")
+            what, elapsed = jobs[0]
+            more = f" +{len(jobs) - 1}" if len(jobs) > 1 else ""
+            used = sum(cell_width(t) for _, t in left) + 30  # the queue counter's room
+            room = min(60, self._width() - used - 12)
+            job = [
+                ("accent", spin[int(elapsed * 10) % len(spin)]),
+                ("", " "),
+                ("", clip_cells(_plain_text(what), max(room, 12))),
+                ("muted", f"{more}  {elapsed:.0f}s"),
+            ]
+            if self._turn_active:
+                right += job  # beside the turn's own line
+            else:
+                left = [("", " "), *job]
         queued = sum(1 for item in self._queued_inputs if isinstance(item, tuple))
-        if queued and self._turn_active:
+        if queued and (self._turn_active or jobs):
+            if right:
+                right.append(("muted", dot))
             right += [("warning", f"{queued} queued"), ("muted", " (esc clears)")]
         below = 0 if self._transcript.follow else self._transcript.lines_below
         if below > 0:
@@ -2296,6 +2333,34 @@ class FullScreenTui:
                 self._read_future.set_exception(exc)
             else:
                 self._queued_inputs.append(exc)
+
+        def _queued() -> bool:
+            return any(isinstance(item, tuple) for item in self._queued_inputs)
+
+        @keys.add(
+            "escape",
+            eager=True,  # the command may end any moment: no wait for a second key
+            filter=in_prompt & Condition(_queued) & ~(has_completions | completion_running),
+        )
+        def _clear_queue(event: KeyPressEvent) -> None:
+            # Alt+Enter and Alt+V arrive as Escape plus the key (see _escape_running).
+            pending = event.key_processor.input_queue
+            if pending and not is_searching():
+                nxt = pending[0].key
+                if nxt in (Keys.ControlM, Keys.ControlJ):
+                    pending.popleft()
+                    self._input_buffer.insert_text("\n")
+                    return
+                if nxt == "v":
+                    pending.popleft()
+                    self._attach_clipboard_image()
+                    return
+            # Messages typed while a command waits (a model list, the bridge): Esc
+            # takes them back, as it does during a turn.
+            self._queued_inputs = deque(
+                item for item in self._queued_inputs if not isinstance(item, tuple)
+            )
+            self.invalidate()
 
         @keys.add("escape", filter=in_prompt & (has_completions | completion_running))
         def _cancel_completion(event: KeyPressEvent) -> None:

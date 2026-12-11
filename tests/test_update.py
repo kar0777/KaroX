@@ -553,3 +553,18 @@ def test_update_uses_uv_in_an_environment_without_pip(
     result = update.run_update(source, lambda _l: None, python=python, workdir=tmp_path)
     assert result.status == "updated"
     assert update.installed(python, ask=True).version == result.new_version
+
+
+def test_an_abort_before_the_worker_starts_still_stops_it(tmp_path: Path) -> None:
+    """/update then /quit at once: close() aborts before the worker thread has called
+    run_update, which used to re-arm and run the whole clone and pip anyway."""
+    update.arm()  # what /update does when it schedules the run
+    update.abort()  # the quit, before the worker starts
+    source = update.Source(repo=str(tmp_path / "no-repo"), branch="karox6/main")
+    lines: list[str] = []
+    with pytest.raises(update.UpdateError, match="stopped"):
+        update.run_update(source, lines.append, armed=True, workdir=tmp_path)
+    update.arm()  # the next update runs again
+    with pytest.raises(update.UpdateError) as failed:
+        update.run_update(source, lines.append, armed=True, workdir=tmp_path)
+    assert "stopped" not in str(failed.value)

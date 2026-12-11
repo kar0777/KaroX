@@ -951,9 +951,79 @@ def test_only_the_agent_bridge_gets_the_models_key(tmp_path):
 
     app._bridge_instance = Bridge()
     app._tailscale_ready = ready
-    asyncio.run(app._bridge(""))  # direct: ChatGPT's model runs the tools
-    asyncio.run(app._bridge("agent"))
+
+    async def both():
+        await app._bridge("")  # direct: ChatGPT's model runs the tools
+        await asyncio.gather(*app._job_tasks)  # it starts beside the chat
+        await app._bridge("agent")
+        await asyncio.gather(*app._job_tasks)
+
+    asyncio.run(both())
     assert [(kw["mode"], kw["env"]) for kw in started] == [
         ("direct", {}),
         ("agent", {"KAROX_BRIDGE_API_KEY": "sk-a"}),
     ]
+    assert term.text.count("not in a test") == 2  # its failure is said in the chat
+
+
+def test_the_chat_answers_while_update_check_runs(tmp_path, monkeypatch):
+    """/update used to hold the chat for its whole network check with nothing on the
+    screen: now it runs beside the chat, shown as a job, and says its outcome after."""
+    import time as _time
+
+    from karox6 import update
+
+    seen: dict[str, object] = {}
+
+    def slow_check(source, out, **kwargs):
+        out("fetching the branch")
+        deadline = _time.monotonic() + 10
+        while not seen.get("answered") and _time.monotonic() < deadline:
+            _time.sleep(0.02)  # until the chat has answered a message meanwhile
+        seen["kwargs"] = kwargs
+        old = update.Installed("6.0.0b4", "a" * 40, "uv")
+        return update.Result("current", old, "6.0.0b4", "a" * 40)
+
+    monkeypatch.setattr(update, "run_update", slow_check)
+    term = FakeTerm(["/update check", "how are you?", "/quit"])
+    app, _ = make_app(tmp_path, [Turn(text="fine, thanks")], term)
+
+    jobs_during_turn = []
+    original = app._consume
+
+    async def consume(text, label=None):
+        jobs_during_turn.append([what for what, _ in app.jobs()])
+        result = await original(text, label)
+        seen["answered"] = True
+        return result
+
+    app._consume = consume
+    asyncio.run(app.run())
+    assert seen["kwargs"] == {"force": False, "check_only": True, "armed": True}
+    [[running]] = jobs_during_turn  # one turn, one job beside it
+    assert running.startswith("checking for updates")
+    text = term.text
+    assert "checking for updates...\n" in text  # plain mode: said in text
+    assert text.index("fine, thanks") < text.index("is up to date.")
+    assert "fetching the branch" not in text.replace("checking for updates: ", "")  # no step spam
+
+
+def test_a_slow_step_shows_on_the_activity_line(tmp_path):
+    term = FakeTerm(["/quit"])
+    app, _ = make_app(tmp_path, [], term)
+    changes = []
+    app.on_jobs = lambda: changes.append([what for what, _ in app.jobs()])
+    with app.busy("asking the provider for its models") as job:
+        job.phase = "asking the provider for its models: 120 found"
+        assert app.jobs()[0][0] == "asking the provider for its models: 120 found"
+    assert app.jobs() == []
+    assert changes == [["asking the provider for its models"], []]
+    assert "asking the provider for its models..." not in term.text  # the line shows it
+
+
+def test_without_an_activity_line_a_slow_step_is_said_in_text(tmp_path):
+    term = FakeTerm(["/quit"])
+    app, _ = make_app(tmp_path, [], term)  # plain mode: no on_jobs
+    with app.busy("asking the provider for its models"):
+        pass
+    assert "asking the provider for its models...\n" in term.text

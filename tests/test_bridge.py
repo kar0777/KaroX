@@ -67,6 +67,8 @@ def test_chat_bridge_command_shows_the_card_and_stops_on_exit(tmp_path):
     lines = iter(["/bridge", "/bridge", "/bridge url", "/quit"])
 
     async def read_line(_prompt):
+        # The bridge starts beside the chat: a person reads its card before going on.
+        await asyncio.gather(*app._job_tasks)
         return next(lines)
 
     app = ChatApp(
@@ -92,3 +94,33 @@ def test_chat_bridge_command_shows_the_card_and_stops_on_exit(tmp_path):
     assert text.count(URL) == 1  # the secret link only on /bridge url
     assert "stopping the bridge" in text
     assert not app.bridge.running()
+
+
+def test_a_quit_stops_a_bridge_that_never_comes_up(tmp_path):
+    """No Tailscale URL ever: the start would wait START_TIMEOUT_S (2 minutes). A quit
+    meanwhile stops it at once instead of waiting that out."""
+    import time
+
+    out: list[str] = []
+    lines = iter(["/bridge", "/quit"])
+
+    async def read_line(_prompt):
+        return next(lines)
+
+    app = ChatApp(
+        config=SessionConfig(model="m", workspace=tmp_path, home=tmp_path / "home"),
+        provider=ScriptedProvider([]),
+        read_line=read_line,
+        write=out.append,
+    )
+    app.bridge.launcher = stand_in(tmp_path, "time.sleep(60)")
+
+    async def ready():
+        return True
+
+    app._tailscale_ready = ready
+    began = time.monotonic()
+    asyncio.run(app.run())
+    assert time.monotonic() - began < 30
+    assert not app.bridge.running()
+    assert "stopping the bridge" in "".join(out)

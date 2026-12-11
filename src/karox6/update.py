@@ -178,9 +178,13 @@ def run_update(
     force: bool = False,
     check_only: bool = False,
     workdir: Path | None = None,
+    armed: bool = False,
 ) -> Result:
-    """Clone, compare, build, check and install; raises :class:`UpdateError` on failure."""
-    _ABORT.clear()  # a new update re-arms; abort() only stops the one in flight
+    """Clone, compare, build, check and install; raises :class:`UpdateError` on failure.
+    ``armed``: the caller ran :func:`arm` when it scheduled this run, so an abort()
+    that came before the worker thread started still counts."""
+    if not armed:
+        arm()
     python = python or sys.executable
     if shutil.which("git") is None:
         raise UpdateError(
@@ -587,6 +591,11 @@ _CHILDREN: set[subprocess.Popen[str]] = set()
 _CHILDREN_LOCK = threading.Lock()
 
 
+def arm() -> None:
+    """A new update starts: abort() only stops the one in flight."""
+    _ABORT.clear()
+
+
 def abort() -> None:
     """Stop a running update now: kill its child process trees (git clone and its
     helpers, pip and its builds) and refuse new ones until the next ``run_update``
@@ -628,6 +637,8 @@ def _run(argv: list[str], timeout: float = 120) -> subprocess.CompletedProcess[s
         raise UpdateError(f"cannot run {argv[0]}: {exc}") from exc
     with _CHILDREN_LOCK:
         _CHILDREN.add(proc)
+    if _ABORT.is_set():  # abort() ran while it was starting: it missed this child
+        kill_tree(proc.pid)
     try:
         try:
             out, err = proc.communicate(timeout=timeout)

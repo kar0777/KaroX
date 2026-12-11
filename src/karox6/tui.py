@@ -500,6 +500,17 @@ class _TurnRecord:
 UNDO_DEPTH = 50  # turns /undo can step back through
 SNAPSHOT_WAIT_S = 5.0  # a turn waits this long for its "before" snapshot, then starts
 SNAPSHOT_AFTER_WAIT_S = 3.0  # and this long, when it ends, for the snapshot of its result
+JOB_GRACE_S = 1.5  # a quit waits this long for background work (an update, the bridge)
+
+
+@dataclass(slots=True)
+class Job:
+    """Slow work a command started (an update, the bridge, a provider's model list): the
+    activity line shows it with a spinner and its time instead of a silent wait."""
+
+    label: str  # "checking for updates"
+    started: float
+    phase: str = ""  # its latest step, shown instead of the label when set
 
 
 class _PromptInterrupt(KeyboardInterrupt):
@@ -615,6 +626,8 @@ class ChatApp:
         if initialize is None:
             self.session = self._new_session(**(session_kwargs or {}))
         self._bridge_instance: Bridge | None = None
+        self._bridge_start: asyncio.Future[Any] | None = None  # /bridge, while it starts
+        self._bridge_model = ""  # the model the running bridge was started with
         self.bridge_agent_args = list(bridge_agent_args or [])
         self.bridge_env = dict(bridge_env or {})
         # Set while the chat has no model yet: takes the first /setup choice (the caller
@@ -623,6 +636,10 @@ class ChatApp:
         self._read_secret = read_secret or self._read_answer
         self._question_lock = asyncio.Lock()
         self._turn_running = False
+        self._jobs: list[Job] = []
+        self._job_tasks: set[asyncio.Task[None]] = set()
+        self._held: list[str] = []  # what background work said during a turn
+        self.on_jobs: Callable[[], None] | None = None  # the full-screen UI: redraw while busy
         self.update_source: Any = None  # karox6.update.Source (None: the default)
         self.update_note = ""  # "6.0.0.dev41" when the background check found it
         self._updating = False
@@ -723,13 +740,30 @@ class ChatApp:
             from karox6 import update
 
             update.abort()  # kill the update's clone/pip instead of hanging on its timeouts
+        if self._job_tasks:
+            # A moment to finish and say how it ended (an aborted update fails at once),
+            # then whatever still runs is dropped.
+            await asyncio.wait(list(self._job_tasks), timeout=JOB_GRACE_S)
+        for task in list(self._job_tasks):
+            task.cancel()
+        for task in list(self._job_tasks):
+            with contextlib.suppress(BaseException):
+                await task
         if self._session_task is not None:
             with contextlib.suppress(Exception):
                 await self._session_task
             self._session_task = None
+        start = self._bridge_start
+        if start is not None and not start.done():
+            # A moment to come up; a start that hangs (no Tailscale URL) is stopped
+            # below instead of holding the quit for its whole timeout.
+            await asyncio.wait({start}, timeout=JOB_GRACE_S)
         if self._bridge_instance is not None and self._bridge_instance.running():
             self.write("stopping the bridge...\n")
             await asyncio.to_thread(self._bridge_instance.stop)
+        if start is not None:  # its process is gone: the start ends at once now
+            with contextlib.suppress(Exception):
+                await start
         if self._checkpoints is not None:
             self._checkpoints.abort()  # a snapshot still being taken must not delay the exit
 
@@ -890,6 +924,61 @@ class ChatApp:
                         await worker
             finally:
                 restore()
+                held, self._held = self._held, []
+                for text in held:  # background work that finished during the turn
+                    self.write(text)
+
+    # -- background work ------------------------------------------------------------
+
+    def jobs(self) -> list[tuple[str, float]]:
+        """(what, seconds) of the slow work running now, oldest first."""
+        now = time.monotonic()
+        return [(job.phase or job.label, now - job.started) for job in self._jobs]
+
+    @contextlib.contextmanager
+    def busy(self, label: str) -> Iterator[Job]:
+        """Show ``label`` on the activity line while the block runs."""
+        job = Job(label, time.monotonic())
+        if self.on_jobs is None:  # no activity line (plain or inline mode): one line
+            self.write(self.paint("dim", f"{label}...") + "\n")
+        self._jobs.append(job)
+        self._jobs_changed()
+        try:
+            yield job
+        finally:
+            self._jobs.remove(job)
+            self._jobs_changed()
+
+    def _jobs_changed(self) -> None:
+        if self.on_jobs is not None:
+            self.on_jobs()
+
+    def say(self, text: str) -> None:
+        """Write from background work: held back while a turn streams its answer."""
+        if self._turn_running:
+            self._held.append(text)
+        else:
+            self.write(text)
+
+    def background(self, label: str, work: Callable[[Job], Awaitable[None]]) -> None:
+        """Run ``work`` beside the chat: the command returns at once, the activity line
+        shows the job, and messages typed meanwhile go to the model as usual."""
+
+        async def run() -> None:
+            with self.busy(label) as job:
+                try:
+                    await work(job)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # said in the chat, never lost in a task
+                    self.say(
+                        self.paint("red", f"{self.glyph['fail']} {label}: {_plain_text(str(exc))}")
+                        + "\n"
+                    )
+
+        task = asyncio.ensure_future(run())
+        self._job_tasks.add(task)
+        task.add_done_callback(self._job_tasks.discard)
 
     def activity(self) -> tuple[str, float]:
         """What the running turn is doing now, and for how long it has run."""
@@ -1769,13 +1858,12 @@ class ChatApp:
         )
 
     async def _update(self, arg: str) -> None:
-        """/update: what `karox update` does, with its lines in the conversation."""
-        from concurrent.futures import ThreadPoolExecutor
-
+        """/update: what `karox update` does, beside the chat. Its steps show on the
+        activity line; the outcome is written when it is done."""
         from karox6 import update
 
         if self._updating:
-            self.write("an update is already running\n")
+            self.write("an update is already running (see the line above the input)\n")
             return
         if arg not in ("", "check", "force"):
             self.write(
@@ -1784,30 +1872,56 @@ class ChatApp:
                 + "\n"
             )
             return
+        source = self.update_source or update.Source.from_settings()
+        self._updating = True
+        label = "checking for updates" if arg == "check" else "updating KaroX"
+        update.arm()  # before it is scheduled: a quit right after it still aborts it
+        self.background(label, lambda job: self._run_update(job, source, arg))
+        if self.on_jobs is not None:  # else busy() has said it in plain text
+            self.write(self.paint("dim", f"{label}... (the chat stays free meanwhile)") + "\n")
+
+    async def _run_update(self, job: Job, source: Any, arg: str) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        from karox6 import update
+
         loop = asyncio.get_running_loop()
+        steps: list[str] = []
 
         def out(line: str) -> None:
             # Updater lines carry remote bytes (commit subjects, git/pip stderr): strip
             # terminal controls so a hostile repo cannot write CSI/OSC into the chat.
-            text = self.paint("dim", f"  {_plain_text(line)}") + "\n"
-            loop.call_soon_threadsafe(self.write, text)
+            text = " ".join(_plain_text(line).split())
+            steps.append(text)
+            if text:
+                loop.call_soon_threadsafe(setattr, job, "phase", f"{job.label}: {text}")
 
-        source = self.update_source or update.Source.from_settings()
-        self._updating = True
         try:
             # Its own one-thread pool: run_update is minutes of subprocess work and
             # asyncio.to_thread's threads are non-daemon, so a quit would hang on them.
             # close() calls update.abort() to kill the clone/pip it is sitting inside.
-            with ThreadPoolExecutor(1, thread_name_prefix="karox6-update") as pool:
+            pool = ThreadPoolExecutor(1, thread_name_prefix="karox6-update")
+            try:
                 result = await loop.run_in_executor(
                     pool,
                     lambda: update.run_update(
-                        source, out, force=arg == "force", check_only=arg == "check"
+                        source,
+                        out,
+                        force=arg == "force",
+                        check_only=arg == "check",
+                        armed=True,
                     ),
                 )
+            finally:
+                # A quit cancels this wait: the thread ends once abort() has killed
+                # its git/pip, and the event loop never blocks on it meanwhile.
+                pool.shutdown(wait=False)
         except update.UpdateError as exc:
-            self.write(
-                self.paint("red", f"{self.glyph['fail']} update failed: {_plain_text(str(exc))}")
+            # The steps it got through say where it stopped.
+            tail = "".join(self.paint("dim", f"  {line}") + "\n" for line in steps[-6:])
+            self.say(
+                tail
+                + self.paint("red", f"{self.glyph['fail']} update failed: {_plain_text(str(exc))}")
                 + "\n"
             )
             return
@@ -1815,18 +1929,18 @@ class ChatApp:
             self._updating = False
         lines = update.describe(result)
         color = "green" if result.status in ("updated", "current") else "yellow"
-        self.write(self.paint(color, lines[0]) + "\n")
-        for line in lines[1:]:
-            self.write(self.paint("dim", line) + "\n")
+        text = self.paint(color, lines[0]) + "\n"
+        text += "".join(self.paint("dim", line) + "\n" for line in lines[1:])
         if result.status == "updated":
             self.update_note = ""
-            self.write(
+            text += (
                 self.paint("bold", f"restart KaroX to use {_plain_text(result.new_version)}")
                 + self.paint("dim", " (/quit, then karox; --continue resumes this session)")
                 + "\n"
             )
         elif result.status == "available":
-            self.write(self.paint("dim", "/update installs it") + "\n")
+            text += self.paint("dim", "/update installs it") + "\n"
+        self.say(text)
 
     def notice_update(self, version: str) -> None:
         """The background check found a newer version: one line, never during a turn."""
@@ -1922,6 +2036,7 @@ class ChatApp:
                 self.write,
                 self.config.home,
                 picker=self.picker,
+                busy=self.busy,
             )
         except (EOFError, KeyboardInterrupt):
             choice = None
@@ -1953,6 +2068,7 @@ class ChatApp:
                 self.write,
                 self.config.home,
                 picker=self.picker,
+                busy=self.busy,
             )
         except (EOFError, KeyboardInterrupt):
             self.write("setup cancelled\n")
@@ -2057,7 +2173,8 @@ class ChatApp:
         found: list[str] | None
         key = getattr(self.provider, "api_key", None)
         try:
-            found, self._model_notes = await fetch(where[0], where[1], key, self.config.home)
+            with self.busy("asking the provider for its models"):
+                found, self._model_notes = await fetch(where[0], where[1], key, self.config.home)
             # What the list said (window, pictures) is in models.json now: read it again.
             self.session.reread_model_facts()
         except CatalogError as exc:
@@ -2162,11 +2279,15 @@ class ChatApp:
         from karox6.bridge import BridgeError
 
         b = self.bridge
+        if self._bridge_start is not None and not self._bridge_start.done():
+            self.write("the bridge is starting (see the line above the input)\n")
+            return
         if arg == "stop":
             if not b.running():
                 self.write("the bridge is not running\n")
                 return
-            await asyncio.to_thread(b.stop)
+            with self.busy("stopping the bridge"):
+                await asyncio.to_thread(b.stop)
             self.write("bridge stopped (its Tailscale route is removed)\n")
             return
         if arg in ("url", "log"):
@@ -2195,21 +2316,29 @@ class ChatApp:
             return
         if not await self._tailscale_ready():
             return
-        self.write(self.paint("dim", "starting the bridge (Tailscale Funnel)...") + "\n")
-        try:
-            await asyncio.to_thread(
+        started = asyncio.ensure_future(
+            asyncio.to_thread(
                 b.start,
                 mode=mode,
                 root=Path(self.config.workspace).resolve(),  # also with no session yet
-                agent_args=self.bridge_agent_args,
+                agent_args=list(self.bridge_agent_args),  # not the list /model edits
                 # Only the agent bridge talks to a model: a direct one must not hand the
                 # key to the tools ChatGPT runs.
                 env=self.bridge_env if mode == "agent" else {},
             )
-        except (BridgeError, OSError) as exc:
-            self.write(self.paint("red", str(exc)) + "\n")
-            return
-        self._bridge_card()
+        )
+        self._bridge_start = started
+        self._bridge_model = self.config.model  # what its agent mode runs
+
+        async def wait(_job: Job) -> None:
+            try:
+                await asyncio.shield(started)  # a quit waits for it in close()
+            except (BridgeError, OSError) as exc:
+                self.say(self.paint("red", str(exc)) + "\n")
+                return
+            self._bridge_card()
+
+        self.background("starting the bridge (Tailscale Funnel)", wait)
 
     async def _tailscale_ready(self) -> bool:
         """Before the first /bridge: install Tailscale and sign in, with the user's yes."""
@@ -2227,7 +2356,8 @@ class ChatApp:
                 return False
             return answer.strip().lower() in ("", "y", "yes", "д", "да")
 
-        current = await asyncio.to_thread(ts.state)
+        with self.busy("checking Tailscale"):
+            current = await asyncio.to_thread(ts.state)
         if current.kind == "missing":
             plan = ts.install_plan()
             self.write(
@@ -2245,7 +2375,9 @@ class ChatApp:
                 self.write(f"  Later: {self.paint('cyan', plan.manual)}, then /bridge\n")
                 return False
             self.write(self.paint("dim", "installing Tailscale...") + "\n")
-            if not await asyncio.to_thread(ts.install, plan, out):
+            with self.busy("installing Tailscale"):
+                installed = await asyncio.to_thread(ts.install, plan, out)
+            if not installed:
                 self.write(
                     self.paint("red", "Tailscale did not install.")
                     + f" Try by hand: {self.paint('cyan', plan.manual)} ({ts.DOWNLOAD})\n"
@@ -2261,7 +2393,8 @@ class ChatApp:
             if not await yes("Sign in now?"):
                 self.write("  Later: open the Tailscale app and sign in, then /bridge\n")
                 return False
-            current = await asyncio.to_thread(ts.sign_in, current.exe, out)
+            with self.busy("waiting for the Tailscale sign-in in the browser"):
+                current = await asyncio.to_thread(ts.sign_in, current.exe, out)
             if current.kind in ("signed_out", "stopped"):
                 self.write(
                     self.paint("red", "Not signed in yet.")
@@ -2285,7 +2418,7 @@ class ChatApp:
         how = (
             "ChatGPT's model uses KaroX tools"
             if b.mode == "direct"
-            else (f"tasks go to {self.config.model}")
+            else (f"tasks go to {self._bridge_model or self.config.model}")
         )
         rows: list[tuple[str, str]] = [
             (
@@ -2305,7 +2438,7 @@ class ChatApp:
             ("Project", str(b.root)),
             ("", self.paint("dim", "/bridge url secret no-auth link · /bridge log · /bridge stop")),
         ]
-        self.write(_box("KaroX bridge", rows, self.glyph.get("box", "ascii") == "fancy") + "\n")
+        self.say(_box("KaroX bridge", rows, self.glyph.get("box", "ascii") == "fancy") + "\n")
 
     def _context_summary(self, *, with_threshold: bool = False) -> str:
         used = self.session.context_tokens() if self.session.messages else 0
@@ -2811,7 +2944,9 @@ def terminal_io(
     answers: PromptSession[str] | None = None
 
     async def read_line(prompt: str) -> str:
-        return await main.prompt_async(prompt)
+        # Background work (an update, the bridge) may finish while this is open.
+        with patch_stdout(raw=True):
+            return await main.prompt_async(prompt)
 
     async def read_answer(prompt: str) -> str:
         from karox6.tui_terminal import question_bindings
@@ -2839,7 +2974,10 @@ def secret_reader() -> ReadLine:
             session.app.ttimeoutlen = 0.12
 
             async def hidden(prompt: str) -> str:
-                return await session.prompt_async(prompt, is_password=True, handle_sigint=False)
+                from prompt_toolkit.patch_stdout import patch_stdout
+
+                with patch_stdout(raw=True):
+                    return await session.prompt_async(prompt, is_password=True, handle_sigint=False)
 
             return hidden
         except ImportError:
