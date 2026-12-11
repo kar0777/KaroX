@@ -91,7 +91,8 @@ def load_settings(profile: str | None = None, path: Path | None = None) -> dict[
         return {}
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
+        # UnicodeDecodeError: a file Windows PowerShell 5 saved as UTF-16.
         raise SettingsError(f"cannot read {path}: {exc}") from exc
     profiles = data.pop("profiles", {})
     rules = _model_effort_rules(data.pop("models", {}), path)
@@ -193,7 +194,7 @@ def save_settings(
     if path.is_file() and not replace:
         try:
             data = tomllib.loads(path.read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
             raise SettingsError(f"cannot read {path}: {exc}") from exc
     data.update(updates)
     lines: list[str] = []
@@ -223,7 +224,7 @@ def saved_providers(path: Path | None = None) -> dict[str, dict[str, Any]]:
     path = path or config_path()
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError):
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
         return {}
     profiles = data.get("profiles")
     if not isinstance(profiles, dict):
@@ -243,7 +244,7 @@ def save_provider(name: str, values: dict[str, Any], path: Path | None = None) -
     if path.is_file():
         try:
             data = tomllib.loads(path.read_text(encoding="utf-8"))
-        except (OSError, tomllib.TOMLDecodeError) as exc:
+        except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
             raise SettingsError(f"cannot read {path}: {exc}") from exc
     values = {k: v for k, v in values.items() if k in PROVIDER_KEYS and v not in (None, "")}
     profiles = data.get("profiles")

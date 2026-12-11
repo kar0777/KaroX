@@ -363,6 +363,23 @@ def test_esc_in_the_first_setup_opens_the_chat_even_when_resuming(launch: Launch
     t.key(*["backspace"] * len("/bridge"))
     t.line("/new")  # the resumed session waits for a model; nothing crashed
     t.wait("No model here yet.")
+    t.line("/setup")  # there is nothing to resume: said once, then a new session
+    t.wait("Provider (9)")
+    t.send("other")
+    t.key("enter")
+    t.wait("Server URL")
+    t.line(chat.model.url)
+    t.wait("Name for this provider")
+    t.key("enter")
+    t.wait("Hidden input")
+    t.key("enter")
+    t.wait("Model (2)")
+    t.key("enter")
+    t.wait("Type a task to start.")
+    chat.turn("hello")
+    assert "x" in t.text()
+    t.line("/status")  # a session command works now (it used to retry the resume)
+    t.wait("messages   2")
     t.key("ctrl-d")
     assert t.wait_exit() == 0
 

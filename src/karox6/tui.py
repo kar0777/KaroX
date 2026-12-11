@@ -1889,14 +1889,17 @@ class ChatApp:
             self.bridge_env = {name: key for name in self.bridge_env}
         self.write(f"key saved (encrypted for your user) in {where}; in use now\n")
 
-    async def _open_resumed(self) -> None:
-        """``--resume``: load the saved session and show its last exchanges."""
+    async def _open_resumed(self) -> bool:
+        """``--resume``: load the saved session and show its last exchanges. False: it
+        could not be loaded (said here once; the next start makes a new session)."""
+        self.replay_on_start = False
         try:
             await self._ensure_session()
         except (ValueError, FileNotFoundError) as exc:  # an unknown id: said once here
             self.write(self.paint("red", str(exc)) + "\n")
-        else:
-            self.replay_history()
+            return False
+        self.replay_history()
+        return True
 
     def _no_model_hint(self) -> None:
         self.write(
@@ -1933,10 +1936,8 @@ class ChatApp:
         # Start the session now: the provider takes its key out of the environment
         # before anything else (a /bridge started later) could inherit it.
         try:
-            if self.replay_on_start:
-                await self._open_resumed()
-            else:
-                await self._ensure_session()
+            if not (self.replay_on_start and await self._open_resumed()):
+                await self._ensure_session()  # a new session (also when the resume failed)
         except Exception as exc:  # the next task tries again
             self.write(self.paint("red", f"could not start with this model: {exc}") + "\n")
             return
@@ -2201,7 +2202,9 @@ class ChatApp:
                 mode=mode,
                 root=Path(self.config.workspace).resolve(),  # also with no session yet
                 agent_args=self.bridge_agent_args,
-                env=self.bridge_env,
+                # Only the agent bridge talks to a model: a direct one must not hand the
+                # key to the tools ChatGPT runs.
+                env=self.bridge_env if mode == "agent" else {},
             )
         except (BridgeError, OSError) as exc:
             self.write(self.paint("red", str(exc)) + "\n")

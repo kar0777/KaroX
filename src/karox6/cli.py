@@ -877,9 +877,13 @@ async def _chat_async(args: argparse.Namespace, splash: Any = None) -> int:
         app.config = _session_config(args, workspace, home, stream_deltas=True)
         app.config.reasoning_effort = pre_effort
         app.config.model_efforts.update(pre_efforts)
-        session_kwargs = (
-            resume_kwargs(home, args.resume, workspace=workspace) if args.resume else {}
-        )
+        try:
+            session_kwargs = (
+                resume_kwargs(home, args.resume, workspace=workspace) if args.resume else {}
+            )
+        except (ValueError, FileNotFoundError):
+            args.resume = None  # said once; the next start is a new session
+            raise
         if args.fork and not args.resume:
             # A new session that starts with the saved one's conversation.
             app._fork_source = resume_kwargs(home, args.fork, workspace=workspace)

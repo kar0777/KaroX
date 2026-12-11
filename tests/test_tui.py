@@ -921,3 +921,39 @@ def test_diff_without_git_shows_this_sessions_changes(tmp_path):
     assert "-    return a - b" in term.text
     assert "+    return a + b" in term.text
     assert "not a git repository" not in term.text
+
+
+def test_only_the_agent_bridge_gets_the_models_key(tmp_path):
+    from karox6.bridge import BridgeError
+
+    term = FakeTerm(["/quit"])
+    app, _ = make_app(
+        tmp_path,
+        [],
+        term,
+        bridge_agent_args=["--model", "test", "--api-key-env", "KAROX_BRIDGE_API_KEY"],
+        bridge_env={"KAROX_BRIDGE_API_KEY": "sk-a"},
+    )
+    started: list[dict] = []
+
+    class Bridge:
+        url = None
+
+        def running(self):
+            return False
+
+        def start(self, **kw):
+            started.append(kw)
+            raise BridgeError("not in a test")
+
+    async def ready():
+        return True
+
+    app._bridge_instance = Bridge()
+    app._tailscale_ready = ready
+    asyncio.run(app._bridge(""))  # direct: ChatGPT's model runs the tools
+    asyncio.run(app._bridge("agent"))
+    assert [(kw["mode"], kw["env"]) for kw in started] == [
+        ("direct", {}),
+        ("agent", {"KAROX_BRIDGE_API_KEY": "sk-a"}),
+    ]

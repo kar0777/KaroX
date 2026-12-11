@@ -100,3 +100,14 @@ def test_a_broken_config_does_not_block_the_way_out(monkeypatch, tmp_path, capsy
     assert done.value.code == 0
     assert cli.main(["run", "hi"]) == 2
     assert "karox uninstall" in capsys.readouterr().err
+
+
+def test_a_utf16_config_does_not_block_the_way_out(monkeypatch, tmp_path, capsys):
+    # Windows PowerShell 5 writes UTF-16 with `>` or Out-File.
+    (tmp_path / "config.toml").write_text('model = "m"\n', encoding="utf-16")
+    monkeypatch.setenv("KAROX_HOME", str(tmp_path))
+    with pytest.raises(SystemExit) as done:
+        cli.main(["--version"])
+    assert done.value.code == 0
+    assert cli.main(["run", "hi"]) == 2
+    assert "karox uninstall" in capsys.readouterr().err
