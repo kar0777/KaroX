@@ -159,6 +159,11 @@ async def run_setup(
     if offer_bridge:
         entries.append(("bridge", None))
         labels.append(f"+ {BRIDGE_ONLY_LABEL}")
+        write(
+            "\nWelcome to KaroX! First: which model should do the work?\n"
+            "Pick a provider and paste its API key. No key? Take the last line:\n"
+            "ChatGPT or Claude in the browser works here. /setup changes this later.\n"
+        )
     if picker is not None:
         picked = await picker("Provider", labels, labels[0] if saved else None)
         if picked is None or picked not in labels:
