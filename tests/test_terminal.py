@@ -345,6 +345,28 @@ def test_first_run_without_a_key_opens_the_chat_for_the_bridge(launch: Launcher)
     assert t.wait_exit() == 0
 
 
+def test_esc_in_the_first_setup_opens_the_chat_even_when_resuming(launch: Launcher) -> None:
+    env = launch.env()
+    del env["KAROX_API_KEY"]
+    chat = launch.start(
+        [Reply(text="x")], model=False, ready="filter ›", env=env, args=("--resume", "last")
+    )
+    t = chat.term
+    t.wait("Provider (10)")
+    t.send("openai")
+    t.key("enter")
+    t.wait("Get a key at https://platform.openai.com/api-keys")
+    t.wait("Hidden input")
+    t.key("esc")  # a step after the list: the chat still opens, without a model
+    t.wait("lets ChatGPT or Claude work here.")
+    t.wait(lambda _s: any("/bridge" in line for line in typed(t)))
+    t.key(*["backspace"] * len("/bridge"))
+    t.line("/new")  # the resumed session waits for a model; nothing crashed
+    t.wait("No model here yet.")
+    t.key("ctrl-d")
+    assert t.wait_exit() == 0
+
+
 def test_inline_mode_stays_in_the_scrollback(launch: Launcher) -> None:
     chat = launch.start(
         [Reply(text="inline answer"), Reply(calls=[PUSH]), Reply(text="ok")], args=("--inline",)

@@ -998,10 +998,25 @@ async def _chat_async(args: argparse.Namespace, splash: Any = None) -> int:
         args.saved_key = choice.name
         if choice.key:  # what was just typed, not a variable set for another server
             args.api_key_env = None
+        elif stashed_key is not None and args.api_key_env:
+            os.environ[args.api_key_env] = stashed_key  # _provider() takes it out again
+        if app is not None:
+            # The start worked the effort out for no model at all: again for this one.
+            try:
+                app.config.reasoning_effort, _note = resolve_effort(
+                    args.reasoning_effort,
+                    choice.provider,
+                    choice.model,
+                    getattr(args, "model_efforts", {}) or {},
+                    choice.base_url,
+                )
+            except ValueError:
+                app.config.reasoning_effort = None
 
     app: ChatApp | None = None
     summary: str | None = None
     no_model = False
+    stashed_key: str | None = None  # the key variable, out of reach of /bridge's tools
     banner = True
     if ui is not None and not chose_model:
         # The welcome card is part of the very first frame (it used to pop in a frame
@@ -1018,8 +1033,10 @@ async def _chat_async(args: argparse.Namespace, splash: Any = None) -> int:
                     choice = await run_setup(
                         read_answer, read_secret, write_fn, home, picker=pick_fn, offer_bridge=True
                     )
-                except (EOFError, KeyboardInterrupt):
+                except EOFError:
                     return 2
+                except KeyboardInterrupt:  # Esc in a step after the list
+                    choice = None
                 if choice is None or choice.bridge_only:
                     # No model: the chat opens all the same. /bridge needs none (ChatGPT or
                     # Claude does the thinking), and /setup adds one later.
@@ -1029,6 +1046,8 @@ async def _chat_async(args: argparse.Namespace, splash: Any = None) -> int:
             if app is None:
                 app = make_app()
             if no_model:
+                if args.api_key_env:
+                    stashed_key = os.environ.pop(args.api_key_env, None)
                 app.adopt_model = adopt
                 if ui is not None:
                     ui.prefill("/bridge")

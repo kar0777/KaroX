@@ -198,7 +198,7 @@ async def _saved(talk: _Talk, name: str, table: dict[str, Any]) -> Choice | None
     # A profile written by hand has no key name: its own name, never the unnamed key.
     key_name = str(table.get("saved_key") or name)
     key = load_key(home, key_name)
-    if key is None and not table.get("api_key_env"):
+    if key is None and not table.get("api_key_env") and not _on_this_computer(base_url):
         key = (await talk.read_secret("API key (hidden; Enter to skip): ")).strip() or None
         if key:
             key_name = key_name or name
@@ -301,6 +301,12 @@ def _show(write: Write, models: list[str], default: str) -> None:
 def _clean_name(text: str) -> str:
     """A provider name that works as a profile and a file name: letters, digits, - and _."""
     return "-".join("".join(c if c.isalnum() or c in "-_" else " " for c in text).split()).lower()
+
+
+def _on_this_computer(base_url: str) -> bool:
+    """A server on this computer (Ollama, LM Studio): it takes no key."""
+    host = urlsplit(base_url if "//" in base_url else f"//{base_url}").hostname or ""
+    return host.lower() in ("localhost", "127.0.0.1", "::1")
 
 
 def _host(table: dict[str, Any]) -> str:

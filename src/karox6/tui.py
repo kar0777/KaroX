@@ -679,13 +679,8 @@ class ChatApp:
         (the full-screen app puts it into its very first frame)."""
         if banner:
             self.write(self._banner())
-        if self.replay_on_start:
-            try:
-                await self._ensure_session()
-            except (ValueError, FileNotFoundError) as exc:  # an unknown id: said once here
-                self.write(self.paint("red", str(exc)) + "\n")
-            else:
-                self.replay_history()
+        if self.replay_on_start and self.adopt_model is None:  # else: after /setup
+            await self._open_resumed()
         if self.snapshots:
             # The first snapshot reads the whole project: start it while the user types.
             self._warmup = asyncio.ensure_future(self._snapshot())
@@ -995,6 +990,9 @@ class ChatApp:
         the next message."""
         from karox6.clipboard import ClipboardError, grab_image, in_daemon_thread
 
+        if self.adopt_model is not None:  # Alt+V / Ctrl+V come here outside the command loop
+            self._no_model_hint()
+            return
         await self._ensure_session()
         number = len(self._pending_images) + len(self._carried) + 1
         stamp = time.strftime("%H%M%S")
@@ -1891,6 +1889,15 @@ class ChatApp:
             self.bridge_env = {name: key for name in self.bridge_env}
         self.write(f"key saved (encrypted for your user) in {where}; in use now\n")
 
+    async def _open_resumed(self) -> None:
+        """``--resume``: load the saved session and show its last exchanges."""
+        try:
+            await self._ensure_session()
+        except (ValueError, FileNotFoundError) as exc:  # an unknown id: said once here
+            self.write(self.paint("red", str(exc)) + "\n")
+        else:
+            self.replay_history()
+
     def _no_model_hint(self) -> None:
         self.write(
             "No model here yet. "
@@ -1923,6 +1930,16 @@ class ChatApp:
         self.config.model = choice.model
         self.config.provider_name = choice.provider
         self.key_name = choice.name
+        # Start the session now: the provider takes its key out of the environment
+        # before anything else (a /bridge started later) could inherit it.
+        try:
+            if self.replay_on_start:
+                await self._open_resumed()
+            else:
+                await self._ensure_session()
+        except Exception as exc:  # the next task tries again
+            self.write(self.paint("red", f"could not start with this model: {exc}") + "\n")
+            return
         self.write(f"model: {choice.model}. Type a task to start.\n")
 
     async def _setup(self) -> None:

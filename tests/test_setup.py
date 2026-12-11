@@ -201,3 +201,17 @@ def test_the_no_key_way_is_offered_only_when_asked(tmp_path, monkeypatch):
     assert not (tmp_path / "config.toml").exists()  # nothing saved
     read, secret, out = _talk(["10"])
     assert asyncio.run(run_setup(read, secret, out.append, tmp_path / "home")) is None
+
+
+def test_a_saved_server_on_this_computer_asks_no_key(tmp_path, monkeypatch):
+    monkeypatch.setenv("KAROX_CONFIG", str(tmp_path / "config.toml"))
+    home = tmp_path / "home"
+    read, _secret, out = _talk(["8", "qwen3-coder"])  # Ollama, no key
+
+    async def secret(prompt):
+        raise AssertionError(f"asked for a key: {prompt}")
+
+    asyncio.run(run_setup(read, secret, out.append, home, lister=_no_list))
+    read, _secret, out = _talk(["1", ""])  # the saved Ollama, its model
+    choice = asyncio.run(run_setup(read, secret, out.append, home, lister=_no_list))
+    assert (choice.name, choice.model, choice.key) == ("ollama", "qwen3-coder", None)
