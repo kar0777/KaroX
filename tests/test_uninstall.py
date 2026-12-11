@@ -85,3 +85,18 @@ def test_powershell_scripts_parse_and_are_ascii(name):
         check=False,
     )
     assert done.stdout.strip() == "0", done.stdout + done.stderr
+
+
+def test_a_broken_config_does_not_block_the_way_out(monkeypatch, tmp_path, capsys):
+    (tmp_path / "config.toml").write_text("x\n", encoding="utf-8")
+    monkeypatch.setenv("KAROX_HOME", str(tmp_path))
+    calls = []
+    monkeypatch.setattr(uninstall, "launch", lambda **kw: calls.append(kw) or 0)
+    assert cli.main(["uninstall", "--yes"]) == 0
+    assert calls == [{"yes": True, "keep_data": False}]
+    assert "going on without the config file" in capsys.readouterr().err
+    with pytest.raises(SystemExit) as done:
+        cli.main(["--version"])
+    assert done.value.code == 0
+    assert cli.main(["run", "hi"]) == 2
+    assert "karox uninstall" in capsys.readouterr().err

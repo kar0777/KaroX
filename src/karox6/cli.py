@@ -523,8 +523,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         settings = load_settings(requested_profile(argv))
     except SettingsError as exc:
-        sys.stderr.write(f"karox: {exc}\n")
-        return 2
+        # A broken config.toml must not lock the user out of the ways out of it.
+        if not (
+            set(argv) & {"--version", "-h", "--help"} or argv[:1] in (["uninstall"], ["update"])
+        ):
+            sys.stderr.write(
+                f"karox: {exc}\n"
+                "(fix that file, or remove it; `karox uninstall` removes everything)\n"
+            )
+            return 2
+        sys.stderr.write(f"karox: {exc}; going on without the config file\n")
+        settings = {}
     parser = _parser(settings)
     if not argv and sys.stdin.isatty() and sys.stdout.isatty():
         argv = ["chat"]
