@@ -28,6 +28,17 @@ Write-Host "  KaroX" -ForegroundColor Magenta -NoNewline
 Write-Host "  installer" -ForegroundColor DarkGray
 Write-Host ""
 
+# A running KaroX (a chat, or the /bridge it started) holds its files: uv would swap
+# part of them under it and then fail. Ask first, before anything is changed.
+$running = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+    $_.ProcessId -ne $PID -and (
+        $_.Name -in "karox.exe", "karox6.exe" -or
+        ($_.Name -match "^pythonw?(3[.0-9]*)?\.exe$" -and $_.CommandLine -match " -m karox6( |$)"))
+})
+if ($running.Count -gt 0) {
+    Stop-Install "KaroX is running (a chat or /bridge). Close it (Ctrl+D in the chat), then run this again. Nothing was changed."
+}
+
 # 1. The release: the newest one, or KAROX_VERSION.
 Step "looking up the release"
 $api = if ($env:KAROX_VERSION) { "https://api.github.com/repos/$repo/releases/tags/$($env:KAROX_VERSION)" }
