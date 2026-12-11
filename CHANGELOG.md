@@ -1,10 +1,18 @@
 # Changelog
 
-## [Unreleased]
+## [6.0.0b5] — December 2026
+
+Fifth beta: slow commands no longer freeze the chat.
 
 ### Changed
 
-- Slow commands no longer freeze the chat in silence. `/update` (and `/update check`) and starting `/bridge` run beside the chat: a line above the input shows what is happening with a spinner and the time, you can keep talking to the model, and the outcome is written when it is done (never in the middle of an answer). Fetching a provider's model list, installing and signing in to Tailscale and stopping the bridge show on the same line; a message typed meanwhile shows as "1 queued".
+- Slow commands no longer freeze the chat in silence. `/update` (and `/update check`) and starting `/bridge` run beside the chat: a line above the input shows what is happening with a spinner and the time, you can keep talking to the model, and the outcome is written when it is done (never in the middle of an answer). Fetching a provider's model list, installing and signing in to Tailscale and stopping the bridge show on the same line; a message typed meanwhile shows as "1 queued", and Esc takes it back.
+
+### Fixed
+
+- Quitting right after `/update` stops the update at once (it used to be able to run the whole clone and pip first), and quitting while a `/bridge` never comes up stops it instead of waiting out its two-minute start timeout.
+- The Windows installer stops before changing anything while KaroX runs (it used to replace part of the files and then fail).
+- In inline mode, lines from background work no longer write through the line being typed.
 
 ## [6.0.0b4] — December 2026
 
