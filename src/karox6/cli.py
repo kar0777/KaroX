@@ -302,6 +302,16 @@ def _parser(settings: dict[str, Any] | None = None) -> argparse.ArgumentParser:
     update.add_argument("--repo", default=None, help="git repository to update from")
     update.add_argument("--branch", default=None, help="branch of that repository")
 
+    remove = sub.add_parser(
+        "uninstall",
+        help="remove KaroX from this computer: the program and its data (~/.karox6); "
+        "lists everything and asks once",
+    )
+    remove.add_argument("--yes", action="store_true", help="do not ask")
+    remove.add_argument(
+        "--keep-data", action="store_true", help="keep settings, saved keys and sessions"
+    )
+
     plugin = sub.add_parser(
         "plugin", help="install and manage plugins (skills, slash commands, MCP servers)"
     )
@@ -529,6 +539,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _mcp(args, parser, argv)
     if args.command == "update":
         return _update(args, settings)
+    if args.command == "uninstall":
+        return _uninstall(args)
     if args.command == "plugin":
         return _plugin(args)
     if args.command == "skills":
@@ -587,6 +599,20 @@ def _skills_list() -> int:
     for s in found:
         mark = "/" if s.kind == "command" else ""
         print(f"{mark}{s.name} [{s.source}] {s.description[:100]}")
+    return 0
+
+
+def _uninstall(args: argparse.Namespace) -> int:
+    from karox6 import uninstall
+
+    try:
+        uninstall.launch(yes=args.yes, keep_data=args.keep_data)
+    except (uninstall.UninstallError, OSError) as exc:
+        sys.stderr.write(f"karox: uninstall failed: {exc}\n")
+        return 1
+    sys.stdout.write(
+        "The uninstaller opened in a new window: it lists what it removes and asks once.\n"
+    )
     return 0
 
 

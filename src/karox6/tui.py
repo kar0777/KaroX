@@ -2117,6 +2117,8 @@ class ChatApp:
         if mode == "agent" and not self.bridge_agent_args:
             self.write(self.paint("red", "agent mode needs the chat's provider settings") + "\n")
             return
+        if not await self._tailscale_ready():
+            return
         self.write(self.paint("dim", "starting the bridge (Tailscale Funnel)...") + "\n")
         try:
             await asyncio.to_thread(
@@ -2130,6 +2132,73 @@ class ChatApp:
             self.write(self.paint("red", str(exc)) + "\n")
             return
         self._bridge_card()
+
+    async def _tailscale_ready(self) -> bool:
+        """Before the first /bridge: install Tailscale and sign in, with the user's yes."""
+        from karox6.mcp import tailscale_setup as ts
+
+        loop = asyncio.get_running_loop()
+
+        def out(line: str) -> None:  # from worker threads
+            loop.call_soon_threadsafe(self.write, self.paint("dim", "  " + line) + "\n")
+
+        async def yes(question: str) -> bool:
+            try:
+                answer = await self.read_answer(question + " [Y/n] ")
+            except (EOFError, KeyboardInterrupt):
+                return False
+            return answer.strip().lower() in ("", "y", "yes", "д", "да")
+
+        current = await asyncio.to_thread(ts.state)
+        if current.kind == "missing":
+            plan = ts.install_plan()
+            self.write(
+                "\n" + self.paint("bold", "The bridge needs Tailscale") + "\n"
+                "  Tailscale (free) gives this computer an HTTPS address, so ChatGPT and Claude\n"
+                "  can reach KaroX. The address only answers while the bridge runs, and every\n"
+                "  client must be approved with a code shown here.\n"
+            )
+            if plan.argv is None:
+                self.write("  Install it, sign in, then type /bridge again:\n")
+                for line in plan.manual.splitlines():
+                    self.write("    " + self.paint("cyan", line) + "\n")
+                return False
+            if not await yes(f"Install Tailscale now with {plan.label}?"):
+                self.write(f"  Later: {self.paint('cyan', plan.manual)}, then /bridge\n")
+                return False
+            self.write(self.paint("dim", "installing Tailscale...") + "\n")
+            if not await asyncio.to_thread(ts.install, plan, out):
+                self.write(
+                    self.paint("red", "Tailscale did not install.")
+                    + f" Try by hand: {self.paint('cyan', plan.manual)} ({ts.DOWNLOAD})\n"
+                )
+                return False
+            self.write(self.paint("green", "Tailscale is installed") + "\n")
+            current = await asyncio.to_thread(ts.state)
+        if current.kind in ("signed_out", "stopped") and current.exe:
+            self.write(
+                "\nTailscale needs you to sign in once (Google, Microsoft, GitHub or Apple "
+                "account; free for personal use).\n"
+            )
+            if not await yes("Sign in now?"):
+                self.write("  Later: open the Tailscale app and sign in, then /bridge\n")
+                return False
+            current = await asyncio.to_thread(ts.sign_in, current.exe, out)
+            if current.kind in ("signed_out", "stopped"):
+                self.write(
+                    self.paint("red", "Not signed in yet.")
+                    + " Finish signing in in the browser or the Tailscale app, then /bridge\n"
+                )
+                return False
+            self.write(self.paint("green", "Tailscale is connected") + "\n")
+        if current.kind == "no_dns":
+            self.write(
+                self.paint("yellow", "One setting is left in Tailscale:")
+                + f" open {self.paint('cyan', ts.DNS_PAGE)}, turn on MagicDNS and"
+                " HTTPS Certificates, then /bridge\n"
+            )
+            return False
+        return current.kind == "ready"
 
     def _bridge_card(self) -> None:
         b = self.bridge

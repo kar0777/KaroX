@@ -9,16 +9,29 @@ other AI clients.
 
 ## Install
 
-KaroX needs Python 3.12 or newer and no compilers.
+One line installs the newest release; nothing has to be installed first (the script gets
+uv, and uv gets a Python 3.12+ when there is none):
 
-```bash
-uv tool install karox6            # or: pipx install karox6
-uv tool install "karox6[tui]"     # adds line editing and input history to the chat
-karox --version
+```powershell
+irm https://raw.githubusercontent.com/kar0777/KaroX/main/install.ps1 | iex      # Windows
 ```
 
-Until the first release is on PyPI, install the wheel instead:
-`uv tool install "dist/karox6-<version>-py3-none-any.whl[tui]"` (build it with `uv build --wheel`).
+```bash
+curl -LsSf https://raw.githubusercontent.com/kar0777/KaroX/main/install.sh | sh  # macOS, Linux
+```
+
+The same line updates. `KAROX_VERSION=v6.0.0b2` before it installs that release instead.
+By hand, with uv: `uv tool install "karox6 @ <the wheel URL of a release>"`.
+
+### Uninstall
+
+`karox uninstall` removes the program and its data folder (`~/.karox6`: settings, saved
+keys, sessions, logs). It lists what it will remove, stops a running KaroX or `/bridge`, and
+asks once; `--keep-data` keeps the folder, `--yes` does not ask. Without a working KaroX, the
+same script runs from the repository:
+`irm https://raw.githubusercontent.com/kar0777/KaroX/main/uninstall.ps1 | iex` (Windows) or
+`curl -LsSf https://raw.githubusercontent.com/kar0777/KaroX/main/uninstall.sh | sh`. It also
+removes older venv installs (`~/karox6-venv` and the launchers in `~/.local/bin`).
 
 ### Staying up to date
 

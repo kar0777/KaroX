@@ -75,36 +75,43 @@ https://github.com/user-attachments/assets/412a993c-6663-4246-88f7-f9d73d02cc20
 
 ## <img src="docs/assets/icons/rocket.svg" width="24" height="24" alt=""> Install
 
-KaroX needs Python 3.12 or newer. The Python package is `karox6`; the command it installs is `karox`. With [uv](https://docs.astral.sh/uv/getting-started/installation/):
+One line. Nothing else needs to be installed first: the script gets [uv](https://docs.astral.sh/uv/) and a Python 3.12+ when the computer has none, then installs the newest KaroX release.
 
-```bash
-uv tool install --python 3.12 "git+https://github.com/kar0777/KaroX@v6.0.0b2"
-uv tool update-shell
-karox --version
+**Windows** (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/kar0777/KaroX/main/install.ps1 | iex
 ```
 
-Other install and update paths, including wheels and the rescue scripts: [docs/guide.md](docs/guide.md#install).
+**macOS / Linux:**
+
+```bash
+curl -LsSf https://raw.githubusercontent.com/kar0777/KaroX/main/install.sh | sh
+```
+
+Run the same line again to update. **Remove everything** (the program, settings, saved keys, sessions) with `karox uninstall`; it lists what it removes and asks once. Without a working KaroX: `irm https://raw.githubusercontent.com/kar0777/KaroX/main/uninstall.ps1 | iex` (Windows) or `curl -LsSf https://raw.githubusercontent.com/kar0777/KaroX/main/uninstall.sh | sh`.
+
+Other install and update paths (a pinned version, wheels, dev builds): [docs/guide.md](docs/guide.md#install).
 
 ## <img src="docs/assets/icons/timer.svg" width="24" height="24" alt=""> 30-second quickstart
 
-Add a model to `~/.karox6/config.toml`:
-
-```toml
-model = "deepseek-chat"
-base_url = "https://api.deepseek.com/v1"
-api_key_env = "DEEPSEEK_API_KEY"   # the variable's name, never the key itself
-```
-
-Put the API key in the named environment variable. Then:
+Open a terminal in your project folder and type:
 
 ```bash
-karox chat                         # interactive chat
+karox
+```
+
+The first start asks three things: the provider (DeepSeek, OpenAI, Anthropic, Gemini, OpenRouter, Mistral, or any OpenAI-compatible server such as a local Ollama), the model (from the provider's own list) and the API key (stored encrypted for your user). Then type a task. `/` lists every command; `/setup` changes the model later.
+
+**Connect ChatGPT or Claude:** type `/bridge` in the chat. If Tailscale is missing, KaroX offers to install it and to sign in, then shows the connector URL and the steps for ChatGPT and Claude. Details and costs: [docs/chatgpt.md](docs/chatgpt.md).
+
+For scripts and CI:
+
+```bash
 karox run "fix the failing test in tests/test_api.py"
 karox run --json "fix the failing test" > events.jsonl
 karox mcp                          # serve KaroX to MCP clients over stdio
 ```
-
-`karox run` is the headless one-task mode. With `--json`, it writes one JSON event per line for scripts and CI. `karox mcp --http 8765` serves the same agent as a remote MCP server; see [docs/chatgpt.md](docs/chatgpt.md) for web clients.
 
 <a id="why-karox"></a>
 

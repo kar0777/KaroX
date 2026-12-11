@@ -49,8 +49,17 @@ path = "src/karox6/__init__.py"
 [tool.hatch.build.targets.wheel]
 packages = ["src/karox6"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"uninstall.ps1" = "karox6/installer/uninstall.ps1"
+"uninstall.sh" = "karox6/installer/uninstall.sh"
+"install.ps1" = "karox6/installer/install.ps1"
+"install.sh" = "karox6/installer/install.sh"
+
 [tool.hatch.build.targets.sdist]
-include = ["src/karox6", "tests", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md"]
+include = [
+    "src/karox6", "tests", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md",
+    "install.ps1", "install.sh", "uninstall.ps1", "uninstall.sh",
+]
 
 [tool.ruff]
 line-length = 100

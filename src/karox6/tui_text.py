@@ -329,7 +329,11 @@ def banner_text(
     fancy = glyph.get("box", "ascii") == "fancy"
     title = paint("brand", "KaroX") + " " + paint("muted", version)
     card = _box(title, rows, fancy, max_width, paint if paint.enabled else None)
-    return card + "\n" + paint("muted", "Type a task to start.") + "\n"
+    hint = paint("muted", "Type a task to start.")
+    bridge = " connects ChatGPT or Claude."
+    if max_width is None or len("Type a task to start. /bridge" + bridge) <= max_width:
+        hint += " " + paint("accent", "/bridge") + paint("muted", bridge)
+    return card + "\n" + hint + "\n"
 
 
 Fragments = list[tuple[str, str]]  # (colour role(s), text); "" is the default colour

@@ -9,16 +9,29 @@ MCP-сервер для других AI-клиентов.
 
 ## Установка
 
-Нужен Python 3.12 или новее; компиляторы не нужны.
+Одна строка ставит последний релиз; заранее ничего ставить не нужно (скрипт скачает uv, а
+uv — Python 3.12+, если его нет):
 
-```bash
-uv tool install karox6            # или: pipx install karox6
-uv tool install "karox6[tui]"     # редактирование строки и история ввода в чате
-karox --version
+```powershell
+irm https://raw.githubusercontent.com/kar0777/KaroX/main/install.ps1 | iex      # Windows
 ```
 
-Пока первого релиза нет на PyPI, ставьте из wheel:
-`uv tool install "dist/karox6-<версия>-py3-none-any.whl[tui]"` (собрать: `uv build --wheel`).
+```bash
+curl -LsSf https://raw.githubusercontent.com/kar0777/KaroX/main/install.sh | sh  # macOS, Linux
+```
+
+Та же строка обновляет. `KAROX_VERSION=v6.0.0b2` перед ней ставит конкретный релиз.
+Вручную через uv: `uv tool install "karox6 @ <адрес wheel из релиза>"`.
+
+### Удаление
+
+`karox uninstall` удаляет программу и папку данных (`~/.karox6`: настройки, сохранённые
+ключи, сессии, логи). Он показывает, что удалит, останавливает запущенный KaroX или
+`/bridge` и спрашивает один раз; `--keep-data` оставляет папку, `--yes` не спрашивает. Если
+KaroX не запускается, тот же скрипт работает прямо из репозитория:
+`irm https://raw.githubusercontent.com/kar0777/KaroX/main/uninstall.ps1 | iex` (Windows) или
+`curl -LsSf https://raw.githubusercontent.com/kar0777/KaroX/main/uninstall.sh | sh`. Он же
+убирает старые установки в venv (`~/karox6-venv` и запускатели в `~/.local/bin`).
 
 ### Обновление
 

@@ -8,11 +8,30 @@ second model or API key, see [Direct mode](#direct-mode-no-second-model).
 
 ## From the KaroX chat (simplest)
 
-In `karox chat` type `/bridge`: KaroX starts the server with Tailscale Funnel beside the
+In `karox chat` type `/bridge`. Without Tailscale, KaroX first offers to install it (winget
+on Windows, Homebrew on macOS; on Linux it prints the two commands) and to sign in. Then it
+starts the server with Tailscale Funnel beside the
 chat and shows the connector URL and where to paste it. The default is direct mode (the
 ChatGPT/Claude model does the work, no API key); `/bridge agent` hands tasks to the chat's
 own model (same provider and key). `/bridge` again shows the URL, `/bridge stop` stops
 it; leaving the chat stops it too and removes its route.
+
+
+## What the bridge costs
+
+Measured on Windows 11 with the bridge from `/bridge` (direct mode) running for 31 hours:
+
+- **Memory:** about 40 MB in total: the server ~25 MB and its supervisor ~14 MB (private
+  bytes); two launcher stubs add ~1 MB each. The KaroX chat it runs beside uses ~40 MB.
+- **CPU:** 203 CPU-seconds in 31 hours, including the requests it served: about 0.2% of
+  one core on average, close to zero while idle.
+- **Tailscale** itself (the `tailscaled` service and its tray app) runs whether or not the
+  bridge does: ~120-150 MB.
+- **Tokens in ChatGPT/Claude:** connecting adds the tool list to the assistant's context:
+  10 tools, ~8.7k characters (~2.2k tokens), plus ~0.3k tokens of server instructions,
+  once per conversation. Every tool call then adds its own output (file reads, command
+  output), as with any connector. Agent mode (`/bridge agent`) exposes fewer tools, but its
+  tasks spend tokens of the KaroX chat's own model and key.
 
 ## 1. Start the server
 

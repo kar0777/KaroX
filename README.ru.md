@@ -66,36 +66,43 @@
 
 ## <img src="docs/assets/icons/rocket.svg" width="24" height="24" alt=""> Установка
 
-KaroX требуется Python 3.12 или новее. Пакет Python называется `karox6`; устанавливаемая команда — `karox`. С [uv](https://docs.astral.sh/uv/getting-started/installation/):
+Одна строка. Заранее ничего ставить не нужно: скрипт сам скачает [uv](https://docs.astral.sh/uv/) и Python 3.12+, если их нет, и установит последний релиз KaroX.
 
-```bash
-uv tool install --python 3.12 "git+https://github.com/kar0777/KaroX@v6.0.0b2"
-uv tool update-shell
-karox --version
+**Windows** (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/kar0777/KaroX/main/install.ps1 | iex
 ```
 
-Другие способы установки и обновления, включая wheel и аварийные скрипты: [docs/guide.ru.md](docs/guide.ru.md#установка).
+**macOS / Linux:**
+
+```bash
+curl -LsSf https://raw.githubusercontent.com/kar0777/KaroX/main/install.sh | sh
+```
+
+Та же строка ещё раз обновляет KaroX. **Удалить всё** (программу, настройки, сохранённые ключи, сессии): `karox uninstall`; он покажет, что удалит, и спросит один раз. Если KaroX не запускается: `irm https://raw.githubusercontent.com/kar0777/KaroX/main/uninstall.ps1 | iex` (Windows) или `curl -LsSf https://raw.githubusercontent.com/kar0777/KaroX/main/uninstall.sh | sh`.
+
+Другие способы (конкретная версия, wheel, сборки для разработки): [docs/guide.ru.md](docs/guide.ru.md#установка).
 
 ## <img src="docs/assets/icons/timer.svg" width="24" height="24" alt=""> Быстрый старт за 30 секунд
 
-Добавьте модель в `~/.karox6/config.toml`:
-
-```toml
-model = "deepseek-chat"
-base_url = "https://api.deepseek.com/v1"
-api_key_env = "DEEPSEEK_API_KEY"   # имя переменной, а не сам ключ
-```
-
-Поместите ключ API в указанную переменную окружения. Затем:
+Откройте терминал в папке проекта и наберите:
 
 ```bash
-karox chat                         # интерактивный чат
+karox
+```
+
+При первом запуске KaroX спросит три вещи: провайдера (DeepSeek, OpenAI, Anthropic, Gemini, OpenRouter, Mistral или любой OpenAI-совместимый сервер, например локальная Ollama), модель (из списка самого провайдера) и API-ключ (хранится зашифрованным для вашего пользователя). Дальше просто напишите задачу. `/` показывает все команды, `/setup` меняет модель.
+
+**Подключить ChatGPT или Claude:** наберите в чате `/bridge`. Если Tailscale нет, KaroX предложит установить его и войти, потом покажет адрес коннектора и что нажать в ChatGPT и Claude. Подробности и сколько это стоит: [docs/chatgpt.ru.md](docs/chatgpt.ru.md).
+
+Для скриптов и CI:
+
+```bash
 karox run "fix the failing test in tests/test_api.py"
 karox run --json "fix the failing test" > events.jsonl
 karox mcp                          # KaroX как MCP-сервер по stdio
 ```
-
-`karox run` — режим одной задачи без интерфейса. С `--json` он пишет по одному событию JSON в строке для скриптов и CI. `karox mcp --http 8765` поднимает того же агента как удалённый MCP-сервер; про веб-клиенты см. [docs/chatgpt.ru.md](docs/chatgpt.ru.md).
 
 <a id="why-karox"></a>
 
