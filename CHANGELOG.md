@@ -1,16 +1,20 @@
 # Changelog
 
-## [Unreleased]
+## [6.0.0b4] — December 2026
+
+Fourth beta: a first start without an API key, through `/bridge`.
 
 ### Added
 
 - First start without an API key: the setup lists "No API key: use ChatGPT or Claude in the browser". The chat opens with `/bridge` typed in; a task or a model command before a model exists says how to add one, and `/setup` makes its choice the chat's model.
-- The setup says where each provider's key comes from, and has an "Ollama on this computer" entry that asks no key.
+- The first setup opens with a short welcome, says where each provider's key comes from, and has an "Ollama on this computer" entry; a saved server on this computer is not asked for a key again.
 
 ### Fixed
 
 - Leaving the first-start setup with Esc no longer closes KaroX with exit code 2: the chat opens without a model (Ctrl+D still quits).
-- `karox uninstall`, `karox update`, `--version` and `--help` work with a broken config.toml.
+- `karox uninstall`, `karox update`, `--version` and `--help` work with a broken config.toml, also one that Windows PowerShell 5 saved as UTF-16.
+- A direct `/bridge` (ChatGPT's model runs the tools) no longer passes the chat model's API key to its process; only the agent bridge, which talks to that model, gets it.
+- A `--resume` that finds nothing is said once; the chat then starts a new session instead of failing again on the next command.
 
 ## [6.0.0b3] — December 2026
 
