@@ -148,6 +148,11 @@ def bstr(text: str) -> int:
     return int(oleaut32.SysAllocStringLen(text, len(text)) or 0)
 
 
+def free_bstr(value: int) -> None:
+    """Free a string made by ``bstr``."""
+    oleaut32.SysFreeString(value)
+
+
 def take_bstr(ptr: int | None) -> str:
     if not ptr:
         return ""

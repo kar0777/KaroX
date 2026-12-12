@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import sys
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -16,6 +17,9 @@ from typing import Any, TypeVar
 
 from karox6.desktop import com
 from karox6.desktop.com import GUID, RECT, VARIANT, Com
+
+if sys.platform != "win32":  # pragma: no cover - imported only on Windows
+    raise ImportError("UI Automation is Windows-only")  # (mypy elsewhere skips the rest)
 
 CLSID_CUIAUTOMATION8 = "{E22AD333-B25F-460C-83D0-0581107395C9}"
 CLSID_CUIAUTOMATION = "{FF48DBA4-60EF-4201-AA87-54103EEF594E}"

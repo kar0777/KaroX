@@ -658,7 +658,7 @@ def _set_value(auto: Any, node: Any, text: str) -> bool:
     try:
         return bool(auto.act(node, "value", 3, value))
     finally:
-        com.oleaut32.SysFreeString(value)
+        com.free_bstr(value)
 
 
 def _choose(auto: Any, node: Any, wanted: str) -> str | None:
