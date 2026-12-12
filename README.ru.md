@@ -6,30 +6,139 @@
 </p>
 
 <p align="center">
-  <strong><img src="docs/assets/icons/katana.svg" width="18" height="18" alt=""> Небольшой быстрый CLI-агент для программирования — одно острое ядро для запусков без интерфейса, чата и MCP.</strong><br>
-  <sub>Решает столько же, сколько Claude Code и OpenCode, а памяти берёт в разы меньше. Подходит любая модель.</sub>
-</p>
-<p align="center">
-  <a href="https://github.com/kar0777/KaroX/releases/download/v6.0.0b1/karox-demo.mp4"><img src="docs/assets/karox-demo-preview.webp" alt="KaroX demo" width="860"></a><br>
-  <a href="https://github.com/kar0777/KaroX/releases/download/v6.0.0b1/karox-demo.mp4">Демо-ролик, 52 секунды (со звуком)</a>
+  <strong>Небольшой быстрый агент для программирования в терминале.<br>И мост, через который ChatGPT и Claude работают на вашем компьютере.</strong>
 </p>
 
 <p align="center">
   <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-6.0.0b7_beta-e0a23f" alt="Версия 6.0.0b7 beta"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4bdc9c" alt="Лицензия: MIT"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-%3E%3D3.12-6f8a80" alt="Python 3.12 или новее"></a>
-  <a href="#sponsors"><img src="https://img.shields.io/badge/поддержали-33_команды-7C3AED" alt="33 поддержавшие команды"></a>
+  <a href="#supported-by"><img src="https://img.shields.io/badge/поддержали-33_команды-7C3AED" alt="33 поддержавшие команды"></a>
 </p>
 
 <p align="center">
+  <a href="#install">Установка</a> ·
+  <a href="#chatgpt">ChatGPT и Claude</a> ·
+  <a href="#how-it-compares">Бенчмарки</a> ·
+  <a href="docs/guide.ru.md">Руководство</a> ·
   <a href="README.md">English</a>
 </p>
 
+<p align="center">
+  <a href="https://github.com/kar0777/KaroX/releases/download/v6.0.0b1/karox-demo.mp4"><img src="docs/assets/karox-demo-preview.webp" alt="Демо KaroX" width="860"></a><br>
+  <a href="https://github.com/kar0777/KaroX/releases/download/v6.0.0b1/karox-demo.mp4">Демо, 52 секунды (со звуком)</a>
+</p>
+
+> [!TIP]
+> **Уже платите за ChatGPT?** Подключите его к своему проекту командой `/bridge`. На ChatGPT Plus и старших планах это включает **dots**: до 6 субагентов Астра 6.3 на max effort, и теперь они работают с вашими локальными файлами.
+
+## <img src="docs/assets/icons/bolt.svg" width="24" height="24" alt=""> Почему KaroX
+
+- **Решает столько же, сколько Claude Code и OpenCode**, на той же модели и тех же задачах ([цифры](#how-it-compares)).
+- **Лёгкий:** около 540 МБ на задачу, у Claude Code 1,3 ГБ, у OpenCode 2,6 ГБ.
+- **Любая модель:** OpenAI, Anthropic, Gemini, DeepSeek, GLM, OpenRouter или локальная Ollama.
+- **Можно без API-ключа:** через подписку ChatGPT или Claude, которая у вас уже есть.
+- **Работает с сайтами и программами:** через ваш Chrome или Edge и с программами Windows в фоне, не забирая мышь.
+- **Спрашивает перед рискованным:** оплаты, отправка файлов, опасные команды.
+
+<a id="install"></a>
+
+## <img src="docs/assets/icons/rocket.svg" width="24" height="24" alt=""> Установка
+
+Одна строка. Всё нужное (uv и Python 3.12+) она поставит сама.
+
+**Windows** (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/kar0777/KaroX/main/install.ps1 | iex
+```
+
+**macOS / Linux:**
+
+```bash
+curl -LsSf https://raw.githubusercontent.com/kar0777/KaroX/main/install.sh | sh
+```
+
+Эта же строка обновляет KaroX. `karox uninstall` удаляет всё и сначала спрашивает. Другие способы: [руководство](docs/guide.ru.md#установка).
+
+## <img src="docs/assets/icons/timer.svg" width="24" height="24" alt=""> Старт
+
+Откройте терминал в папке проекта и наберите:
+
+```bash
+karox
+```
+
+Выберите провайдера и модель, вставьте ключ и дайте задачу. `/` показывает все команды.
+
+Нет ключа? Выберите **«No API key: use ChatGPT or Claude in the browser»**.
+
+<a id="chatgpt"></a>
+
+## <img src="docs/assets/icons/plug.svg" width="24" height="24" alt=""> Ваш ChatGPT на вашем коде
+
+1. Наберите `/bridge` в KaroX. Он поднимет закрытый туннель (Tailscale) и, если нужно, предложит его установить.
+2. Добавьте показанный адрес как коннектор в ChatGPT или Claude.
+3. Пишите в чат. Модель читает, правит и запускает ваш проект, ходит по сайтам и работает с программами, всё на вашем компьютере.
+
+Всё, что тратит деньги или отправляет ваши файлы куда-то, сначала спрашивается в чате. По шагам: [docs/chatgpt.ru.md](docs/chatgpt.ru.md).
+
+## <img src="docs/assets/icons/bot.svg" width="24" height="24" alt=""> Скрипты и CI
+
+```bash
+karox run "fix the failing test in tests/test_api.py"
+karox run --json "fix the failing test" > events.jsonl
+karox mcp        # KaroX как MCP-сервер по stdio
+```
+
+<a id="how-it-compares"></a>
+
+## <img src="docs/assets/icons/trophy.svg" width="24" height="24" alt=""> Сравнение
+
+На реальных задачах с GitHub и в стиле Terminal-Bench, на одной модели, KaroX решает столько же, сколько Claude Code и OpenCode: 66,2% против 64,2% на 1 614 попытках. Это в пределах шума. Таблица обновляется автоматически в [английском README](README.md#how-it-compares).
+
+Где KaroX выделяется, так это память, и цена рядом с Claude Code:
+
+| CLI | пик памяти на задачу | цена 15 задач с GitHub (GLM-5.3-Flash) |
+|---|---:|---:|
+| KaroX 6 | **542 МБ** | $3,88 |
+| Claude Code | 1 279 МБ | $16,67 |
+| OpenCode | 2 585 МБ | $3,61 |
+
+Все прогоны, таблицы, оговорки и как повторить: [docs/benchmarks.md](docs/benchmarks.md) (англ.).
+
+## <img src="docs/assets/icons/toolbox.svg" width="24" height="24" alt=""> Возможности
+
+| Что | Как |
+|---|---|
+| Модели | OpenAI-совместимые, OpenAI Responses, Anthropic, Gemini; DeepSeek, GLM, OpenRouter, локальная Ollama |
+| Чат | Потоковые ответы, продолжение и ветки сессий, диффы, undo/redo, файлы и картинки |
+| Без интерфейса | `karox run`, поток событий JSON, лимиты, коды выхода для CI |
+| ChatGPT и Claude web | `/bridge` со встроенным туннелем; direct mode работает на модели самого чата |
+| Браузер | Ваш Chrome или Edge: страницы компактным текстом, клики, формы, вкладки, загрузка файлов, скриншоты |
+| Рабочий стол (Windows) | Программы читаются через UI Automation и управляются в фоне |
+| MCP | KaroX как сервер по stdio или HTTP, и другие MCP-серверы как инструменты |
+| Безопасность | Подтверждение оплат, отправки файлов и опасных команд; проверка вывода MCP на секреты |
+| Системы | Windows, macOS, Linux |
+
+## <img src="docs/assets/icons/flask.svg" width="24" height="24" alt=""> Бета
+
+KaroX 6.0.0b7 — бета. Самая зрелая часть — агент в терминале; мост и интерфейс чата ещё растут. Команда — `karox`, пакет Python — `karox6`.
+
+Нашли ошибку или есть идея? [Откройте issue](https://github.com/kar0777/KaroX/issues). Pull request'ы приветствуются; CI проверяет стиль, типы, тесты и скорость на всех трёх системах.
+
+## <img src="docs/assets/icons/books.svg" width="24" height="24" alt=""> Документация
+
+[Руководство](docs/guide.ru.md) · [ChatGPT и Claude](docs/chatgpt.ru.md) · [Бенчмарки](docs/benchmarks.md) (англ.) · [Изменения](CHANGELOG.md) · [English](README.md)
+
+<a id="sponsors"></a>
+<a id="supported-by"></a>
+
+## <img src="docs/assets/icons/heart.svg" width="24" height="24" alt=""> Проект поддержали
+
+KaroX делает один студент, а держится проект на этих командах. Их доступ к моделям, кредиты и инструменты делают возможными все бенчмарки и релизы. Спасибо!
+
 <div align="center">
-
-### <img src="docs/assets/icons/handshake.svg" width="24" height="24" alt=""> Проект поддержали
-
-**KaroX делает один студент, а держится проект на тех, кто его поддерживает.** Доступ к моделям, кредиты, вычисления и инструменты от этих команд делают возможными все бенчмарки и релизы здесь.
 
 <table>
 <tr>
@@ -50,177 +159,9 @@
 </tr>
 </table>
 
-**Все 33 поддержавшие команды:** [routing.run](https://routing.run) · [Vivgrid](https://vivgrid.com) · [Puter](https://puter.com) · [OmniaKey](https://omniakey.com) · [Browser Use](https://browser-use.com) · [Verda](https://www.verda.com) · [Tinfoil](https://tinfoil.sh) · [fal](https://fal.ai) · [Tavily](https://tavily.com) · [Cohere](https://cohere.com) · [Chutes](https://chutes.ai) · [EmpirioLabs](https://empiriolabs.ai) · [Langfuse](https://langfuse.com) · [AIReiter](https://aireiter.com) · [Scout APM](https://scoutapm.com) · [APIMaster](https://apimaster.ai) · [Merge Gateway](https://gateway.merge.dev) · [OpenRouter](https://openrouter.ai) · [Weights & Biases (W&B)](https://wandb.ai) · [BlockRun](https://www.blockrun.ai) · [UnifyLLM](https://www.unifyllm.com) · [Novita AI](https://novita.ai) · [BazaarLink](https://bazaarlink.ai) · [CostRouter](https://www.costrouter.ai) · [Ellipsis](https://www.ellipsis.dev) · [Advanced Installer](https://www.advancedinstaller.com) · [Bump.sh](https://bump.sh) · [Sentry](https://sentry.io) · [Socket](https://socket.dev) · [RouterPlex](https://routerplex.com) · [LangWatch](https://langwatch.ai) · [LLMTR / Knowhy](https://www.knowhy.ai) · [StepFun](https://www.stepfun.com)
-
-**[Все 33 — полная стена логотипов и личные благодарности →](SUPPORTERS.ru.md)**
+**[Все 33 команды и личные благодарности →](SUPPORTERS.md)**
 
 </div>
-
-**Коротко:**
-
-- <img src="docs/assets/icons/trophy.svg" width="18" height="18" alt=""> **Наравне по решённым задачам:** 66,2% против 64,2% у OpenCode и Claude Code на 1614 попытках каждого, в пределах разброса между прогонами ([подробнее](#why-karox))
-- <img src="docs/assets/icons/bolt.svg" width="18" height="18" alt=""> **Дешевле Claude Code:** те же 9 из 15 решённых за $3,88 против $16,67 на GLM-5.3-Flash и примерно в 4 раза меньше вызовов модели
-- <img src="docs/assets/icons/feather.svg" width="18" height="18" alt=""> **Лёгкий:** ~540 МБ пиковой памяти на задачу против 1,3 ГБ (Claude Code) и 2,6 ГБ (OpenCode)
-- <img src="docs/assets/icons/plug.svg" width="18" height="18" alt=""> **Любая модель:** OpenAI-совместимые, Anthropic, Gemini, DeepSeek, GLM, локальная Ollama
-- <img src="docs/assets/icons/bot.svg" width="18" height="18" alt=""> **Три способа работы:** без интерфейса `karox run`, чат `karox chat` или MCP-сервер для ChatGPT/Claude в браузере
-
-## <img src="docs/assets/icons/rocket.svg" width="24" height="24" alt=""> Установка
-
-Одна строка. Заранее ничего ставить не нужно: скрипт сам скачает [uv](https://docs.astral.sh/uv/) и Python 3.12+, если их нет, и установит последний релиз KaroX.
-
-**Windows** (PowerShell):
-
-```powershell
-irm https://raw.githubusercontent.com/kar0777/KaroX/main/install.ps1 | iex
-```
-
-**macOS / Linux:**
-
-```bash
-curl -LsSf https://raw.githubusercontent.com/kar0777/KaroX/main/install.sh | sh
-```
-
-Та же строка ещё раз обновляет KaroX. **Удалить всё** (программу, настройки, сохранённые ключи, сессии): `karox uninstall`; он покажет, что удалит, и спросит один раз. Если KaroX не запускается: `irm https://raw.githubusercontent.com/kar0777/KaroX/main/uninstall.ps1 | iex` (Windows) или `curl -LsSf https://raw.githubusercontent.com/kar0777/KaroX/main/uninstall.sh | sh`.
-
-Другие способы (конкретная версия, wheel, сборки для разработки): [docs/guide.ru.md](docs/guide.ru.md#установка).
-
-## <img src="docs/assets/icons/timer.svg" width="24" height="24" alt=""> Быстрый старт за 30 секунд
-
-Откройте терминал в папке проекта и наберите:
-
-```bash
-karox
-```
-
-При первом запуске KaroX спросит три вещи: провайдера (DeepSeek, OpenAI, Anthropic, Gemini, OpenRouter, Mistral или любой OpenAI-совместимый сервер, например локальная Ollama), модель (из списка самого провайдера) и API-ключ (хранится зашифрованным для вашего пользователя). Для каждого провайдера KaroX подскажет, где взять ключ; Ollama на своём компьютере ключа не просит. Дальше просто напишите задачу. `/` показывает все команды, `/setup` меняет модель.
-
-**Нет API-ключа?** Выберите "No API key: use ChatGPT or Claude in the browser". Чат откроется с уже набранным `/bridge`: нажмите Enter, и ChatGPT или Claude будет работать в папке проекта через инструменты KaroX.
-
-**Подключить ChatGPT или Claude:** наберите в чате `/bridge`. Если Tailscale нет, KaroX предложит установить его и войти, потом покажет адрес коннектора и что нажать в ChatGPT и Claude. Подробности и сколько это стоит: [docs/chatgpt.ru.md](docs/chatgpt.ru.md).
-
-Для скриптов и CI:
-
-```bash
-karox run "fix the failing test in tests/test_api.py"
-karox run --json "fix the failing test" > events.jsonl
-karox mcp                          # KaroX как MCP-сервер по stdio
-```
-
-<a id="why-karox"></a>
-
-## <img src="docs/assets/icons/trophy.svg" width="24" height="24" alt=""> Почему KaroX
-
-### Крупный прогон: 60 задач × 3 попытки
-
-*60 задач (40 свежих задач из GitHub на Rust, Go, TypeScript и Python; 20 задач в стиле Terminal-Bench: ops, ML, CAD), по 3 независимые попытки на задачу для каждого CLI, лимит 60 минут, скрытые тесты. Одна бесплатная модель для всех трёх CLI (анонимная «stealth»-модель на OpenRouter, один шлюз и одинаковые настройки). KaroX 6.0.0.dev79, Claude Code 2.1.337, OpenCode 2.4.4. Декабрь 2026.*
-
-| CLI | решено | задачи GitHub (120) | в стиле Terminal-Bench (60) | время агента (сумма) | вызовы модели | входные токены |
-|---|---:|---:|---:|---:|---:|---:|
-| KaroX 6 | **84/180** | **66** | 18 | **95 ч** | 57 855 | 4,76 млрд |
-| OpenCode | 67/180 | 46 | 21 | 118 ч | 51 711 | 3,60 млрд |
-| Claude Code | 65/180 | 43 | 22 | 133 ч | 48 990 | 3,50 млрд |
-
-Это один прогон, и в общий рейтинг он не входит: Claude Code получил в нём 180 отказов по лимиту запросов (429). Результаты на этом наборе задач сильно скачут от прогона к прогону: у разных сборок KaroX было от 68 до 91 из 180, а в двух следующих прогонах с четырьмя CLI порядок был Claude Code 90, OpenCode 78, KaroX 73, затем KaroX 91 (из 177), Claude Code 86, OpenCode 68.
-
-В этом прогоне KaroX решил больше всех попыток и потратил меньше всех времени агента. В этом прогоне он был заметно впереди на реальных задачах из GitHub (хотя бы одна попытка решена на 29 из 40 задач против 22–23) и отставал на задачах в стиле Terminal-Bench. Ни то, ни другое не подтверждается: за семь полных прогонов на этом наборе (разные сборки KaroX) KaroX, Claude Code и OpenCode решили 443, 420 и 400 из 840 попыток на задачах из GitHub и 136, 131 и 120 примерно из 420 попыток на задачах в стиле Terminal-Bench. Без этого прогона на задачах из GitHub выходит 377, 377 и 354. Входных токенов на этой модели у KaroX примерно на 30% больше, чем у OpenCode (кэширования промптов у этого провайдера не было).
-
-**Ресурсы машины** (на попытку, контейнер задачи вместе с тестами, которые запускал агент):
-
-| CLI | пиковая память (медиана) | время CPU (медиана) |
-|---|---:|---:|
-| KaroX 6 | 542 МБ | 96 с |
-| Claude Code | 1 279 МБ | 67 с |
-| OpenCode | 2 585 МБ | 81 с |
-
-### Малый прогон: 15 задач, две модели
-
-*Метод: 15 реальных недавних issue из публичных Python-репозиториев (набор `speed15`), каждая в изолированном Docker-контейнере, оценка по собственным скрытым тестам задачи (Harbor). Одна попытка на задачу для каждого CLI. Все CLI используют одну и ту же модель через один и тот же шлюз с одинаковыми параметрами сэмплирования. Стоимость = прейскурантная цена модели (GLM-5.3-Flash: $0.15 / 1M входных токенов, $0.03 / 1M кэшированных входных, $0.50 / 1M выходных). Декабрь 2026.*
-
-### GLM-5.3-Flash
-
-KaroX 6.0.0.dev79, Claude Code 2.1.329 и OpenCode 2.3.2:
-
-| CLI | решено | время агента (сумма) | вызовы модели | входные токены | стоимость | за задачу |
-|---|---:|---:|---:|---:|---:|---:|
-| KaroX 6 | 9/15 | 276 мин | 1,206 | 96M | $3.88 | $0.26 |
-| Claude Code | 9/15 | 450 мин | 4,887 | 501M | $16.67 | $1.11 |
-| OpenCode | 8/15 | 286 мин | 1,492 | 94M | $3.61 | $0.24 |
-
-В этом прогоне KaroX решил столько же задач, сколько Claude Code, примерно в 4.3 раза дешевле и примерно за 1.6 раза меньшее время, с примерно в 4 раза меньшим числом вызовов модели.
-
-**Ресурсы машины** (те же прогоны; медиана на задачу: пиковая память и процессорное время контейнера задачи, включая тесты проекта, которые запускал агент):
-
-| CLI | пиковая память | время CPU |
-|---|---:|---:|
-| KaroX 6 | 387 МБ | 112 с |
-| Claude Code | 1 602 МБ | 542 с |
-| OpenCode | 2 466 МБ | 203 с |
-
-Сам процесс KaroX в простое занимает около 50-70 МБ.
-
-### DeepSeek-V4.1-Flash
-
-14 действительных задач; одна задача аннулирована, потому что провайдер отклонил первый запрос обоих CLI:
-
-| CLI | решено | время агента | вызовы модели | входные токены |
-|---|---:|---:|---:|---:|
-| KaroX 6 | 9 | 308 мин | 766 | 56M |
-| OpenCode | 7 | 329 мин | 878 | 62M |
-
-### Слепое ревью решённых патчей
-
-8 задач, решённых двумя или более CLI; метки перемешаны; две независимые модели-рецензента (Codex gpt-6.2-sol и Gemini 4 Neon); оценки 1–10, усреднены:
-
-| CLI | первопричина | минимальность | качество кода | тесты | взял бы в merge | первое место |
-|---|---:|---:|---:|---:|---:|---:|
-| KaroX 6 | 8.1 | 8.7 | 7.8 | 8.6 | 7.3 | 8 из 16 |
-| OpenCode | 8.5 | 8.1 | 7.5 | 8.1 | 7.5 | 7 из 14 |
-| Claude Code | 6.4 | 6.0 | 5.4 | 4.8 | 3.9 | 1 из 14 |
-
-Медианный размер решённого исходного патча: KaroX 26 строк, OpenCode 34, Claude Code 47.
-
-Таблицы на 15 задачах — более ранняя и маленькая выборка (по одной попытке). Новые прогоны продолжаются. Полный метод и воспроизведение: [docs/benchmarks.md](docs/benchmarks.md) (англ.). Публичный бенчмарк: [karox-hard12-bench](https://github.com/kar0777/karox-hard12-bench/tree/devin/bench).
-
-## <img src="docs/assets/icons/toolbox.svg" width="24" height="24" alt=""> Возможности
-
-| Область | Что делает KaroX |
-|---|---|
-| Провайдеры | OpenAI-compatible chat, OpenAI Responses, Anthropic и Gemini; любой OpenAI-совместимый endpoint, включая DeepSeek, GLM и локальный Ollama |
-| Запуски без интерфейса | `karox run`, поток событий JSON Lines, лимиты, сохранённые сессии и машиночитаемый статус выхода |
-| MCP в обе стороны | KaroX как MCP-сервер по stdio или HTTP; внешние MCP-серверы как инструменты агента |
-| ChatGPT и Claude web | Встроенный туннель Tailscale для удалённых MCP-коннекторов; direct mode может использовать модель самого чата |
-| Интерактивный чат | Потоковые ответы, продолжение и ветвление сессий, просмотр diff, undo/redo, файлы и изображения |
-| Безопасность | Опасные команды ждут подтверждения или отклоняются; вывод MCP проверяется на секреты; запуски можно ограничить корневой папкой |
-| Платформы | Windows, Linux и macOS |
-
-## <img src="docs/assets/icons/flask.svg" width="24" height="24" alt=""> Статус беты
-
-KaroX 6.0.0b7 — бета. Самая сильная часть — headless API-агент. MCP-мост и TUI ещё зреют. Поведение и конфигурация могут измениться до стабильного релиза.
-
-Команда — `karox`. Пакет Python по-прежнему называется `karox6`, поэтому `python -m karox6` тоже работает.
-
-## <img src="docs/assets/icons/books.svg" width="24" height="24" alt=""> Документация
-
-| Документ | Содержание |
-|---|---|
-| [Руководство](docs/guide.ru.md) | Установка, настройка, чат, запуски без интерфейса, безопасность, MCP, плагины и неполадки |
-| [ChatGPT и Claude web](docs/chatgpt.ru.md) | Удалённый MCP-сервер, туннель Tailscale, настройка коннектора и direct mode |
-| [Benchmarks](docs/benchmarks.md) | Полный метод бенчмарка, все таблицы, оговорки и воспроизведение (англ.) |
-| [English README](README.md) | Английская версия README |
-
-## <img src="docs/assets/icons/handshake.svg" width="24" height="24" alt=""> Участие в разработке
-
-Участие приветствуется. Открывайте issue или pull request в [kar0777/KaroX](https://github.com/kar0777/KaroX), держите изменения сфокусированными и обновляйте тесты с документацией при изменении поведения. [CI](.github/workflows/ci.yml) запускает Ruff, mypy, pytest, проверку производительности и smoke-тесты wheel на Windows, Linux и macOS.
-
-<a id="sponsors"></a>
-
-## <img src="docs/assets/icons/heart.svg" width="24" height="24" alt=""> Спонсоры
-
-KaroX существует благодаря командам, которые дали доступ к моделям и API, кредиты, вычисления, браузерные мощности, поиск, наблюдаемость и исследовательские инструменты:
-
-[routing.run](https://routing.run) · [Vivgrid](https://vivgrid.com) · [Puter](https://puter.com) · [OmniaKey](https://omniakey.com) · [Browser Use](https://browser-use.com) · [Verda](https://www.verda.com) · [Tinfoil](https://tinfoil.sh) · [fal](https://fal.ai) · [Tavily](https://tavily.com) · [Cohere](https://cohere.com) · [Chutes](https://chutes.ai) · [EmpirioLabs](https://empiriolabs.ai) · [Langfuse](https://langfuse.com) · [AIReiter](https://aireiter.com) · [Scout APM](https://scoutapm.com) · [APIMaster](https://apimaster.ai) · [Merge Gateway](https://gateway.merge.dev) · [OpenRouter](https://openrouter.ai) · [Weights & Biases (W&B)](https://wandb.ai) · [BlockRun](https://www.blockrun.ai) · [UnifyLLM](https://www.unifyllm.com) · [Novita AI](https://novita.ai) · [BazaarLink](https://bazaarlink.ai) · [CostRouter](https://www.costrouter.ai) · [Ellipsis](https://www.ellipsis.dev) · [Advanced Installer](https://www.advancedinstaller.com) · [Bump.sh](https://bump.sh) · [Sentry](https://sentry.io) · [Socket](https://socket.dev) · [RouterPlex](https://routerplex.com) · [LangWatch](https://langwatch.ai) · [LLMTR / Knowhy](https://www.knowhy.ai) · [StepFun](https://www.stepfun.com)
-
-Личные благодарности и на что идёт поддержка: [SUPPORTERS.ru.md](SUPPORTERS.ru.md). Упоминание здесь — это благодарность, а не гарантия безопасности, приватности, цен или заявлений провайдера. Хотите помочь? Откройте issue или напишите автору через GitHub.
 
 ## <img src="docs/assets/icons/scale.svg" width="24" height="24" alt=""> Лицензия
 
