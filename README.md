@@ -24,7 +24,7 @@ https://github.com/user-attachments/assets/412a993c-6663-4246-88f7-f9d73d02cc20
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-6.0.0b6_beta-e0a23f" alt="Version 6.0.0b6 beta"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-6.0.0b7_beta-e0a23f" alt="Version 6.0.0b7 beta"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4bdc9c" alt="License: MIT"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-%3E%3D3.12-6f8a80" alt="Python 3.12 or newer"></a>
   <a href="#sponsors"><img src="https://img.shields.io/badge/supporters-33-7C3AED" alt="33 supporters"></a>
@@ -220,7 +220,7 @@ The 15-task tables are an earlier, smaller sample (one attempt each). More runs 
 
 ## <img src="docs/assets/icons/flask.svg" width="24" height="24" alt=""> Beta status
 
-KaroX 6.0.0b6 is a beta. The headless API agent is the strongest part. The MCP bridge and the TUI are still maturing. Behavior and configuration may change before the stable release.
+KaroX 6.0.0b7 is a beta. The headless API agent is the strongest part. The MCP bridge and the TUI are still maturing. Behavior and configuration may change before the stable release.
 
 The command is `karox`. The Python package remains `karox6`, so `python -m karox6` also works.
 

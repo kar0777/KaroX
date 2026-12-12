@@ -1,11 +1,23 @@
 # Changelog
 
-## [Unreleased]
+## [6.0.0b7] — December 2026
+
+Seventh beta: KaroX and ChatGPT's direct mode use websites and Windows desktop apps.
 
 ### Added
 
 - `browser`: the agent, and ChatGPT through the bridge's direct mode, use websites like a person: open pages, click, type, choose, scroll, tabs, dialogs, uploads, screenshots. It drives the installed Chrome or Edge over the DevTools protocol with KaroX's own profile (logins persist), with no new dependency. Pages are read as compact text with element refs (about 1,500 tokens for a long page), an action returns only what changed, and other sites' frames such as cookie banners are read in place. `action=show` hands the window to the user for logins, CAPTCHAs and payments; a click or key press that may spend money is asked first, and so is running JavaScript on a site (once per site). Only web pages and files the tools may read can be opened. In ChatGPT's direct mode a confirmation passes exactly the request the user was shown, once.
 - `desktop` (Windows): the agent and ChatGPT's direct mode use desktop apps. A window is read through UI Automation as compact text with control refs (tens of milliseconds, a few hundred to 1,500 tokens; terminals and documents show their visible text), and clicks, typing, keys, list choices and scrolling go through the controls' own automation patterns or messages to that window: the user's pointer, keyboard and foreground window are never taken. Screenshots map clicks to the right pixel on scaled displays. Controlling a window is asked once per window. No new dependency.
+
+### Security
+
+- Anything that may spend money is asked first wherever it can happen: a click (also at screen coordinates, on a price label inside a button), Enter or Ctrl+Enter in a field whose form has a "Place order" button, OK on a dialog that asks to pay, and choosing a "Subscribe" option. Uploads name the site of the frame that receives the file; JavaScript runs only on the site the user allowed. A `file:` address on a network share is refused (Windows would send the user's login to that host), and a tab that leaves the allowed files is closed. Page helpers run in an isolated world, so a page cannot fake what KaroX reads.
+- In direct mode a confirmation is used once even when two calls arrive together; `--no-screenshot` also turns off pictures of desktop windows, which never copy other windows on top of them.
+
+### Fixed
+
+- A Store app that Windows has suspended in the background shows only its frame: the agent is told so, and after a few seconds actions on it are refused with the reason instead of waiting and clicking in vain.
+- A click at a point presses the button there its own way: WinForms ignored a posted click where another window covered it.
 
 ## [6.0.0b6] — December 2026
 
