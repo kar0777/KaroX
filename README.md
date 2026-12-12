@@ -24,13 +24,10 @@
   <a href="README.ru.md">Русский</a>
 </p>
 
-
-
-
-https://github.com/user-attachments/assets/412a993c-6663-4246-88f7-f9d73d02cc20
-
-
-
+<p align="center">
+  <a href="https://github.com/kar0777/KaroX/releases/download/v6.0.0b7/karox-chatgpt-demo.mp4"><img src="docs/assets/karox-chatgpt-demo.webp" alt="ChatGPT builds a Pomodoro app on a local disk through KaroX" width="860"></a><br>
+  <sub>ChatGPT Plus builds and tests an app on my PC through <code>/bridge</code>. <a href="https://github.com/kar0777/KaroX/releases/download/v6.0.0b7/karox-chatgpt-demo.mp4">Watch with sound (43 s)</a></sub>
+</p>
 
 > [!TIP]
 > **Already pay for ChatGPT?** Connect it to your project with `/bridge`. On ChatGPT Plus and higher plans that includes **dots**: up to 6 Astra 6.3 subagents on max effort, now working on your local files.
@@ -145,7 +142,7 @@ Found a bug or have an idea? [Open an issue](https://github.com/kar0777/KaroX/is
 
 ## <img src="docs/assets/icons/books.svg" width="24" height="24" alt=""> Docs
 
-[User guide](docs/guide.md) · [ChatGPT and Claude](docs/chatgpt.md) · [Benchmarks](docs/benchmarks.md) · [Changelog](CHANGELOG.md) · [Русский](README.ru.md)
+[User guide](docs/guide.md) · [ChatGPT and Claude](docs/chatgpt.md) · [Benchmarks](docs/benchmarks.md) · [Changelog](CHANGELOG.md) · [Release notes](docs/releases) · [Русский](README.ru.md)
 
 <a id="sponsors"></a>
 <a id="supported-by"></a>

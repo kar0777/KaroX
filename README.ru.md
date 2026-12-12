@@ -25,8 +25,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/kar0777/KaroX/releases/download/v6.0.0b1/karox-demo.mp4"><img src="docs/assets/karox-demo-preview.webp" alt="Демо KaroX" width="860"></a><br>
-  <a href="https://github.com/kar0777/KaroX/releases/download/v6.0.0b1/karox-demo.mp4">Демо, 52 секунды (со звуком)</a>
+  <a href="https://github.com/kar0777/KaroX/releases/download/v6.0.0b7/karox-chatgpt-demo.mp4"><img src="docs/assets/karox-chatgpt-demo.webp" alt="ChatGPT через KaroX собирает Pomodoro-таймер на локальном диске" width="860"></a><br>
+  <sub>ChatGPT Plus собирает и проверяет приложение на моём ПК через <code>/bridge</code>. <a href="https://github.com/kar0777/KaroX/releases/download/v6.0.0b7/karox-chatgpt-demo.mp4">Смотреть со звуком (43 с)</a></sub>
 </p>
 
 > [!TIP]
@@ -129,7 +129,7 @@ KaroX 6.0.0b7 — бета. Самая зрелая часть — агент в
 
 ## <img src="docs/assets/icons/books.svg" width="24" height="24" alt=""> Документация
 
-[Руководство](docs/guide.ru.md) · [ChatGPT и Claude](docs/chatgpt.ru.md) · [Бенчмарки](docs/benchmarks.md) (англ.) · [Изменения](CHANGELOG.md) · [English](README.md)
+[Руководство](docs/guide.ru.md) · [ChatGPT и Claude](docs/chatgpt.ru.md) · [Бенчмарки](docs/benchmarks.md) (англ.) · [Изменения](CHANGELOG.md) · [Заметки к релизам](docs/releases) · [English](README.md)
 
 <a id="sponsors"></a>
 <a id="supported-by"></a>
