@@ -73,6 +73,11 @@ karox
 
 Нет ключа? Выберите **«No API key: use ChatGPT or Claude in the browser»**.
 
+<p align="center">
+  <a href="https://github.com/kar0777/KaroX/releases/download/v6.0.0b1/karox-demo.mp4"><img src="docs/assets/karox-demo-preview.webp" alt="KaroX в терминале" width="860"></a><br>
+  <sub>KaroX в терминале. <a href="https://github.com/kar0777/KaroX/releases/download/v6.0.0b1/karox-demo.mp4">Смотреть со звуком (52 с)</a></sub>
+</p>
+
 <a id="chatgpt"></a>
 
 ## <img src="docs/assets/icons/plug.svg" width="24" height="24" alt=""> Ваш ChatGPT на вашем коде

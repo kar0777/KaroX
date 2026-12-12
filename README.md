@@ -73,6 +73,10 @@ Pick a provider and a model, paste a key, and give it a task. `/` shows every co
 
 No key? Choose **"No API key: use ChatGPT or Claude in the browser"**.
 
+KaroX in the terminal:
+
+https://github.com/user-attachments/assets/412a993c-6663-4246-88f7-f9d73d02cc20
+
 <a id="chatgpt"></a>
 
 ## <img src="docs/assets/icons/plug.svg" width="24" height="24" alt=""> Use your ChatGPT plan on your own code
