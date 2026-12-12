@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import re
+import time
 from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
@@ -30,6 +31,12 @@ MAX_WAIT_MS = 20_000  # wait plus the reading after it fit the timeout
 SETTLE_S = 2.0
 SHOT_WIDTH = 1280
 FRAME_ONLY = 12  # elements in a Store app window that shows nothing but its frame
+FRAME_PATIENCE_S = 8.0  # a starting Store app fills in within this
+SUSPENDED = (
+    "Windows keeps this Store app suspended in the background, and waiting, clicking or "
+    "restarting it will not wake it. Stop using this window: tell the user to switch to it "
+    "once, then go on."
+)
 LINE_WIDTH = 140
 ACTIONS = (
     "windows",
@@ -87,6 +94,7 @@ class Target:
     refs: dict[Any, str] = field(default_factory=dict)  # a control's key -> its ref
     next_ref: int = 1
     shot: tuple[int, int, int, int, int] | None = None  # left, top, w, h, image width
+    frame_since: float | None = None  # when a Store app first showed only its frame
 
 
 class DesktopTool:
@@ -193,9 +201,13 @@ class DesktopTool:
             return await self._screenshot(target)
         if action == "wait":
             await asyncio.sleep(min(max(_int(args, "ms", 1000), 0), MAX_WAIT_MS) / 1000)
-            return ToolResult(await self._show(target, "Waited."))
+            return ToolResult(await self._show(target, "Waited."), is_error=_stuck(target))
         if action not in ACTIONS:
             raise DesktopError(f"unknown action {action!r}; use one of: {', '.join(ACTIONS)}")
+        if action != "close" and _stuck(target):
+            await self._read(target)  # the user may have brought it back meanwhile
+            if _stuck(target):
+                return _error(f'"{target.title}" is suspended: {SUSPENDED}')
         if blocked := await self._permission(target, ctx):
             return blocked
         if action == "close":
@@ -487,7 +499,7 @@ class DesktopTool:
         target.shot = (window.left, window.top, window.width, window.height, shot.width)
         return ToolResult(
             f'Screenshot of "{target.title}": {shot.width}x{shot.height} px (the window is '
-            f"{window.width}x{window.height}); click x= y= in these image pixels.",
+            f"{window.width}x{window.height}); give click x and y in this image's pixels.",
             meta={"image_png": shot.png},
         )
 
@@ -505,12 +517,17 @@ class DesktopTool:
         target.title = root.name or target.title
         lines = _render(root, target, full=full)
         if target.app.lower() == "applicationframehost.exe" and len(target.nodes) <= FRAME_ONLY:
-            lines.append(
-                "(This Store app shows only its frame: Windows suspends such apps while they "
-                "are in the background, or it is still starting. Wait and look again; if it "
-                "stays empty, ask the user to switch to the window once. Restarting it does "
-                "not help.)"
-            )
+            target.frame_since = target.frame_since or time.monotonic()
+            if not _stuck(target):
+                lines.append(
+                    "(This Store app shows only its frame: Windows suspends such apps while "
+                    "they are in the background, or it is still starting. Wait a few seconds "
+                    "and look again.)"
+                )
+            else:
+                lines.append(f"(Still only the frame: {SUSPENDED})")
+        else:
+            target.frame_since = None
         size = f"{root.rect[2] - root.rect[0]}x{root.rect[3] - root.rect[1]}"
         app = f" {target.app}" if target.app else ""
         return f'Window: "{target.title}"{app} {size}', lines
@@ -567,7 +584,15 @@ class DesktopTool:
             parts.append(_clip(changed, cap))
         else:
             parts.append("No change in the window.")
+        if _stuck(target) and lines and lines[-1] not in parts[-1]:
+            parts.append(lines[-1])  # a suspended app: repeat why nothing happens
         return "\n".join(parts)
+
+
+def _stuck(target: Target) -> bool:
+    """A Store app has shown only its frame for longer than one that is starting would."""
+    since = target.frame_since
+    return since is not None and time.monotonic() - since >= FRAME_PATIENCE_S
 
 
 # -- on the automation thread ------------------------------------------------------------

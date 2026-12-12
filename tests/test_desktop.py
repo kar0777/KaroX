@@ -410,3 +410,43 @@ def test_the_browser_opens_only_web_pages_and_allowed_files(monkeypatch, tmp_pat
         assert "http(s)" in refused.content
 
     asyncio.run(go())
+
+
+def test_a_suspended_store_app_says_so_on_every_action(monkeypatch):
+    tool = DesktopTool()
+    target = Target(hwnd=1, title="Calc", app="ApplicationFrameHost.exe", pid=2)
+    hint = "(Still only the frame: stop using this window.)"
+
+    async def read(target, *, full=False):
+        return 'Window: "Calc"', ['[e1] button "Close"', hint]
+
+    monkeypatch.setattr(tool, "_read", read)
+    target.lines = ['[e1] button "Close"', hint]
+    target.header = 'Window: "Calc"'
+    target.frame_since = time.monotonic() - 60  # long past a start-up
+    said = asyncio.run(tool._show(target, "Pressed 7."))
+    assert "No change in the window." in said
+    assert hint in said
+    target.frame_since = None  # an app that works: no repeated hint
+    assert hint not in asyncio.run(tool._show(target, "Pressed 7."))
+
+
+def test_actions_on_a_suspended_store_app_are_refused(monkeypatch, tmp_path):
+    tool = DesktopTool()
+    target = Target(hwnd=1, title="Calc", app="ApplicationFrameHost.exe", pid=2)
+    target.frame_since = time.monotonic() - 60
+    reads = []
+
+    async def read(target, *, full=False):
+        reads.append(target)
+        return 'Window: "Calc"', []
+
+    async def find(window):
+        return target
+
+    monkeypatch.setattr(tool, "_read", read)
+    monkeypatch.setattr(tool, "_target", find)
+    result = asyncio.run(tool._run({"action": "press", "key": "7", "window": "w1"}, None))
+    assert result.is_error
+    assert "suspended" in result.content
+    assert reads  # it looked again first: the user may have brought the app back
