@@ -21,6 +21,8 @@ def test_copy_script_comes_from_the_repository_root_in_a_checkout():
 
 def test_windows_command_waits_for_karox(monkeypatch):
     monkeypatch.setattr(uninstall.sys, "platform", "win32")
+    # shutil.which takes Windows-only paths under a faked win32 on Linux and macOS
+    monkeypatch.setattr(uninstall.shutil, "which", lambda _name: None)
     argv = uninstall.command(Path("u.ps1"), yes=True, keep_data=True, wait_pid=42)
     assert argv[1:] == [
         "-NoProfile",

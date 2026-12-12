@@ -87,6 +87,11 @@ def test_chat_bridge_command_shows_the_card_and_stops_on_exit(tmp_path):
         time.sleep(60)
         """,
     )
+
+    async def ready():  # not the real Tailscale of the machine running the tests
+        return True
+
+    app._tailscale_ready = ready
     asyncio.run(app.run())
     text = "".join(out)
     assert text.count(oauth_url + " ") == 2  # the card: on start, then again
