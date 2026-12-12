@@ -26,6 +26,7 @@ TEXT_LINES = 40  # of a long text field's content, unless full=true
 TERMINAL_LINES = 80  # the last lines a document or terminal shows
 DIFF_SHARE = 0.6
 ACTION_TIMEOUT_S = 30
+MAX_WAIT_MS = 20_000  # wait plus the reading after it fit the timeout
 SETTLE_S = 2.0
 SHOT_WIDTH = 1280
 LINE_WIDTH = 140
@@ -128,7 +129,7 @@ class DesktopTool:
             "amount": {"type": "integer", "description": "scroll: pages (default 1)"},
             "find": {"type": "string", "description": "look: only lines containing this"},
             "full": {"type": "boolean", "description": "look: everything, also off-screen"},
-            "ms": {"type": "integer", "description": "wait: milliseconds (max 30000)"},
+            "ms": {"type": "integer", "description": "wait: milliseconds (max 20000)"},
         },
         "required": ["action"],
     }
@@ -140,7 +141,7 @@ class DesktopTool:
         self._targets: dict[int, Target] = {}
         self._listed: dict[str, int] = {}
         self._current: int | None = None
-        self._allowed: set[int] = set()
+        self._allowed: set[tuple[int, int]] = set()  # (window, process)
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         if self._lock is None:
@@ -151,7 +152,10 @@ class DesktopTool:
             except DesktopError as exc:
                 return _error(str(exc))
             except TimeoutError:
-                return _error(f"the window did not answer within {ACTION_TIMEOUT_S} s")
+                return _error(
+                    f"the window did not answer within {ACTION_TIMEOUT_S} s; the action may "
+                    "still happen: look before trying again"
+                )
 
     async def close(self) -> None:
         if self._auto is not None:
@@ -187,7 +191,7 @@ class DesktopTool:
         if action == "screenshot":
             return await self._screenshot(target)
         if action == "wait":
-            await asyncio.sleep(min(max(_int(args, "ms", 1000), 0), 30_000) / 1000)
+            await asyncio.sleep(min(max(_int(args, "ms", 1000), 0), MAX_WAIT_MS) / 1000)
             return ToolResult(await self._show(target, "Waited."))
         if action not in ACTIONS:
             raise DesktopError(f"unknown action {action!r}; use one of: {', '.join(ACTIONS)}")
@@ -199,7 +203,7 @@ class DesktopTool:
             await self._on(win.close_window, target.hwnd)
             await asyncio.sleep(0.5)
             if not await self._on(win.alive, target.hwnd):
-                self._forget(target)
+                await self._forget(target)
                 return ToolResult(f'The window "{target.title}" is closed.')
             return ToolResult(
                 await self._show(target, "Asked the window to close; it is still open.")
@@ -207,9 +211,9 @@ class DesktopTool:
         if action == "click":
             return await self._click(target, args, ctx)
         if action == "type":
-            return await self._type(target, args)
+            return await self._type(target, args, ctx)
         if action == "press":
-            return await self._press(target, args)
+            return await self._press(target, args, ctx)
         if action == "select":
             return await self._select(target, args)
         return await self._scroll(target, args)
@@ -268,25 +272,30 @@ class DesktopTool:
             raise DesktopError("which window? give window= (list them with action=windows)")
         if not await self._on(win.alive, hwnd):
             if hwnd in self._targets:
-                self._forget(self._targets[hwnd])
+                await self._forget(self._targets[hwnd])
             raise DesktopError("that window is closed: list the windows again")
+        pid, app = await self._on(win.process_of, hwnd)
+        known = self._targets.get(hwnd)
+        if known is not None and known.pid != pid:
+            await self._forget(known)
         if hwnd not in self._targets:
-            pid, app = await self._on(win.process_of, hwnd)
             self._targets[hwnd] = Target(hwnd, await self._on(win.title_of, hwnd), app, pid)
         self._current = hwnd
         return self._targets[hwnd]
 
-    def _forget(self, target: Target) -> None:
+    async def _forget(self, target: Target) -> None:
         self._targets.pop(target.hwnd, None)
+        self._allowed.discard((target.hwnd, target.pid))
         if self._current == target.hwnd:
             self._current = None
         if self._auto is not None and target.nodes:
             from karox6.desktop.uia import release
 
-            self._auto.run(release, target.nodes)
+            nodes, target.nodes = target.nodes, []
+            await self._on(release, nodes)
 
     async def _permission(self, target: Target, ctx: ToolContext) -> ToolResult | None:
-        if target.hwnd in self._allowed:
+        if (target.hwnd, target.pid) in self._allowed:
             return None
         app = f" ({target.app})" if target.app else ""
         request = ApprovalRequest(
@@ -296,7 +305,7 @@ class DesktopTool:
             reason="clicks and typing there act as the user in that app",
         )
         if await ctx.approve(request):
-            self._allowed.add(target.hwnd)
+            self._allowed.add((target.hwnd, target.pid))
             return None
         return ToolResult(
             f'Not done: controlling the window "{target.title}"{app} needs the user\'s '
@@ -305,12 +314,12 @@ class DesktopTool:
             meta={"blocked_rule": request.rule},
         )
 
-    async def _payment(self, node: Any, ctx: ToolContext) -> ToolResult | None:
+    async def _payment(self, node: Any, ctx: ToolContext, where: str = "") -> ToolResult | None:
         if not _PAYMENT.search(node.name):
             return None
         request = ApprovalRequest(
             tool=self.name,
-            summary=f'click "{node.name}"',
+            summary=f'press "{node.name}"' + (f' in "{where}"' if where else ""),
             rule="desktop-payment",
             reason="it may spend money or commit to a purchase or subscription",
         )
@@ -322,6 +331,16 @@ class DesktopTool:
             is_error=True,
             meta={"blocked_rule": request.rule},
         )
+
+    async def _key_gate(self, target: Target, node: Any, ctx: ToolContext) -> ToolResult | None:
+        """Enter and Space press the focused button (or a form's default one)."""
+        candidates = [node] if node is not None else []
+        candidates += [n for n in target.nodes if n.prop(_HAS_FOCUS)]
+        candidates += [n for n in target.nodes if n.kind == "button" and n.prop(_HAS_INVOKE)]
+        for candidate in candidates:
+            if blocked := await self._payment(candidate, ctx, target.title):
+                return blocked
+        return None
 
     def _node(self, target: Target, args: dict[str, Any]) -> Any:
         ref = str(args.get("ref") or "").strip().strip("[]")
@@ -345,7 +364,7 @@ class DesktopTool:
         double = bool(args.get("double"))
         node = self._node(target, args)
         if node is not None:
-            if blocked := await self._payment(node, ctx):
+            if blocked := await self._payment(node, ctx, target.title):
                 return blocked
             if button == "left" and not double and await self._on(_press_node, self._auto, node):
                 return ToolResult(await self._show(target, f"Clicked {args['ref']}."))
@@ -364,6 +383,9 @@ class DesktopTool:
             if not (left <= x < left + width and top <= y < top + height):
                 raise DesktopError("that point is outside the window")
             what = f"({args['x']}, {args['y']})"
+            hit = _node_at(target.nodes, x, y)
+            if hit is not None and (blocked := await self._payment(hit, ctx, target.title)):
+                return blocked
         try:
             await self._on(partial(win.click, button=button, double=double), target.hwnd, x, y)
         except OSError as exc:
@@ -371,11 +393,13 @@ class DesktopTool:
         kind = ("double " if double else "") + ("right-click" if button == "right" else "click")
         return ToolResult(await self._show(target, f"Sent a {kind} to {what}."))
 
-    async def _type(self, target: Target, args: dict[str, Any]) -> ToolResult:
+    async def _type(self, target: Target, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         from karox6.desktop import win
 
         text = str(args.get("text") if args.get("text") is not None else "")
         node = self._node(target, args)
+        if args.get("submit") and (blocked := await self._key_gate(target, node, ctx)):
+            return blocked
         said = f"Typed {len(text)} characters"
         replaced = node is not None and await self._on(_set_value, self._auto, node, text)
         handle = 0
@@ -391,18 +415,25 @@ class DesktopTool:
         else:
             said = f"Set the text of {args['ref']}"
         if args.get("submit"):
+            if not handle and node is not None and _has_area(node):
+                # The text was set without focusing the control: Enter must reach it,
+                # not whatever had the keyboard before.
+                handle = await self._on(win.click, target.hwnd, *node.center)
             handle = handle or await self._on(win.focus_target, target.hwnd)
             await self._on(win.press, handle, "Enter")
             said += " and pressed Enter"
         return ToolResult(await self._show(target, said + "."))
 
-    async def _press(self, target: Target, args: dict[str, Any]) -> ToolResult:
+    async def _press(self, target: Target, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         from karox6.desktop import win
 
         key = str(args.get("key") or "").strip()
         if not key:
             raise DesktopError("press needs key=, e.g. Enter")
         node = self._node(target, args)
+        presses = key.lower() in ("enter", "return", "space", " ")
+        if presses and (blocked := await self._key_gate(target, node, ctx)):
+            return blocked
         handle = (node.prop(_NATIVE) if node is not None else 0) or await self._on(
             win.focus_target, target.hwnd
         )
@@ -467,21 +498,24 @@ class DesktopTool:
         if await self._on(win.hung, target.hwnd):
             raise DesktopError(f'"{target.title}" is not responding; wait and look again')
         try:
-            root = await self._on(self._auto_tree, target.hwnd)
+            root = await self._on(self._swap_tree, target)
         except uia.UIAError as exc:
             raise DesktopError(str(exc)) from exc
-        old = target.nodes
-        target.nodes = root.walk()
-        if old:
-            await self._on(uia.release, old)
         target.title = root.name or target.title
         lines = _render(root, target, full=full)
         size = f"{root.rect[2] - root.rect[0]}x{root.rect[3] - root.rect[1]}"
         app = f" {target.app}" if target.app else ""
         return f'Window: "{target.title}"{app} {size}', lines
 
-    def _auto_tree(self, hwnd: int) -> Any:
-        return self._auto.tree(hwnd)
+    def _swap_tree(self, target: Target) -> Any:
+        """On the automation thread: the new tree replaces the old one, which is
+        released, even when the call that asked has given up waiting."""
+        from karox6.desktop.uia import release
+
+        root = self._auto.tree(target.hwnd)
+        old, target.nodes = target.nodes, root.walk()
+        release(old)
+        return root
 
     async def _show(
         self,
@@ -592,7 +626,7 @@ def _choose(auto: Any, node: Any, wanted: str) -> str | None:
         if isinstance(value, str) and value.casefold() == low:
             return value
         return None
-    if not node.prop(_HAS_EXPAND):
+    if not node.prop(_HAS_EXPAND) or node.prop(_NATIVE):
         return None
     auto.act(node, "expand", 3)
     opened = auto.subtree(node)
@@ -637,6 +671,18 @@ def _shutdown(auto: Any, nodes: list[Any]) -> None:
 
 
 # -- text ----------------------------------------------------------------------------------
+
+
+def _node_at(nodes: list[Any], x: int, y: int) -> Any:
+    """The smallest control at screen point (x, y)."""
+    inside = [
+        n
+        for n in nodes
+        if _has_area(n) and n.rect[0] <= x < n.rect[2] and n.rect[1] <= y < n.rect[3]
+    ]
+    return min(
+        inside, key=lambda n: (n.rect[2] - n.rect[0]) * (n.rect[3] - n.rect[1]), default=None
+    )
 
 
 def _has_area(node: Any) -> bool:

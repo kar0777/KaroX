@@ -300,3 +300,111 @@ def test_a_real_app_is_used_in_the_background(tmp_path):
                 app.kill()
 
     asyncio.run(go())
+
+
+class _TwoGates:
+    """A tool with two approval gates in one call, like desktop control + payment."""
+
+    name = "fake"
+    description = "fake"
+    parameters: dict = {"type": "object", "properties": {"what": {"type": "string"}}}
+    read_only = False
+
+    def __init__(self) -> None:
+        self.done: list[str] = []
+        self.target = "Buy now"
+
+    async def run(self, args, ctx):
+        from karox6.tools.base import ToolResult
+
+        for rule, summary in (("control", "control Shop"), ("payment", f"press {self.target}")):
+            if not await ctx.approve(ApprovalRequest("fake", summary, rule, "why")):
+                return ToolResult("no", is_error=True, meta={"blocked_rule": rule})
+        self.done.append(args["what"])
+        return ToolResult("done")
+
+
+def test_a_confirmation_passes_only_the_gate_the_user_saw(tmp_path):
+    from karox6.mcp.direct import DirectTools
+
+    direct = DirectTools(tmp_path, home=tmp_path / "home", approval_mode="ask", browser=False)
+    tool = _TwoGates()
+    direct.tools["fake"] = tool
+
+    async def go() -> None:
+        first = await direct.call("fake", {"what": "x"})
+        assert "control Shop" in first["content"][0]["text"]
+        second = await direct.call("fake", {"what": "x", "confirmed": True})
+        assert second["isError"]  # the control gate passed, the payment one was never shown
+        assert "press Buy now" in second["content"][0]["text"]
+        assert tool.done == []
+        tool.target = "Pay 500"  # the same arguments now hit something else
+        third = await direct.call("fake", {"what": "x", "confirmed": True})
+        assert third["isError"]
+        assert tool.done == []
+
+    asyncio.run(go())
+
+
+def test_keys_and_positions_go_through_the_payment_check(tmp_path):
+    asked: list[ApprovalRequest] = []
+
+    async def deny(request: ApprovalRequest) -> bool:
+        asked.append(request)
+        return False
+
+    ctx = ToolContext(
+        workspace=tmp_path,
+        session_dir=tmp_path / "s",
+        files=FileTracker(tmp_path),
+        jobs=JobManager(),
+        shell=detect_shell(),
+        approve=deny,
+    )
+    from karox6.tools.desktop import _node_at
+
+    tool = DesktopTool()
+    shop = Target(5, "Shop", "shop.exe", 10)
+    buy = node("button", "Buy now", invoke=True)
+    buy.rect = (100, 100, 200, 140)
+    field = node("textbox", "Search", has_value=True)
+    field.props[30008] = True  # it has the keyboard
+    window = node("window", "Shop", field, buy)
+    window.rect = (0, 0, 800, 600)
+    shop.nodes = [window, field, buy]
+    assert _node_at(shop.nodes, 150, 120) is buy
+    assert _node_at(shop.nodes, 10, 10) is window
+
+    async def go() -> None:
+        blocked = await tool._key_gate(shop, None, ctx)  # Enter may press the default button
+        assert blocked is not None
+        assert asked[-1].summary == 'press "Buy now" in "Shop"'
+        tool._allowed.add((5, 10))
+        other_app = Target(5, "Mail", "mail.exe", 11)  # the same handle, reused
+        assert await tool._permission(other_app, ctx) is not None
+
+    asyncio.run(go())
+
+
+def test_the_browser_opens_only_web_pages_and_allowed_files(monkeypatch, tmp_path):
+    from karox6.mcp.direct import DirectTools, OutsideRoot
+    from karox6.tools.web import BrowserTool
+
+    fake = tmp_path / "chrome.exe"
+    fake.write_text("")
+    monkeypatch.setenv("KAROX_BROWSER", str(fake))
+    root = tmp_path / "project"
+    root.mkdir()
+    direct = DirectTools(root, home=tmp_path / "home", desktop=False)
+    browser = direct.tools["browser"]
+    assert isinstance(browser, BrowserTool)
+    outside = (tmp_path / "secret.txt").resolve().as_uri()
+
+    async def go() -> None:
+        with pytest.raises(OutsideRoot):
+            await browser._open({"url": outside}, direct.ctx)
+        refused = await browser._open({"url": "chrome://settings"}, direct.ctx)
+        assert refused.is_error
+        assert "http(s)" in refused.content
+
+    asyncio.run(go())

@@ -328,7 +328,8 @@ position for canvas and unlabeled spots.
 
 Logins, CAPTCHAs and payments are yours: `action=show` opens the window on your screen
 for you to do the step, and the agent goes on after it. A click on a buy, pay, order or
-subscribe button is asked first like a dangerous command. Downloads go to your Downloads
+subscribe button (or Enter on one) is asked first like a dangerous command, and so is
+running the model's own JavaScript on a site, once per site. Downloads go to your Downloads
 folder (`KAROX_DOWNLOADS` changes it).
 
 ## Using desktop apps

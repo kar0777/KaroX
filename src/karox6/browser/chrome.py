@@ -344,7 +344,9 @@ class Chrome:
         if method == "Target.detachedFromTarget":
             owner = self._tab_of(params.get("sessionId"))
             if owner is not None:
-                owner.frames.pop(params.get("sessionId", ""), None)
+                gone = params.get("sessionId", "")
+                owner.frames.pop(gone, None)
+                owner.loading = {k for k in owner.loading if not k.startswith(f"{gone}:")}
                 owner.frames_changed = time.monotonic()
             return
         if method.startswith("Target."):
@@ -405,12 +407,14 @@ class Chrome:
         elif method == "Page.javascriptDialogClosed":
             tab.dialog = None
         elif method == "Page.frameStartedLoading":
-            tab.loading.add(params.get("frameId", ""))
+            tab.loading.add(f"{session}:{params.get('frameId', '')}")
         elif method == "Page.frameStoppedLoading":
-            tab.loading.discard(params.get("frameId", ""))
+            tab.loading.discard(f"{session}:{params.get('frameId', '')}")
         elif method == "Page.frameNavigated":
             info = params.get("frame") or {}
-            if not info.get("parentId"):
+            # Another site's frame has its own session, where its root has no parent
+            # either: only the tab's own top frame is the page.
+            if not info.get("parentId") and session == tab.session:
                 tab.navigated = True
                 tab.url = info.get("url", "")
                 tab.inflight.clear()

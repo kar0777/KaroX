@@ -121,7 +121,7 @@ class DirectTools:
         # Refused destructive calls awaiting the user's answer: (name, arguments) -> expiry.
         # confirmed: true runs only a call refused before, once: a model cannot skip the
         # refusal that tells it to ask, or confirm one command and run another.
-        self._pending: dict[str, float] = {}
+        self._pending: dict[str, tuple[float, str, str]] = {}
         shell = shell or detect_shell()
         self.tools: dict[str, Tool] = {
             t.name: t
@@ -219,9 +219,13 @@ class DirectTools:
             default=str,
         )
         now = time.monotonic()
-        self._pending = {k: t for k, t in self._pending.items() if t > now}
-        confirmed = (
-            str(arguments.get("confirmed")).strip().lower() == "true" and key in self._pending
+        self._pending = {k: v for k, v in self._pending.items() if v[0] > now}
+        # What the user confirmed: the one refused request, by rule and by what it
+        # resolved to (a ref may point elsewhere by now), honoured once.
+        refused = (
+            self._pending.get(key)
+            if str(arguments.get("confirmed")).strip().lower() == "true"
+            else None
         )
         asked: list[ApprovalRequest] = []
 
@@ -229,8 +233,14 @@ class DirectTools:
             asked.append(request)
             if self.approval_mode == "allow":
                 return True
-            if self.approval_mode == "ask" and confirmed:
-                self._pending.pop(key, None)  # one confirmation runs one call
+            nonlocal refused
+            if (
+                self.approval_mode == "ask"
+                and refused is not None
+                and (request.rule, request.summary) == refused[1:]
+            ):
+                refused = None  # one confirmation passes one gate once
+                self._pending.pop(key, None)
                 return True
             return False
 
@@ -253,7 +263,7 @@ class DirectTools:
         if meta.get("blocked_rule") and asked and self.approval_mode == "ask":
             request = asked[-1]
             if len(self._pending) < MAX_PENDING:
-                self._pending[key] = now + CONFIRM_TTL_S
+                self._pending[key] = (now + CONFIRM_TTL_S, request.rule, request.summary)
             if name == self.shell_name:
                 text = (
                     f"Not executed: this command matches the destructive-command rule "

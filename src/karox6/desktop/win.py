@@ -237,7 +237,18 @@ def wheel(hwnd: int, x: int, y: int, clicks: int) -> None:
     """Mouse-wheel clicks at screen point (x, y): positive scrolls up."""
     target, _cx, _cy = child_at(hwnd, x, y)
     delta = max(-32767, min(32767, clicks * WHEEL_DELTA)) & 0xFFFF
-    _post(target, WM_MOUSEWHEEL, delta << 16, _lparam(x, y))
+    _post(target, WM_MOUSEWHEEL, delta << 16, _lparam(*_logical_screen(target, x, y)))
+
+
+def _logical_screen(hwnd: int, x: int, y: int) -> tuple[int, int]:
+    """A physical screen point as the window counts screen points (DPI-unaware
+    windows count in scaled pixels)."""
+    user32 = _api()[0]
+    point = w.POINT(x, y)
+    convert = getattr(user32, "PhysicalToLogicalPointForPerMonitorDPI", None)
+    if convert is not None:
+        convert(hwnd, ctypes.byref(point))
+    return point.x, point.y
 
 
 def type_text(target: int, text: str) -> None:

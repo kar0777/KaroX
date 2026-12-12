@@ -275,29 +275,27 @@ class Automation:
         if pattern is None:
             return ""
         parts: list[str] = []
+        ranges: list[Com] = []
         try:
-            ranges: list[Com | None]
             if whole:
-                ranges = [pattern.get(DOCUMENT_RANGE)]
+                found = pattern.get(DOCUMENT_RANGE)
+                ranges = [found] if found else []
             else:
-                ranges = list(_array(pattern.get(GET_VISIBLE_RANGES)))
+                ranges = _array(pattern.get(GET_VISIBLE_RANGES))
             for text_range in ranges:
-                if text_range is None:
-                    continue
-                try:
-                    out = ctypes.c_void_p()
-                    text_range.call(
-                        RANGE_GET_TEXT,
-                        TEXT_CHARS,
-                        ctypes.byref(out),
-                        types=(ctypes.c_int, ctypes.c_void_p),
-                    )
-                    parts.append(com.take_bstr(out.value))
-                finally:
-                    text_range.release()
+                out = ctypes.c_void_p()
+                text_range.call(
+                    RANGE_GET_TEXT,
+                    TEXT_CHARS,
+                    ctypes.byref(out),
+                    types=(ctypes.c_int, ctypes.c_void_p),
+                )
+                parts.append(com.take_bstr(out.value))
         except OSError:
             pass  # a document that stopped answering: no text rather than no window
         finally:
+            for text_range in ranges:
+                text_range.release()
             pattern.release()
         return "\n".join(parts)[:TEXT_CHARS]
 

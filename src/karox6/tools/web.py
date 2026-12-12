@@ -16,6 +16,7 @@ import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
 from karox6.browser.chrome import BrowserError, Chrome, Tab, default_profile, downloads_dir
 from karox6.tools.base import ApprovalRequest, ToolContext, ToolResult
@@ -126,6 +127,8 @@ class BrowserTool:
         self._lock: asyncio.Lock | None = None
         self._idle: asyncio.TimerHandle | None = None
         self._console_seen: dict[str, int] = {}
+        self._js_allowed: set[str] = set()
+        self._viewport_shot: dict[str, bool] = {}  # tab -> the last shot was the view
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         if self._lock is None:
@@ -141,11 +144,16 @@ class BrowserTool:
                 if self.chrome.running:
                     loop = asyncio.get_running_loop()
                     self._idle = loop.call_later(
-                        IDLE_CLOSE_S, lambda: asyncio.ensure_future(self.close())
+                        IDLE_CLOSE_S, lambda: asyncio.ensure_future(self._idle_close())
                     )
 
     async def close(self) -> None:
         await self.chrome.stop()
+
+    async def _idle_close(self) -> None:
+        if self._lock is not None:
+            async with self._lock:
+                await self.chrome.stop()
 
     async def _run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         action = str(args.get("action") or "")
@@ -190,8 +198,8 @@ class BrowserTool:
             key = str(args.get("key") or "").strip()
             if not key:
                 return _error("press needs key=, e.g. Enter")
-            if key.lower() == "enter" and (
-                blocked := await self._payment_gate(tab, "", "press Enter", ctx)
+            if key.lower() in ("enter", "numpadenter", "space", " ") and (
+                blocked := await self._payment_gate(tab, "", f"press {key}", ctx)
             ):
                 return blocked
             await chrome.key(tab, key)
@@ -235,6 +243,8 @@ class BrowserTool:
             code = str(args.get("code") or "")
             if not code.strip():
                 return _error("js needs code=")
+            if blocked := await self._js_gate(tab, ctx):
+                return blocked
             value = await chrome.evaluate(tab, code, timeout=30.0)
             text = (
                 value
@@ -267,7 +277,13 @@ class BrowserTool:
         if not raw:
             return _error("open needs url=")
         url = raw
-        if not re.match(r"^[a-z][a-z0-9+.-]*:", raw, re.IGNORECASE):
+        scheme = re.match(r"^([a-z][a-z0-9+.-]*):", raw, re.IGNORECASE)
+        if scheme and scheme.group(1).lower() == "file":
+            local = Path(url2pathname(urlsplit(raw).path))
+            ctx.resolve(str(local))  # outside the allowed root: refused like read
+        elif scheme and scheme.group(1).lower() not in ("http", "https", "about"):
+            return _error(f"open takes http(s) addresses and files, not {scheme.group(1)}:")
+        if not scheme:
             path = ctx.resolve(raw.split("#")[0].split("?")[0])
             if path.is_file():
                 url = path.resolve().as_uri() + raw[len(raw.split("#")[0].split("?")[0]) :]
@@ -302,8 +318,23 @@ class BrowserTool:
             return float(spot["x"]), float(spot["y"]), f"{described}{note}"
         x, y = args.get("x"), args.get("y")
         if isinstance(x, int | float) and isinstance(y, int | float):
+            if not self._viewport_shot.get(tab.target_id):
+                return _error(
+                    "x and y need a screenshot of the visible part first (not full=true "
+                    "or ref=): take one, or use a ref"
+                )
             scale = tab.shot_scale or 1.0
-            return float(x) / scale, float(y) / scale, f"the point ({x:g}, {y:g})"
+            px, py = float(x) / scale, float(y) / scale
+            there = ""
+            with contextlib.suppress(BrowserError):
+                there = (
+                    await self.chrome.call(
+                        tab, f"window.__karox.describe(document.elementFromPoint({px}, {py}))"
+                    )
+                    or ""
+                )
+            on = f" on {there}" if there else ""
+            return px, py, f"the point ({x:g}, {y:g}){on}"
         return _error("give ref= (from the page text) or x= and y= (screenshot pixels)")
 
     async def _click(
@@ -404,6 +435,8 @@ class BrowserTool:
             if rect:
                 x, y = rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] / 2
         elif isinstance(args.get("x"), int | float) and isinstance(args.get("y"), int | float):
+            if not self._viewport_shot.get(tab.target_id):
+                return _error("x and y need a screenshot of the visible part first")
             x, y = float(args["x"]) / tab.shot_scale, float(args["y"]) / tab.shot_scale
         await chrome.mouse(tab, "mouseWheel", x, y, deltaX=dx, deltaY=dy)
         await chrome.settle(tab, budget=2.0)
@@ -419,6 +452,7 @@ class BrowserTool:
                 return _error(f"{ref} is not visible")
             await asyncio.sleep(0.05)
         data = await chrome.screenshot(tab, clip=clip, full=bool(args.get("full")))
+        self._viewport_shot[tab.target_id] = not ref and not args.get("full")
         info = await chrome.call(tab, "[document.title, location.href]")
         what = (
             f"element {ref}"
@@ -473,6 +507,27 @@ class BrowserTool:
         await self.chrome.settle(tab)
         return await self._page(tab, f"Chose {len(files)} file(s) in {ref}.")
 
+    async def _js_gate(self, tab: Tab, ctx: ToolContext) -> ToolResult | None:
+        """Page scripts can click, submit and send anything: asked once per site."""
+        host = urlsplit(tab.url).hostname or tab.url
+        if host in self._js_allowed:
+            return None
+        request = ApprovalRequest(
+            tool=self.name,
+            summary=f"run JavaScript on {host}",
+            rule="browser-js",
+            reason="a script acts on the site as the user, past the payment check",
+        )
+        if await ctx.approve(request):
+            self._js_allowed.add(host)
+            return None
+        return ToolResult(
+            f"Not done: running JavaScript on {host} needs the user's permission. Use "
+            "snapshot, click and type instead, or ask the user.",
+            is_error=True,
+            meta={"blocked_rule": request.rule},
+        )
+
     async def _payment_gate(
         self, tab: Tab, what: str, action: str, ctx: ToolContext
     ) -> ToolResult | None:
@@ -486,9 +541,10 @@ class BrowserTool:
         if not _PAYMENT.search(what):
             return None
         host = urlsplit(tab.url).hostname or tab.url
+        hit = "" if what in action else f" ({what[:120]})"
         request = ApprovalRequest(
             tool=self.name,
-            summary=f"{action} on {host}",
+            summary=f"{action}{hit} on {host}",
             rule="browser-payment",
             reason="it may spend money or commit to a purchase or subscription",
         )

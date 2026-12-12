@@ -146,7 +146,7 @@ def test_a_real_browser_reads_and_uses_a_page(monkeypatch, tmp_path):
 
     async def approve(request: ApprovalRequest) -> bool:
         asked.append(request)
-        return False
+        return request.rule == "browser-js"  # payments stay refused
 
     ctx = ToolContext(
         workspace=site,
