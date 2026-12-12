@@ -15,7 +15,7 @@
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-6.0.0b5_beta-e0a23f" alt="Версия 6.0.0b5 beta"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-6.0.0b6_beta-e0a23f" alt="Версия 6.0.0b6 beta"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4bdc9c" alt="Лицензия: MIT"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-%3E%3D3.12-6f8a80" alt="Python 3.12 или новее"></a>
   <a href="#sponsors"><img src="https://img.shields.io/badge/поддержали-33_команды-7C3AED" alt="33 поддержавшие команды"></a>
@@ -195,7 +195,7 @@ KaroX 6.0.0.dev79, Claude Code 2.1.329 и OpenCode 2.3.2:
 
 ## <img src="docs/assets/icons/flask.svg" width="24" height="24" alt=""> Статус беты
 
-KaroX 6.0.0b5 — бета. Самая сильная часть — headless API-агент. MCP-мост и TUI ещё зреют. Поведение и конфигурация могут измениться до стабильного релиза.
+KaroX 6.0.0b6 — бета. Самая сильная часть — headless API-агент. MCP-мост и TUI ещё зреют. Поведение и конфигурация могут измениться до стабильного релиза.
 
 Команда — `karox`. Пакет Python по-прежнему называется `karox6`, поэтому `python -m karox6` тоже работает.
 

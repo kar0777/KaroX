@@ -1,6 +1,8 @@
 # Changelog
 
-## [Unreleased]
+## [6.0.0b6] — December 2026
+
+Sixth beta: a reply the provider cut off is no longer silent.
 
 ### Added
 
