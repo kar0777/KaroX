@@ -284,6 +284,23 @@ def _box(
     return "\n".join(out)
 
 
+def open_fence(text: str) -> bool:
+    """The answer ends inside a code block: a fence line (``` or ~~~, any length) was
+    never closed. A reply a gateway cut short often looks like this. Prose alone cannot
+    tell a cut word from a terse ending ("Done. Check it"), so it is not judged."""
+    fence = ""
+    for line in text.splitlines():
+        found = re.match(r" {0,3}(`{3,}|~{3,})", line)
+        if not found:
+            continue
+        mark = found.group(1)
+        if not fence:
+            fence = mark
+        elif mark[0] == fence[0] and len(mark) >= len(fence) and not line.strip()[len(mark) :]:
+            fence = ""
+    return bool(fence)
+
+
 def short_path(path: str, home: str | None = None) -> str:
     """``path`` with the user's home folder written as ``~``."""
     home = home if home is not None else os.path.expanduser("~")

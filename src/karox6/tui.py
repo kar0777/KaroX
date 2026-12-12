@@ -50,6 +50,7 @@ from karox6.tui_text import (
     _plain_text,
     banner_text,
     clip_cells,
+    open_fence,
 )
 
 if TYPE_CHECKING:
@@ -588,6 +589,7 @@ class ChatApp:
         self._stream_newline = False
         self._text_before_tools = False  # the model wrote text: a gap before tool lines
         self._last_retry = ""  # the last retry reason written (repeats stay on the activity line)
+        self._flagged = ""  # the server flagged the turn's last reply as broken
         self._initialize = initialize
         self._before_turn = before_turn
         self._session_task: asyncio.Task[Session] | None = None
@@ -1420,6 +1422,7 @@ class ChatApp:
             return
         if isinstance(event, ev.UsageUpdate | ev.RunStarted):
             self._last_retry = ""  # a reply came (or a new turn): a new refusal is news
+            self._flagged = event.flagged if isinstance(event, ev.UsageUpdate) else ""
         if isinstance(
             event, ev.UsageUpdate | ev.RunStarted | ev.ApprovalRequested | ev.ApprovalResolved
         ):
@@ -1463,6 +1466,15 @@ class ChatApp:
             self._phase = "Finishing"
             self._last_turn_s = event.elapsed_s
             self.write(self._footer(event) + "\n")
+            if event.status == "completed" and (self._flagged or open_fence(event.final_text)):
+                self.write(
+                    self.paint(
+                        "muted",
+                        "  the answer may have been cut off by the provider; "
+                        'say "continue" to get the rest',
+                    )
+                    + "\n"
+                )
             self._error_shown = False
 
     def _render_tool_finished(self, event: ev.ToolFinished) -> None:

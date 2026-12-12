@@ -1027,3 +1027,37 @@ def test_without_an_activity_line_a_slow_step_is_said_in_text(tmp_path):
     with app.busy("asking the provider for its models"):
         pass
     assert "asking the provider for its models...\n" in term.text
+
+
+def test_an_answer_the_server_flags_gets_a_hint_and_its_end_notes_are_saved(tmp_path, monkeypatch):
+    import json as _json
+
+    cut = "Коротко:\n\n## Что такое VINmate\nAI-помощник покупателя. Продукт рабо"
+    terse = "Готово. Проверь у себя"  # ends without a dot, yet whole: no hint
+    fenced = "Вот так:\n```python\nprint(1)"  # a code block never closed
+    term = FakeTerm(["look around", "and now?", "and this?", "/quit"])
+    app, _ = make_app(tmp_path, [Turn(text=cut), Turn(text=terse), Turn(text=fenced)], term)
+    original = ScriptedProvider.complete
+    calls = []
+
+    async def complete(self, request, on_delta=None):
+        response = await original(self, request, on_delta)
+        calls.append(1)
+        if len(calls) == 1:
+            response.provider_notes = {"response_error": {"format_error": "truncated"}}
+        return response
+
+    monkeypatch.setattr(ScriptedProvider, "complete", complete)
+    asyncio.run(app.run())
+    hint = "may have been cut off by the provider"
+    assert term.text.count(hint) == 2  # the flagged and the fenced answer, not the terse one
+    between = term.text.split("Проверь у себя", 1)[1].split("print(1)", 1)[0]
+    assert hint not in between
+    records = [
+        _json.loads(line)
+        for line in (app.session.store.dir / "session.jsonl")
+        .read_text(encoding="utf-8")
+        .splitlines()
+    ]
+    usage = [r for r in records if r["kind"] == "usage"]
+    assert usage[0]["provider"] == {"response_error": {"format_error": "truncated"}}

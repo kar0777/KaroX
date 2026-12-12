@@ -110,6 +110,9 @@ class UsageUpdate(Event):
     total_s: float | None = None
     finish_reason: str = ""
     retries: int = 0
+    # The server flagged this reply as broken though it ended normally (see
+    # ModelResponse.flagged); the chat suggests asking for the rest.
+    flagged: str = ""
 
 
 @dataclass(slots=True)

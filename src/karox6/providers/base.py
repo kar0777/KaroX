@@ -81,6 +81,19 @@ class ModelResponse:
     usage: Usage
     finish_reason: str  # normalized: stop | tool_calls | length | content_filter | other
     model: str | None = None
+    # What the server said about how the reply ended beyond finish_reason (a gateway's
+    # own check, the raw reason, the stop token): kept in the session for diagnosis.
+    provider_notes: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def flagged(self) -> str:
+        """The server's own word that this reply is broken though it ended normally:
+        ReformBoss's response_error.format_error (None on a good reply, set on one
+        it found broken). Empty when the server said nothing of the kind."""
+        error = self.provider_notes.get("response_error")
+        if isinstance(error, dict) and error.get("format_error"):
+            return str(error["format_error"])[:80]
+        return ""
 
 
 @dataclass(slots=True)

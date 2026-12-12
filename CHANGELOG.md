@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- An answer that was likely cut off gets a dim hint below it saying "continue" gets the rest: when the server itself flags the reply as broken (ReformBoss `response_error.format_error`), or when the answer ends inside an unclosed code block. Some gateways end a reply early and still report a normal finish. Prose is not guessed at: a cut word and a terse ending look the same.
+- What the server says about how a reply ended (fields such as `response_error`, `native_finish_reason`, a renamed finish reason) is kept in the session's usage record, so a cut-off reply can be diagnosed later; a reply the server aborts names those fields in its error.
+
 ## [6.0.0b5] — December 2026
 
 Fifth beta: slow commands no longer freeze the chat.

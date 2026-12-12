@@ -327,8 +327,37 @@ class _PartialCall:
     extra: dict[str, Any] = field(default_factory=dict)
 
 
+# Fields some servers add to a choice about how the reply ended: ReformBoss's own
+# check of the reply, vLLM/SGLang's stop token, OpenRouter's upstream reason. A reply
+# that ends early with finish_reason "stop" is told apart only by these.
+_NOTE_KEYS = ("response_error", "stop_reason", "matched_stop", "native_finish_reason")
+NOTE_MAX_CHARS = 600
+
+
+def _notes(choice: dict[str, Any], into: dict[str, Any]) -> None:
+    for key in _NOTE_KEYS:
+        value = choice.get(key)
+        if value in (None, "", {}, []):
+            continue
+        text = json.dumps(value, ensure_ascii=False)
+        if len(text) > NOTE_MAX_CHARS:  # kept as text, marked, so its type never misleads
+            value = {"clipped": text[:NOTE_MAX_CHARS], "chars": len(text)}
+        into[key] = value
+
+
+def _plain_stop(notes: dict[str, Any]) -> dict[str, Any]:
+    """Notes without the stop token id a vLLM/SGLang server reports on every normal end
+    (matched_stop / stop_reason as a number): it says nothing about a cut reply."""
+    return {
+        key: value
+        for key, value in notes.items()
+        if not (key in ("matched_stop", "stop_reason") and isinstance(value, int))
+    }
+
+
 class _Accumulator:
     def __init__(self) -> None:
+        self.notes: dict[str, Any] = {}
         self.text: list[str] = []
         self.reasoning: list[str] = []
         self.reasoning_field: str | None = None
@@ -385,6 +414,7 @@ class _Accumulator:
                 self._call_delta(part)
             if choice.get("finish_reason"):
                 self.finish_reason = choice["finish_reason"]
+            _notes(choice, self.notes)
 
     def _call_delta(self, part: dict[str, Any]) -> None:
         index = int(part.get("index", len(self.calls)))
@@ -428,6 +458,7 @@ class _Accumulator:
                 call.extra["extra_content"] = raw["extra_content"]
             self.calls[index] = call
         self.finish_reason = choice.get("finish_reason")
+        _notes(choice, self.notes)
         self.done = True
 
     def _usage(self, raw: dict[str, Any]) -> None:
@@ -489,11 +520,21 @@ class _Accumulator:
         if finish == "other":
             # "abort", "error", ...: the server stopped generating; partial text is not
             # the model's final answer (it would end the run as completed).
+            said = json.dumps(self.notes, ensure_ascii=False)[:200] if self.notes else ""
             raise ProviderError(
-                "server", f"the reply stopped early (finish_reason={self.finish_reason})"
+                "server",
+                f"the reply stopped early (finish_reason={self.finish_reason})"
+                + (f"; the server added {said}" if said else ""),
             )
+        notes = _plain_stop(self.notes) if finish == "stop" else dict(self.notes)
+        if self.finish_reason and self.finish_reason != finish:
+            notes["finish_reason"] = self.finish_reason  # as the server said it
         return ModelResponse(
-            message=message, usage=self.usage, finish_reason=finish, model=self.model
+            message=message,
+            usage=self.usage,
+            finish_reason=finish,
+            model=self.model,
+            provider_notes=notes,
         )
 
 

@@ -759,6 +759,7 @@ class Session:
             cost_usd=cost,
             finish_reason=response.finish_reason,
             **times,
+            **({"provider": response.provider_notes} if response.provider_notes else {}),
         )
         emit(
             ev.UsageUpdate(
@@ -768,6 +769,7 @@ class Session:
                 cost_usd=round(cost, 6) if cost is not None else None,
                 total_cost_usd=round(self.cost_usd, 6) if self.config.price else None,
                 finish_reason=response.finish_reason or "",
+                flagged=response.flagged,
                 **times,
             )
         )

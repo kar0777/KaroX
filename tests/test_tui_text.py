@@ -21,8 +21,30 @@ from karox6.tui_text import (
     cell_width,
     clip_cells,
     narrow,
+    open_fence,
     status_bar_fragments,
 )
+
+
+@pytest.mark.parametrize(
+    ("text", "cut"),
+    [
+        ("Here it is:\n```python\nprint(1)", True),
+        ("Outer:\n````md\n```python\nx\n```\nstill inside", True),  # inner fence is content
+        ("~~~\ncode", True),
+        ("Here it is:\n```python\nprint(1)\n```", False),
+        ("````md\n```python\nx\n```\n````", False),
+        ("Use ``` fences around code like this.", False),  # not a fence line
+        # prose is never judged: a cut word and a terse ending look the same
+        ("AI-помощник покупателя. Продукт рабо", False),
+        ("Готово. Проверь у себя", False),
+        ("Fixed in v1.2. Thanks", False),
+        ("", False),
+    ],
+)
+def test_an_answer_ending_inside_a_code_block_is_open(text, cut):
+    assert open_fence(text) is cut
+
 
 GLYPH = _glyphs("utf-8")
 

@@ -403,6 +403,51 @@ def test_reset_after_the_reply_finished_keeps_it():
         _stream_then_reset("data: " + json.dumps(chunk({"content": "ok"}, "stop")) + "\n\n")
 
 
+def test_what_the_server_says_about_the_end_is_kept_for_diagnosis():
+    """ReformBoss ended a reply mid-word with finish_reason "stop": only its own fields
+    on the last chunk could tell such a reply apart, and they were dropped."""
+    last = chunk({"content": ""}, "stop")
+    last["choices"][0]["response_error"] = {
+        "format_error": None,
+        "content_validation": ["valid_text_chunk"],
+    }
+    last["choices"][0]["matched_stop"] = 1
+    result, _ = run_response(sse(chunk({"content": "Продукт рабо"}), last))
+    assert result.finish_reason == "stop"
+    # the stop token id comes with every normal end: not kept
+    assert result.provider_notes == {
+        "response_error": {"format_error": None, "content_validation": ["valid_text_chunk"]},
+    }
+    assert result.flagged == ""  # a good reply by the server's own check
+    plain, _ = run_response(sse(chunk({"content": "hi"}, "stop")))
+    assert plain.provider_notes == {}  # nothing extra: nothing kept
+
+
+def test_a_reply_the_server_flags_as_broken_is_marked():
+    last = chunk({"content": ""}, "stop")
+    last["choices"][0]["response_error"] = {"format_error": "unterminated_text"}
+    last["choices"][0]["native_finish_reason"] = "x" * 2000
+    result, _ = run_response(sse(chunk({"content": "Продукт рабо"}), last))
+    assert result.flagged == "unterminated_text"
+    huge = result.provider_notes["native_finish_reason"]
+    assert huge["chars"] == 2002  # marked, never a cut-off dict
+    assert len(huge["clipped"]) == 600
+
+
+def test_the_raw_finish_reason_is_kept_when_it_was_renamed():
+    result, _ = run_response(sse(chunk({"content": "done"}, "end_turn")))
+    assert result.finish_reason == "stop"
+    assert result.provider_notes == {"finish_reason": "end_turn"}
+
+
+def test_a_reply_aborted_by_the_server_reports_what_it_added():
+    last = chunk({"content": ""}, "abort")
+    last["choices"][0]["response_error"] = {"format_error": "aborted"}
+    with pytest.raises(ProviderError) as exc:
+        run_response(sse(chunk({"content": "half"}), last))
+    assert "aborted" in str(exc.value)
+
+
 def test_done_with_usage_but_no_finish_reason_is_kept():
     usage = {"choices": [], "usage": {"prompt_tokens": 5, "completion_tokens": 1}}
     result, _ = run_response(sse(chunk({"content": "whole answer"}), usage))
