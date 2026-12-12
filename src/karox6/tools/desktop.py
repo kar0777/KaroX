@@ -29,6 +29,7 @@ ACTION_TIMEOUT_S = 30
 MAX_WAIT_MS = 20_000  # wait plus the reading after it fit the timeout
 SETTLE_S = 2.0
 SHOT_WIDTH = 1280
+FRAME_ONLY = 12  # elements in a Store app window that shows nothing but its frame
 LINE_WIDTH = 140
 ACTIONS = (
     "windows",
@@ -503,6 +504,13 @@ class DesktopTool:
             raise DesktopError(str(exc)) from exc
         target.title = root.name or target.title
         lines = _render(root, target, full=full)
+        if target.app.lower() == "applicationframehost.exe" and len(target.nodes) <= FRAME_ONLY:
+            lines.append(
+                "(This Store app shows only its frame: Windows suspends such apps while they "
+                "are in the background, or it is still starting. Wait and look again; if it "
+                "stays empty, ask the user to switch to the window once. Restarting it does "
+                "not help.)"
+            )
         size = f"{root.rect[2] - root.rect[0]}x{root.rect[3] - root.rect[1]}"
         app = f" {target.app}" if target.app else ""
         return f'Window: "{target.title}"{app} {size}', lines

@@ -277,7 +277,8 @@ class BrowserTool:
         if not raw:
             return _error("open needs url=")
         url = raw
-        scheme = re.match(r"^([a-z][a-z0-9+.-]*):", raw, re.IGNORECASE)
+        # Two letters at least: "C:" starts a Windows path, not a scheme.
+        scheme = re.match(r"^([a-z][a-z0-9+.-]+):", raw, re.IGNORECASE)
         if scheme and scheme.group(1).lower() == "file":
             local = Path(url2pathname(urlsplit(raw).path))
             ctx.resolve(str(local))  # outside the allowed root: refused like read

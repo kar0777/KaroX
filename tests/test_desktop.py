@@ -403,6 +403,8 @@ def test_the_browser_opens_only_web_pages_and_allowed_files(monkeypatch, tmp_pat
     async def go() -> None:
         with pytest.raises(OutsideRoot):
             await browser._open({"url": outside}, direct.ctx)
+        with pytest.raises(OutsideRoot):  # a plain Windows path: "C:" is no URL scheme
+            await browser._open({"url": str(tmp_path / "secret.txt")}, direct.ctx)
         refused = await browser._open({"url": "chrome://settings"}, direct.ctx)
         assert refused.is_error
         assert "http(s)" in refused.content
