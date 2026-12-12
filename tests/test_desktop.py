@@ -246,6 +246,7 @@ def test_a_real_app_is_used_in_the_background(tmp_path):
     import ctypes
 
     foreground = ctypes.WinDLL("user32").GetForegroundWindow
+    from karox6.desktop import win
 
     async def approve(request: ApprovalRequest) -> bool:
         return True
@@ -291,7 +292,9 @@ def test_a_real_app_is_used_in_the_background(tmp_path):
             stale = await call(action="click", ref="e999")
             assert stale.is_error
             assert "look again" in stale.content
-            assert foreground() == before  # nothing was brought to the front
+            now = foreground()
+            # nothing was brought to the front (a window title says what was, if anything)
+            assert now == before, (win.title_of(before), win.title_of(now))
             closed = await call(action="close")
             assert "is closed" in closed.content
         finally:

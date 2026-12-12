@@ -412,9 +412,21 @@ class DesktopTool:
             what = f"({args['x']}, {args['y']})"
             if not target.nodes:  # nothing read yet (only a screenshot): read it now
                 await self._read(target)
-            for hit in _nodes_at(target.nodes, x, y):  # a label and its button
+            hits = _nodes_at(target.nodes, x, y)  # a label and its button
+            for hit in hits:
                 if blocked := await self._payment(hit.name, ctx, target.title):
                     return blocked
+            # A button pressed its own way: some apps (WinForms) ignore a posted click
+            # where another window covers theirs on the screen.
+            pressable = (_HAS_INVOKE, _HAS_TOGGLE, _HAS_SELECTION_ITEM)
+            control = next((h for h in hits if any(h.prop(p) for p in pressable)), None)
+            if (
+                control is not None
+                and button == "left"
+                and not double
+                and await self._on(_press_node, self._auto, control)
+            ):
+                return ToolResult(await self._show(target, f"Clicked {what}."))
         try:
             await self._on(partial(win.click, button=button, double=double), target.hwnd, x, y)
         except OSError as exc:
