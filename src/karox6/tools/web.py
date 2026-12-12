@@ -137,7 +137,10 @@ class BrowserTool:
             if self._idle is not None:
                 self._idle.cancel()
             try:
-                return await self._run(args, ctx)
+                result = await self._run(args, ctx)
+                if outside := await self._close_outside(ctx):
+                    return _error(f"{outside} is outside the files allowed here; its tab is closed")
+                return result
             except BrowserError as exc:
                 return ToolResult(f"Error: {exc}", is_error=True)
             finally:
@@ -149,6 +152,19 @@ class BrowserTool:
 
     async def close(self) -> None:
         await self.chrome.stop()
+
+    async def _close_outside(self, ctx: ToolContext) -> str:
+        """A link or script can take a tab from an allowed file to any other: such a
+        tab is closed, and its address returned."""
+        if not self.chrome.running:
+            return ""
+        outside = ""
+        for target, page in list(self.chrome.pages.items()):
+            if not _local_allowed(page.url, ctx):
+                outside = page.url
+                with contextlib.suppress(BrowserError):
+                    await self.chrome.close_tab(target)
+        return outside
 
     async def _idle_close(self) -> None:
         if self._lock is not None:
@@ -198,7 +214,8 @@ class BrowserTool:
             key = str(args.get("key") or "").strip()
             if not key:
                 return _error("press needs key=, e.g. Enter")
-            if key.lower() in ("enter", "numpadenter", "space", " ") and (
+            last = key.lower().split("+")[-1].strip() or key.lower()
+            if last in ("enter", "numpadenter", "space", " ") and (
                 blocked := await self._payment_gate(tab, "", f"press {key}", ctx)
             ):
                 return blocked
@@ -206,6 +223,9 @@ class BrowserTool:
             await chrome.settle(tab)
             return await self._page(tab, f"Pressed {key}.")
         if action == "select":
+            option = str(args.get("text") or "")
+            if blocked := await self._payment_gate(tab, option, f"choose {option!r}", ctx):
+                return blocked
             return await self._select(tab, args)
         if action == "scroll":
             return await self._scroll(tab, args)
@@ -243,8 +263,11 @@ class BrowserTool:
             code = str(args.get("code") or "")
             if not code.strip():
                 return _error("js needs code=")
+            host = urlsplit(tab.url).hostname or tab.url
             if blocked := await self._js_gate(tab, ctx):
                 return blocked
+            if (urlsplit(tab.url).hostname or tab.url) != host:
+                return _error("the page moved to another site meanwhile; read it again")
             value = await chrome.evaluate(tab, code, timeout=30.0)
             text = (
                 value
@@ -261,6 +284,17 @@ class BrowserTool:
         if action == "dialog":
             if tab.dialog is None:
                 return _error("no dialog is open")
+            message = str(tab.dialog.get("message") or "")
+            if (
+                args.get("accept")
+                and _PAYMENT.search(message)
+                and (
+                    blocked := await self._payment_gate(
+                        tab, message[:120], "accept the dialog", ctx
+                    )
+                )
+            ):
+                return blocked
             await chrome._answer_dialog(
                 tab, accept=bool(args.get("accept")), text=str(args.get("text") or "")
             )
@@ -280,8 +314,12 @@ class BrowserTool:
         # Two letters at least: "C:" starts a Windows path, not a scheme.
         scheme = re.match(r"^([a-z][a-z0-9+.-]+):", raw, re.IGNORECASE)
         if scheme and scheme.group(1).lower() == "file":
-            local = Path(url2pathname(urlsplit(raw).path))
-            ctx.resolve(str(local))  # outside the allowed root: refused like read
+            parts = urlsplit(raw)
+            if parts.netloc not in ("", "localhost"):
+                # \\host\share: another computer, which also gets the user's login
+                return _error("open takes files on this computer, not on a network share")
+            # outside the allowed root: refused like read
+            url = ctx.resolve(url2pathname(parts.path)).resolve().as_uri()
         elif scheme and scheme.group(1).lower() not in ("http", "https", "about"):
             return _error(f"open takes http(s) addresses and files, not {scheme.group(1)}:")
         if not scheme:
@@ -496,7 +534,9 @@ class BrowserTool:
         missing = [str(f) for f in files if not f.is_file()]
         if missing:
             return _error(f"no such file: {', '.join(missing)}")
-        host = urlsplit(tab.url).hostname or tab.url
+        host = await self._owner(tab, ref)
+        if not host:
+            return _error(f"{ref} is not on the page any more")
         names = ", ".join(f.name for f in files)
         request = ApprovalRequest(
             tool=self.name,
@@ -510,6 +550,8 @@ class BrowserTool:
                 is_error=True,
                 meta={"blocked_rule": request.rule},
             )
+        if await self._owner(tab, ref) != host:
+            return _error(f"{ref} now belongs to another site; read the page again")
         object_id, session = await self.chrome.ref_object(tab, ref)
         if not object_id:
             return _error(f"{ref} is not on the page any more")
@@ -521,6 +563,18 @@ class BrowserTool:
         )
         await self.chrome.settle(tab)
         return await self._page(tab, f"Chose {len(files)} file(s) in {ref}.")
+
+    async def _owner(self, tab: Tab, ref: str) -> str:
+        """The site of the document that holds ``ref`` (a frame's, not the page's)."""
+        expression = (
+            f"(() => {{ const el = window.__karox.element({json.dumps(ref)}); "
+            "if (!el) return ''; const at = el.ownerDocument.location; "
+            "return at.hostname || at.href; })()"
+        )
+        try:
+            return str(await self.chrome.on_ref(tab, ref, expression) or "")
+        except BrowserError:
+            return ""
 
     async def _js_gate(self, tab: Tab, ctx: ToolContext) -> ToolResult | None:
         """Page scripts can click, submit and send anything: asked once per site."""
@@ -553,6 +607,14 @@ class BrowserTool:
                     await self.chrome.call(tab, "window.__karox.describe(document.activeElement)")
                     or ""
                 )
+        if not _PAYMENT.search(what) and (
+            action == "submit the form" or action.startswith("press ")
+        ):
+            # Enter in a field presses its form's submit button: that button counts.
+            with contextlib.suppress(BrowserError):
+                submitter = await self.chrome.call(tab, _SUBMITTER) or ""
+                if _PAYMENT.search(submitter):
+                    what = submitter
         if not _PAYMENT.search(what):
             return None
         host = urlsplit(tab.url).hostname or tab.url
@@ -704,6 +766,29 @@ def _diff(old: list[str], new: list[str]) -> list[str]:
 def _int(args: dict[str, Any], key: str, default: int) -> int:
     value = args.get(key)
     return value if isinstance(value, int) and not isinstance(value, bool) else default
+
+
+_SUBMITTER = """(() => {
+  const el = document.activeElement, form = el && el.form;
+  if (!form) return '';
+  const button = form.querySelector(
+    'button:not([type]), button[type=submit], input[type=submit], input[type=image]');
+  return button ? window.__karox.describe(button) : '';
+})()"""
+
+
+def _local_allowed(url: str, ctx: ToolContext) -> bool:
+    """Not a local file, or one inside what this session may read."""
+    parts = urlsplit(url)
+    if parts.scheme.lower() != "file":
+        return True
+    if parts.netloc not in ("", "localhost"):
+        return False
+    try:
+        ctx.resolve(url2pathname(parts.path))
+    except Exception:  # outside the allowed root
+        return False
+    return True
 
 
 def _error(text: str) -> ToolResult:

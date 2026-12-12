@@ -10,6 +10,7 @@ only as ``approval_mode`` allows ("ask": when the call repeats with ``confirmed:
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import time
 from dataclasses import dataclass, replace
@@ -20,6 +21,7 @@ from karox6.context.spill import limit_output
 from karox6.core.session import GENERIC_TOOL_CAP
 from karox6.core.store import new_session_id
 from karox6.tools.base import ApprovalRequest, Tool, ToolArgsError, ToolContext, parse_arguments
+from karox6.tools.desktop import DesktopTool
 from karox6.tools.files import FileTracker
 from karox6.tools.jobs import JobManager
 from karox6.tools.registry import build_tools
@@ -132,6 +134,8 @@ class DirectTools:
         }
         if screenshot:
             self.tools["screenshot"] = ScreenshotTool()
+        elif isinstance(desktop_tool := self.tools.get("desktop"), DesktopTool):
+            desktop_tool.screenshots = False  # no pictures of the screen means none here
         self.shell_name = "bash" if shell.kind == "bash" else "pwsh"
         self.ctx = ConfinedContext(
             workspace=self.root,
@@ -237,10 +241,13 @@ class DirectTools:
             if (
                 self.approval_mode == "ask"
                 and refused is not None
+                # still waiting: a concurrent call may have used it already
+                and self._pending.get(key) is refused
+                and refused[0] > time.monotonic()
                 and (request.rule, request.summary) == refused[1:]
             ):
                 refused = None  # one confirmation passes one gate once
-                self._pending.pop(key, None)
+                del self._pending[key]
                 return True
             return False
 
@@ -295,3 +302,7 @@ class DirectTools:
 
     async def shutdown(self) -> None:
         await self.ctx.jobs.shutdown()
+        for tool in self.tools.values():  # the browser it started, the UIA thread
+            if close := getattr(tool, "close", None):
+                with contextlib.suppress(Exception):
+                    await close()

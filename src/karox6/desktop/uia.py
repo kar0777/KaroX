@@ -143,6 +143,7 @@ KINDS = {  # control type id -> the role shown to the model
     50040: "appbar",
 }
 
+CLOSE_TIMEOUT_S = 5.0
 MAX_ELEMENTS = 5000
 MAX_TEXTS = 4  # documents whose text is read per window
 MAX_TEXT_CHILDREN = 50
@@ -205,7 +206,9 @@ class Automation:
                     obj.release()
             self._request = self._auto = None
 
-        self._pool.submit(release).result()
+        # A provider stuck in a call holds the thread: do not hang the exit on it.
+        with contextlib.suppress(TimeoutError):
+            self._pool.submit(release).result(timeout=CLOSE_TIMEOUT_S)
         self._pool.shutdown(wait=False)
 
     # -- on the automation thread --------------------------------------------------
@@ -214,12 +217,17 @@ class Automation:
         if self._auto is None:
             try:
                 auto = com.create(CLSID_CUIAUTOMATION8, IID_IUIAUTOMATION2)
-                # Pattern calls must not bring the target to the front.
+            except OSError as exc:
+                raise UIAError(f"UI Automation is unavailable ({_hresult(exc)})") from exc
+            try:
+                # Pattern calls must not bring the target to the front: without this
+                # switch there is no desktop tool rather than one that steals focus.
                 auto.call(SET_AUTO_SET_FOCUS, 0, types=(ctypes.c_int,))
                 auto.call(SET_CONNECTION_TIMEOUT, UIA_TIMEOUT_MS, types=(ctypes.c_uint,))
                 auto.call(SET_TRANSACTION_TIMEOUT, UIA_TIMEOUT_MS, types=(ctypes.c_uint,))
-            except OSError:  # before Windows 8: no timeouts, no AutoSetFocus switch
-                auto = com.create(CLSID_CUIAUTOMATION, IID_IUIAUTOMATION)
+            except OSError as exc:
+                auto.release()
+                raise UIAError(f"UI Automation cannot be set up ({_hresult(exc)})") from exc
             self._auto = auto
         if self._request is None:
             request = self._auto.get(CREATE_CACHE_REQUEST)
@@ -427,11 +435,16 @@ def _array(found: Com | None) -> list[Com]:
     try:
         length = ctypes.c_int()
         found.call(ARRAY_LENGTH, ctypes.byref(length))
-        items = []
-        for index in range(length.value):
-            item = found.get(ARRAY_ELEMENT, index, types=(ctypes.c_int,))
-            if item:
-                items.append(item)
+        items: list[Com] = []
+        try:
+            for index in range(length.value):
+                item = found.get(ARRAY_ELEMENT, index, types=(ctypes.c_int,))
+                if item:
+                    items.append(item)
+        except OSError:
+            for item in items:  # none of them leaks when one fails
+                item.release()
+            raise
         return items
     finally:
         found.release()

@@ -375,8 +375,10 @@ def _win_capture(query: str | None, max_width: int) -> Shot:
             user32.ReleaseDC(None, screen)
 
 
-def capture_handle(hwnd: int, max_width: int) -> tuple[Shot, Window]:
-    """One window by handle, and where it is on the screen (physical pixels)."""
+def capture_handle(hwnd: int, max_width: int, *, screen_copy: bool = True) -> tuple[Shot, Window]:
+    """One window by handle, and where it is on the screen (physical pixels).
+    ``screen_copy=False``: only what the window paints itself, never the screen
+    area (where other windows on top of it would show)."""
     api = _win32()
     user32 = api.user32
     with _dpi_aware(api):
@@ -391,12 +393,14 @@ def capture_handle(hwnd: int, max_width: int) -> tuple[Shot, Window]:
         if not screen:
             raise ScreenError("Windows gave no screen to capture (no interactive desktop?)")
         try:
-            return _window_png(api, screen, window, max_width), window
+            return _window_png(api, screen, window, max_width, screen_copy), window
         finally:
             user32.ReleaseDC(None, screen)
 
 
-def _window_png(api: Any, screen: int, window: Window, max_width: int) -> Shot:
+def _window_png(
+    api: Any, screen: int, window: Window, max_width: int, screen_copy: bool = True
+) -> Shot:
     """PrintWindow into a memory bitmap: the window paints itself, so windows covering it
     do not show and it is not brought to the front."""
     user32, gdi32 = api.user32, api.gdi32
@@ -421,6 +425,11 @@ def _window_png(api: Any, screen: int, window: Window, max_width: int) -> Shot:
             # PrintWindow draws from the outer corner; crop to the visible frame.
             left, top = window.left - outer.left, window.top - outer.top
             return _stretched_png(api, memory, (left, top, window.width, window.height), max_width)
+        if not screen_copy:
+            raise ScreenError(
+                "the window did not paint itself for a picture; read it as text with "
+                "action=look instead"
+            )
         # The window did not paint itself: copy its area of the screen instead.
         screen_rect = (window.left, window.top, window.width, window.height)
         shot = _stretched_png(api, screen, screen_rect, max_width)

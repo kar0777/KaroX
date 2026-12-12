@@ -90,6 +90,8 @@ class Com:
         self.ptr = ptr
 
     def call(self, index: int, *args: Any, types: tuple[Any, ...] = ()) -> None:
+        if not self.ptr:  # released: calling through it would crash the process
+            raise OSError("the COM object was released")
         table = ctypes.cast(
             ctypes.c_void_p(self.ptr), ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))
         )

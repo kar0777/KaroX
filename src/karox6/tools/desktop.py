@@ -144,7 +144,8 @@ class DesktopTool:
     }
     read_only = False
 
-    def __init__(self) -> None:
+    def __init__(self, *, screenshots: bool = True) -> None:
+        self.screenshots = screenshots  # off: the user keeps pictures of the screen private
         self._auto: Any = None
         self._lock: asyncio.Lock | None = None
         self._targets: dict[int, Target] = {}
@@ -198,6 +199,8 @@ class DesktopTool:
             )
             return ToolResult(text)
         if action == "screenshot":
+            if not self.screenshots:
+                return _error("screenshots are turned off here; read the window with look")
             return await self._screenshot(target)
         if action == "wait":
             await asyncio.sleep(min(max(_int(args, "ms", 1000), 0), MAX_WAIT_MS) / 1000)
@@ -228,7 +231,7 @@ class DesktopTool:
         if action == "press":
             return await self._press(target, args, ctx)
         if action == "select":
-            return await self._select(target, args)
+            return await self._select(target, args, ctx)
         return await self._scroll(target, args)
 
     async def _windows(self) -> str:
@@ -327,19 +330,19 @@ class DesktopTool:
             meta={"blocked_rule": request.rule},
         )
 
-    async def _payment(self, node: Any, ctx: ToolContext, where: str = "") -> ToolResult | None:
-        if not _PAYMENT.search(node.name):
+    async def _payment(self, name: str, ctx: ToolContext, where: str = "") -> ToolResult | None:
+        if not _PAYMENT.search(name):
             return None
         request = ApprovalRequest(
             tool=self.name,
-            summary=f'press "{node.name}"' + (f' in "{where}"' if where else ""),
+            summary=f'press "{name}"' + (f' in "{where}"' if where else ""),
             rule="desktop-payment",
             reason="it may spend money or commit to a purchase or subscription",
         )
         if await ctx.approve(request):
             return None
         return ToolResult(
-            f'Not done: "{node.name}" may spend money or commit to a purchase. Ask the user '
+            f'Not done: "{name}" may spend money or commit to a purchase. Ask the user '
             "to confirm it or to do it themselves.",
             is_error=True,
             meta={"blocked_rule": request.rule},
@@ -347,13 +350,24 @@ class DesktopTool:
 
     async def _key_gate(self, target: Target, node: Any, ctx: ToolContext) -> ToolResult | None:
         """Enter and Space press the focused button (or a form's default one)."""
+        if not target.nodes:  # nothing read yet (only a screenshot): read it now
+            await self._read(target)
         candidates = [node] if node is not None else []
         candidates += [n for n in target.nodes if n.prop(_HAS_FOCUS)]
         candidates += [n for n in target.nodes if n.kind == "button" and n.prop(_HAS_INVOKE)]
         for candidate in candidates:
-            if blocked := await self._payment(candidate, ctx, target.title):
+            if blocked := await self._payment(candidate.name, ctx, target.title):
                 return blocked
         return None
+
+    async def _own(self, target: Target, handle: Any) -> int:
+        """A control's own window, when it really is inside the target: the app reports
+        it, and keys must not go to some other window."""
+        from karox6.desktop import win
+
+        if not isinstance(handle, int) or not handle:
+            return 0
+        return handle if await self._on(win.inside, target.hwnd, handle) else 0
 
     def _node(self, target: Target, args: dict[str, Any]) -> Any:
         ref = str(args.get("ref") or "").strip().strip("[]")
@@ -377,7 +391,7 @@ class DesktopTool:
         double = bool(args.get("double"))
         node = self._node(target, args)
         if node is not None:
-            if blocked := await self._payment(node, ctx, target.title):
+            if blocked := await self._payment(node.name, ctx, target.title):
                 return blocked
             if button == "left" and not double and await self._on(_press_node, self._auto, node):
                 return ToolResult(await self._show(target, f"Clicked {args['ref']}."))
@@ -396,9 +410,11 @@ class DesktopTool:
             if not (left <= x < left + width and top <= y < top + height):
                 raise DesktopError("that point is outside the window")
             what = f"({args['x']}, {args['y']})"
-            hit = _node_at(target.nodes, x, y)
-            if hit is not None and (blocked := await self._payment(hit, ctx, target.title)):
-                return blocked
+            if not target.nodes:  # nothing read yet (only a screenshot): read it now
+                await self._read(target)
+            for hit in _nodes_at(target.nodes, x, y):  # a label and its button
+                if blocked := await self._payment(hit.name, ctx, target.title):
+                    return blocked
         try:
             await self._on(partial(win.click, button=button, double=double), target.hwnd, x, y)
         except OSError as exc:
@@ -411,15 +427,19 @@ class DesktopTool:
 
         text = str(args.get("text") if args.get("text") is not None else "")
         node = self._node(target, args)
-        if args.get("submit") and (blocked := await self._key_gate(target, node, ctx)):
+        # A line break typed into a field is an Enter too.
+        enter = bool(args.get("submit")) or "\r" in text or "\n" in text
+        if enter and (blocked := await self._key_gate(target, node, ctx)):
             return blocked
         said = f"Typed {len(text)} characters"
         replaced = node is not None and await self._on(_set_value, self._auto, node, text)
         handle = 0
         if node is not None:
-            handle = node.prop(_NATIVE) or 0
+            handle = await self._own(target, node.prop(_NATIVE))
         if not replaced:
             if node is not None and not handle and _has_area(node):
+                if blocked := await self._payment(node.name, ctx, target.title):
+                    return blocked  # the click below would press it
                 # A control without its own window: a click there gives it the keyboard
                 # inside its app (the app is not brought to the front).
                 handle = await self._on(win.click, target.hwnd, *node.center)
@@ -444,12 +464,14 @@ class DesktopTool:
         if not key:
             raise DesktopError("press needs key=, e.g. Enter")
         node = self._node(target, args)
-        presses = key.lower() in ("enter", "return", "space", " ")
+        # Ctrl+Enter reaches some apps as a plain Enter: the last key decides.
+        last = key.lower().split("+")[-1].strip() or key.lower()
+        presses = last in ("enter", "return", "numpadenter", "space", " ")
         if presses and (blocked := await self._key_gate(target, node, ctx)):
             return blocked
-        handle = (node.prop(_NATIVE) if node is not None else 0) or await self._on(
-            win.focus_target, target.hwnd
-        )
+        handle = (
+            await self._own(target, node.prop(_NATIVE)) if node is not None else 0
+        ) or await self._on(win.focus_target, target.hwnd)
         try:
             await self._on(win.press, handle, key)
         except ValueError as exc:
@@ -462,11 +484,13 @@ class DesktopTool:
         )
         return ToolResult(await self._show(target, f"Pressed {key}{note}."))
 
-    async def _select(self, target: Target, args: dict[str, Any]) -> ToolResult:
+    async def _select(self, target: Target, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         node = self._node(target, args)
         wanted = str(args.get("text") or "").strip()
         if node is None or not wanted:
             raise DesktopError("select needs ref= (the list or combo box) and text= (the option)")
+        if blocked := await self._payment(wanted, ctx, target.title):
+            return blocked
         chosen = await self._on(_choose, self._auto, node, wanted)
         if chosen is None:
             raise DesktopError(f"no option matching {wanted!r} in {args['ref']}")
@@ -493,7 +517,9 @@ class DesktopTool:
         from karox6.tools import screen
 
         try:
-            shot, window = await self._on(screen.capture_handle, target.hwnd, SHOT_WIDTH)
+            shot, window = await self._on(
+                partial(screen.capture_handle, screen_copy=False), target.hwnd, SHOT_WIDTH
+            )
         except screen.ScreenError as exc:
             raise DesktopError(str(exc)) from exc
         target.shot = (window.left, window.top, window.width, window.height, shot.width)
@@ -539,6 +565,9 @@ class DesktopTool:
 
         root = self._auto.tree(target.hwnd)
         old, target.nodes = target.nodes, root.walk()
+        # Refs point into the old tree until the new one is rendered: none, should the
+        # caller have given up before that.
+        target.by_ref = {}
         release(old)
         return root
 
@@ -706,16 +735,19 @@ def _shutdown(auto: Any, nodes: list[Any]) -> None:
 # -- text ----------------------------------------------------------------------------------
 
 
-def _node_at(nodes: list[Any], x: int, y: int) -> Any:
-    """The smallest control at screen point (x, y)."""
+def _nodes_at(nodes: list[Any], x: int, y: int) -> list[Any]:
+    """What a click at screen point (x, y) hits: the smallest control there, and every
+    control around it that acts on a click (a button holding a price label)."""
     inside = [
         n
         for n in nodes
         if _has_area(n) and n.rect[0] <= x < n.rect[2] and n.rect[1] <= y < n.rect[3]
     ]
-    return min(
-        inside, key=lambda n: (n.rect[2] - n.rect[0]) * (n.rect[3] - n.rect[1]), default=None
-    )
+    if not inside:
+        return []
+    smallest = min(inside, key=lambda n: (n.rect[2] - n.rect[0]) * (n.rect[3] - n.rect[1]))
+    acting = (_HAS_INVOKE, _HAS_TOGGLE, _HAS_SELECTION_ITEM, _HAS_EXPAND)
+    return [smallest] + [n for n in inside if n is not smallest and any(n.prop(p) for p in acting)]
 
 
 def _has_area(node: Any) -> bool:

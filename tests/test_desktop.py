@@ -127,14 +127,14 @@ def test_controlling_a_window_is_asked_once(tmp_path):
         assert await tool._permission(target, ctx) is None
         assert await tool._permission(target, ctx) is None
         assert len(asked) == 2  # once allowed, not asked again for that window
-        pay = await tool._payment(SimpleNamespace(name="Buy now"), ctx)
+        pay = await tool._payment("Buy now", ctx)
         assert pay is None
         assert asked[-1].rule == "desktop-payment"
         answer[0] = False
-        pay = await tool._payment(SimpleNamespace(name="Оплатить заказ"), ctx)
+        pay = await tool._payment("Оплатить заказ", ctx)
         assert pay is not None
         assert pay.meta["blocked_rule"] == "desktop-payment"
-        assert await tool._payment(SimpleNamespace(name="Open file"), ctx) is None
+        assert await tool._payment("Open file", ctx) is None
 
     asyncio.run(go())
 
@@ -324,6 +324,21 @@ class _TwoGates:
         return ToolResult("done")
 
 
+class _OneGate(_TwoGates):
+    """One payment gate, and a pause after it: two calls overlap."""
+
+    name = "pay"
+
+    async def run(self, args, ctx):
+        from karox6.tools.base import ToolResult
+
+        await asyncio.sleep(0)  # both calls read the confirmation before either uses it
+        if not await ctx.approve(ApprovalRequest("pay", "press Buy now", "payment", "why")):
+            return ToolResult("no", is_error=True, meta={"blocked_rule": "payment"})
+        self.done.append(args["what"])
+        return ToolResult("done")
+
+
 def test_a_confirmation_passes_only_the_gate_the_user_saw(tmp_path):
     from karox6.mcp.direct import DirectTools
 
@@ -342,6 +357,15 @@ def test_a_confirmation_passes_only_the_gate_the_user_saw(tmp_path):
         third = await direct.call("fake", {"what": "x", "confirmed": True})
         assert third["isError"]
         assert tool.done == []
+        pay = _OneGate()
+        direct.tools["pay"] = pay
+        await direct.call("pay", {"what": "y"})  # refused: the user is asked once
+        both = await asyncio.gather(
+            direct.call("pay", {"what": "y", "confirmed": True}),
+            direct.call("pay", {"what": "y", "confirmed": True}),
+        )
+        assert [r["isError"] for r in both] == [False, True]  # one answer, one use
+        assert pay.done == ["y"]
 
     asyncio.run(go())
 
@@ -361,7 +385,7 @@ def test_keys_and_positions_go_through_the_payment_check(tmp_path):
         shell=detect_shell(),
         approve=deny,
     )
-    from karox6.tools.desktop import _node_at
+    from karox6.tools.desktop import _nodes_at
 
     tool = DesktopTool()
     shop = Target(5, "Shop", "shop.exe", 10)
@@ -372,8 +396,11 @@ def test_keys_and_positions_go_through_the_payment_check(tmp_path):
     window = node("window", "Shop", field, buy)
     window.rect = (0, 0, 800, 600)
     shop.nodes = [window, field, buy]
-    assert _node_at(shop.nodes, 150, 120) is buy
-    assert _node_at(shop.nodes, 10, 10) is window
+    assert _nodes_at(shop.nodes, 150, 120) == [buy]
+    assert _nodes_at(shop.nodes, 10, 10) == [window]
+    price = node("text", "$25.00")  # a label inside the button: the button counts
+    price.rect = (110, 110, 150, 130)
+    assert _nodes_at([window, buy, price], 120, 120) == [price, buy]
 
     async def go() -> None:
         blocked = await tool._key_gate(shop, None, ctx)  # Enter may press the default button
@@ -405,6 +432,14 @@ def test_the_browser_opens_only_web_pages_and_allowed_files(monkeypatch, tmp_pat
             await browser._open({"url": outside}, direct.ctx)
         with pytest.raises(OutsideRoot):  # a plain Windows path: "C:" is no URL scheme
             await browser._open({"url": str(tmp_path / "secret.txt")}, direct.ctx)
+        share = await browser._open({"url": "file://attacker.example/C:/x.html"}, direct.ctx)
+        assert share.is_error  # a network share also gets the user's Windows login
+        from karox6.tools.web import _local_allowed
+
+        assert _local_allowed("https://example.com/", direct.ctx)
+        assert _local_allowed((root / "page.html").as_uri(), direct.ctx)
+        assert not _local_allowed(outside, direct.ctx)
+        assert not _local_allowed("file://host/share/x.html", direct.ctx)
         refused = await browser._open({"url": "chrome://settings"}, direct.ctx)
         assert refused.is_error
         assert "http(s)" in refused.content

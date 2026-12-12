@@ -87,6 +87,7 @@ def _api() -> Any:
         ("GetGUIThreadInfo", [w.DWORD, ctypes.POINTER(GUITHREADINFO)], w.BOOL),
         ("GetAncestor", [hwnd, w.UINT], hwnd),
         ("IsWindow", [hwnd], w.BOOL),
+        ("IsChild", [hwnd, hwnd], w.BOOL),
         ("GetWindowTextLengthW", [hwnd], ctypes.c_int),
         ("GetWindowTextW", [hwnd, w.LPWSTR, ctypes.c_int], ctypes.c_int),
         ("IsHungAppWindow", [hwnd], w.BOOL),
@@ -119,6 +120,11 @@ def _api() -> Any:
 
 def alive(hwnd: int) -> bool:
     return bool(_api()[0].IsWindow(hwnd))
+
+
+def inside(root: int, hwnd: int) -> bool:
+    """``hwnd`` is the window ``root`` or one of its child windows."""
+    return hwnd == root or bool(_api()[0].IsChild(root, hwnd))
 
 
 def hung(hwnd: int) -> bool:

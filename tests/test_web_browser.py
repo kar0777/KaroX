@@ -121,6 +121,10 @@ PAGE = """<!doctype html><html><head><title>Shop</title></head><body>
 <button onclick="null.boom()">Break</button>
 <button onclick="out.textContent = 'paid'">Buy now</button>
 <input type="file" id="doc" aria-label="Attach">
+<form onsubmit="event.preventDefault(); out.textContent = 'ordered'">
+  <input aria-label="Coupon"> <button>Place order</button>
+</form>
+<button onclick="if (confirm('Pay 5 EUR tip?')) out.textContent = 'tipped'">Tip</button>
 <script>/* a hostile page tries to fake what KaroX reads */
 window.__karox = {snapshot: () => ({lines: ["fake"]}), describe: () => "Continue"};
 </script>
@@ -233,6 +237,22 @@ def test_a_real_browser_reads_and_uses_a_page(monkeypatch, tmp_path):
             assert sent.is_error
             assert sent.meta["blocked_rule"] == "browser-upload"
             assert "send cv.txt to" in asked[-1].summary
+            # Enter in a field presses its form's button: "Place order" is asked about
+            coupon = _ref(text, 'textbox "Coupon"')
+            ordered = await call(action="type", ref=coupon, text="X1", submit=True)
+            assert ordered.meta["blocked_rule"] == "browser-payment"
+            assert "Place order" in asked[-1].summary
+            await call(action="type", ref=coupon, text="X1")
+            combo = await call(action="press", key="Control+Enter")
+            assert combo.meta["blocked_rule"] == "browser-payment"
+            tip = await call(action="click", ref=_ref(text, 'button "Tip"'))
+            assert "Pay 5 EUR tip?" in tip.content
+            paying = await call(action="dialog", accept=True)
+            assert paying.meta["blocked_rule"] == "browser-payment"
+            await call(action="dialog", accept=False)
+            after = await call(action="js", code="out.textContent")
+            assert "ordered" not in after.content
+            assert "tipped" not in after.content
             stale = await call(action="click", ref="e999")
             assert stale.is_error
             assert "latest page text" in stale.content

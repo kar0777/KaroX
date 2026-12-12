@@ -82,7 +82,8 @@ function nameOf(el, role) {
     if (!name) name = squash(el.getAttribute('placeholder') || el.getAttribute('title') || el.getAttribute('name') || '');
     return name;
   }
-  if (!name && el.tagName === 'INPUT') name = squash(el.value || el.getAttribute('alt') || el.getAttribute('title'));
+  // A password never names anything, whatever role the page gives its field.
+  if (!name && el.tagName === 'INPUT') name = squash((el.type === 'password' ? '' : el.value) || el.getAttribute('alt') || el.getAttribute('title'));
   if (!name) name = squash(el.innerText);
   if (!name) {
     const img = el.querySelector && el.querySelector('img[alt]');
