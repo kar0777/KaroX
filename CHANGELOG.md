@@ -5,6 +5,7 @@
 ### Added
 
 - `browser`: the agent, and ChatGPT through the bridge's direct mode, use websites like a person: open pages, click, type, choose, scroll, tabs, dialogs, uploads, screenshots. It drives the installed Chrome or Edge over the DevTools protocol with KaroX's own profile (logins persist), with no new dependency. Pages are read as compact text with element refs (about 1,500 tokens for a long page), an action returns only what changed, and other sites' frames such as cookie banners are read in place. `action=show` hands the window to the user for logins, CAPTCHAs and payments; a click that may spend money is asked first.
+- `desktop` (Windows): the agent and ChatGPT's direct mode use desktop apps. A window is read through UI Automation as compact text with control refs (tens of milliseconds, a few hundred to 1,500 tokens; terminals and documents show their visible text), and clicks, typing, keys, list choices and scrolling go through the controls' own automation patterns or messages to that window: the user's pointer, keyboard and foreground window are never taken. Screenshots map clicks to the right pixel on scaled displays. Controlling a window is asked once per window. No new dependency.
 
 ## [6.0.0b6] — December 2026
 

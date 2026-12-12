@@ -331,6 +331,26 @@ for you to do the step, and the agent goes on after it. A click on a buy, pay, o
 subscribe button is asked first like a dangerous command. Downloads go to your Downloads
 folder (`KAROX_DOWNLOADS` changes it).
 
+## Using desktop apps
+
+On Windows the agent also has a `desktop` tool for the apps on your screen: it lists the
+windows, reads one as text with a ref per control, and clicks, types, presses keys,
+chooses from lists and scrolls there. The text comes from UI Automation, the interface
+screen readers use, so a window usually costs a few hundred to 1,500 tokens instead of a
+picture; after an action the model gets only what changed. Terminals and documents show
+their visible text. A screenshot is there when the look matters, and the model can then
+click by position.
+
+It works in the background: clicks go through the controls' own automation (a button is
+invoked, a checkbox toggled, a field's text set) or as messages to that one window. Your
+mouse pointer and keyboard are never taken and no window is brought to the front, so you
+can keep working. Some apps ignore background key combinations such as Ctrl+S; the model
+then uses the menu instead.
+
+Reading windows is free; controlling one is asked once per window ("control the window
+"Mail"?"), and a click on a buy, pay or order button is asked again. `KAROX_DESKTOP=0`
+turns the tool off. It needs no extra install.
+
 Only the newest 8 pictures of a conversation are sent again with each request (older ones
 become a line of text; the session keeps them all), and a provider's limit on pictures per
 request ("at most 20 images") lowers that number instead of being taken for "this model

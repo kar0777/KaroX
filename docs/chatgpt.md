@@ -146,6 +146,12 @@ types, and opens the window for you (`action=show`) when a login, CAPTCHA or pay
 needs a person. A click that may spend money is refused until you confirm it in the chat,
 like a destructive command. `--no-browser` leaves the tool out.
 
+`desktop` (Windows) lets the model use the apps on your desktop the same way (see
+[Using desktop apps](guide.md#using-desktop-apps)): it reads a window as text with refs and
+acts in the background without taking your mouse or keyboard. Controlling a window is
+refused until you confirm it in the chat, once per window. `--no-desktop` leaves the tool
+out.
+
 Destructive commands (the same rules as for the agent) follow `--approve-dangerous`: `ask`
 (default) refuses the call and tells the model to ask you in the chat; once you agree, it
 repeats the call with `confirmed: true`. The confirmation runs only that refused call,

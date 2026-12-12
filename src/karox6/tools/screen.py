@@ -375,6 +375,27 @@ def _win_capture(query: str | None, max_width: int) -> Shot:
             user32.ReleaseDC(None, screen)
 
 
+def capture_handle(hwnd: int, max_width: int) -> tuple[Shot, Window]:
+    """One window by handle, and where it is on the screen (physical pixels)."""
+    api = _win32()
+    user32 = api.user32
+    with _dpi_aware(api):
+        if user32.IsIconic(hwnd):
+            raise ScreenError(
+                "the window is minimized; it cannot be captured until the user restores it "
+                "(read it as text with action=look instead)"
+            )
+        left, top, right, bottom = _frame(api, hwnd)
+        window = Window(hwnd, "", left, top, right - left, bottom - top, False)
+        screen = user32.GetDC(None)
+        if not screen:
+            raise ScreenError("Windows gave no screen to capture (no interactive desktop?)")
+        try:
+            return _window_png(api, screen, window, max_width), window
+        finally:
+            user32.ReleaseDC(None, screen)
+
+
 def _window_png(api: Any, screen: int, window: Window, max_width: int) -> Shot:
     """PrintWindow into a memory bitmap: the window paints itself, so windows covering it
     do not show and it is not brought to the front."""

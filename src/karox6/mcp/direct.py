@@ -45,6 +45,7 @@ DIRECT_TOOLS = {
     "job_kill": "Stop a background job",
     "screenshot": "Screenshot of the screen or a window",
     "browser": "Use a web browser",
+    "desktop": "Use apps on the desktop",
 }
 SHELL_TIMEOUT = {
     "type": "integer",
@@ -58,10 +59,10 @@ CONFIRMED = {
 }
 
 
-BROWSER_CONFIRMED = {
+ACTION_CONFIRMED = {
     "type": "boolean",
-    "description": "true only when repeating a refused browser action after the user "
-    "confirmed exactly that action in the chat",
+    "description": "true only when repeating a refused action after the user confirmed "
+    "exactly that action in the chat",
 }
 
 
@@ -112,6 +113,7 @@ class DirectTools:
         shell: ShellInfo | None = None,
         screenshot: bool = True,
         browser: bool = True,
+        desktop: bool = True,
     ) -> None:
         self.root = root.resolve()
         self.any_path = any_path
@@ -124,7 +126,9 @@ class DirectTools:
         self.tools: dict[str, Tool] = {
             t.name: t
             for t in build_tools(shell, home=home)
-            if t.name in DIRECT_TOOLS and (browser or t.name != "browser")
+            if t.name in DIRECT_TOOLS
+            and (browser or t.name != "browser")
+            and (desktop or t.name != "desktop")
         }
         if screenshot:
             self.tools["screenshot"] = ScreenshotTool()
@@ -160,6 +164,12 @@ class DirectTools:
                 "type into; when a login, CAPTCHA or payment needs the user, browser "
                 "action=show opens the window for them."
             )
+        if "desktop" in self.tools:
+            see += (
+                " Use desktop for apps on the user's Windows desktop: it reads a window "
+                "as text with refs and acts in the background; controlling a window needs "
+                "the user's OK once."
+            )
         return (
             "KaroX gives you direct access to a project directory on the user's machine: "
             f"{self.root}. You do the work yourself with its tools: read, grep and glob to "
@@ -182,8 +192,8 @@ class DirectTools:
             if self.approval_mode == "ask":
                 properties["confirmed"] = CONFIRMED
             schema = {**schema, "properties": properties}
-        elif tool.name == "browser" and self.approval_mode == "ask":
-            properties = {**schema["properties"], "confirmed": BROWSER_CONFIRMED}
+        elif tool.name in ("browser", "desktop") and self.approval_mode == "ask":
+            properties = {**schema["properties"], "confirmed": ACTION_CONFIRMED}
             schema = {**schema, "properties": properties}
         read_only = tool.name in READ_ONLY
         return {
@@ -194,8 +204,8 @@ class DirectTools:
             "annotations": {
                 "readOnlyHint": read_only,
                 "destructiveHint": not read_only,
-                # The shell and the browser reach beyond this machine.
-                "openWorldHint": tool.name in (self.shell_name, "browser"),
+                # The shell, the browser and desktop apps reach beyond this machine.
+                "openWorldHint": tool.name in (self.shell_name, "browser", "desktop"),
             },
         }
 

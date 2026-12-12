@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import sys
 from pathlib import Path
 
 from karox6.providers.base import ToolSpec
@@ -41,6 +43,10 @@ def build_tools(
 
         tools.append(PageScreenshotTool(browser))
         tools.append(BrowserTool(browser, home or default_home()))
+    if sys.platform == "win32" and os.environ.get("KAROX_DESKTOP", "").strip() != "0":
+        from karox6.tools.desktop import DesktopTool
+
+        tools.append(DesktopTool())
     return tools
 
 

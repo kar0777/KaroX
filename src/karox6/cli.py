@@ -244,6 +244,12 @@ def _parser(settings: dict[str, Any] | None = None) -> argparse.ArgumentParser:
         "on this machine)",
     )
     mcp.add_argument(
+        "--no-desktop",
+        action="store_true",
+        help="with --direct: leave out the desktop tool (the client cannot use apps on this "
+        "Windows desktop)",
+    )
+    mcp.add_argument(
         "--root",
         type=Path,
         default=None,
@@ -1341,6 +1347,7 @@ async def _mcp_async(args: argparse.Namespace) -> None:
             approval_mode=args.approve_dangerous,
             screenshot=not args.no_screenshot,
             browser=not args.no_browser,
+            desktop=not args.no_desktop,
         )
         server = McpServer(direct=backend, redactor=redactor)
     else:
