@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from karox6.providers.base import ToolSpec
 from karox6.tools.base import Tool
 from karox6.tools.fs import EditTool, ReadTool, WriteTool
@@ -11,7 +13,9 @@ from karox6.tools.shell import ShellInfo, ShellTool
 from karox6.tools.todo import TodoTool
 
 
-def build_tools(shell: ShellInfo, *, apply_patch: bool = False) -> list[Tool]:
+def build_tools(
+    shell: ShellInfo, *, apply_patch: bool = False, home: Path | None = None
+) -> list[Tool]:
     tools: list[Tool] = [
         ShellTool(shell),
         ReadTool(),
@@ -32,7 +36,11 @@ def build_tools(shell: ShellInfo, *, apply_patch: bool = False) -> list[Tool]:
 
     browser = find_browser()  # file checks only; KAROX_BROWSER=0 turns the tool off
     if browser:
+        from karox6.settings import default_home
+        from karox6.tools.web import BrowserTool
+
         tools.append(PageScreenshotTool(browser))
+        tools.append(BrowserTool(browser, home or default_home()))
     return tools
 
 

@@ -1,0 +1,805 @@
+"""The browser process and its tabs, over one CDP connection.
+
+The installed Chrome / Edge runs with KaroX's own profile (logins persist between runs;
+the user's everyday profile is never touched), headless unless the user wants to watch
+or take over (``show``). It dies with KaroX. Each tab keeps what actions need: requests
+in flight (when has the page settled), console errors, an open dialog.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from collections import deque
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from karox6.browser.cdp import CDP, CDPError
+from karox6.browser.page_js import PAGE_JS
+from karox6.lifetime import join_karox_job
+from karox6.tools.proc import kill_tree
+
+START_TIMEOUT_S = 20.0
+WINDOW = (1280, 800)
+LONG_POLL_S = 4.0  # a request open longer than this (a stream, a long poll) is not "loading"
+QUIET_MS = 250  # the page has not changed for this long: settled
+
+
+class BrowserError(Exception):
+    pass
+
+
+@dataclass
+class Tab:
+    target_id: str
+    session: str
+    inflight: dict[str, float] = field(default_factory=dict)
+    console: deque[str] = field(default_factory=lambda: deque(maxlen=40))
+    dialog: dict[str, Any] | None = None
+    notes: list[str] = field(default_factory=list)  # said once with the next result
+    lines: list[str] | None = None  # the last snapshot, for diffs
+    url: str = ""
+    navigated: bool = False  # a new document since the last snapshot
+    shot_scale: float = 1.0  # screenshot pixels per CSS pixel
+    header: str = ""  # the page line last shown (said again only when it changes)
+    frames: dict[str, Frame] = field(default_factory=dict)  # by session
+    frame_count: int = 0
+    loading: set[str] = field(default_factory=set)  # frame ids between start and stop
+    frames_changed: float = 0.0  # when a frame last came or went
+
+
+@dataclass
+class Frame:
+    """Another site's frame in the page: its own process and CDP session. Its refs carry
+    its prefix (f1e3); ``parent_ref`` is its <iframe> in ``parent_session``."""
+
+    session: str
+    target_id: str
+    url: str
+    prefix: str
+    parent_session: str
+    parent_ref: str = ""
+
+
+_FRAME_REF = re.compile(r"^(f\d+)e\d+$")
+
+
+@dataclass
+class PageInfo:
+    target_id: str
+    url: str = ""
+    title: str = ""
+    opener: str = ""
+
+
+class Chrome:
+    def __init__(self, executable: str, profile: Path, downloads: Path | None = None) -> None:
+        self.executable = executable
+        self.profile = profile
+        self.downloads = downloads
+        self.headless = True
+        self.cdp: CDP | None = None
+        self.process: subprocess.Popen[bytes] | None = None
+        self.pages: dict[str, PageInfo] = {}  # every page target, in creation order
+        self.tabs: dict[str, Tab] = {}  # the attached ones
+        self.current: str | None = None
+        self.new_tabs: list[str] = []
+        self.notes: list[str] = []
+        self.temporary_profile: Path | None = None
+        self._download_names: dict[str, str] = {}
+        self._tasks: set[asyncio.Future[Any]] = set()
+
+    @property
+    def running(self) -> bool:
+        return (
+            self.cdp is not None
+            and not self.cdp.closed
+            and self.process is not None
+            and self.process.poll() is None
+        )
+
+    # -- lifecycle ---------------------------------------------------------------------
+
+    async def start(self, *, headless: bool = True, urls: list[str] | None = None) -> None:
+        if self.running and self.headless == headless:
+            return
+        await self.stop()
+        self.headless = headless
+        profile = self.profile
+        try:
+            await self._launch(profile, urls)
+        except BrowserError:
+            # The profile is held by another browser (another KaroX): a throwaway one.
+            await self.stop()
+            profile = Path(tempfile.mkdtemp(prefix="karox-browser-"))
+            self.temporary_profile = profile
+            await self._launch(profile, urls)
+            self.notes.append(
+                "KaroX's browser profile is in use by another KaroX: this browser uses a "
+                "temporary profile (no saved logins)."
+            )
+
+    async def _launch(self, profile: Path, urls: list[str] | None) -> None:
+        profile.mkdir(parents=True, exist_ok=True)
+        port_file = profile / "DevToolsActivePort"
+        with contextlib.suppress(OSError):
+            port_file.unlink()
+        width, height = WINDOW
+        argv = [
+            self.executable,
+            f"--user-data-dir={profile}",
+            "--remote-debugging-port=0",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-session-crashed-bubble",
+            "--hide-crash-restore-bubble",
+            "--disable-features=Translate,MediaRouter,OptimizationHints",
+            f"--window-size={width},{height}",
+        ]
+        if self.headless:
+            argv.append("--headless=new")
+        argv += urls or ["about:blank"]
+        kwargs: dict[str, Any] = {}
+        if sys.platform == "win32":
+            kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        else:
+            kwargs["start_new_session"] = True
+        join_karox_job()  # Windows: the browser dies with KaroX, however KaroX ends
+        try:
+            self.process = subprocess.Popen(
+                argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                **kwargs,
+            )
+        except OSError as exc:
+            raise BrowserError(f"cannot start the browser: {exc}") from exc
+        deadline = time.monotonic() + START_TIMEOUT_S
+        endpoint = ""
+        while time.monotonic() < deadline:
+            with contextlib.suppress(OSError, ValueError):
+                lines = port_file.read_text(encoding="utf-8").split()
+                if len(lines) >= 2:
+                    endpoint = f"ws://127.0.0.1:{int(lines[0])}{lines[1]}"
+                    break
+            if self.process.poll() is not None:
+                raise BrowserError("the browser exited at start")
+            await asyncio.sleep(0.05)
+        if not endpoint:
+            raise BrowserError(
+                f"the browser did not open its DevTools port in {START_TIMEOUT_S:.0f}s"
+            )
+        self.cdp = await CDP.connect(endpoint)
+        self.cdp.listeners.append(self._on_event)
+        await self.cdp.send("Target.setDiscoverTargets", {"discover": True})
+        if self.downloads is not None:
+            self.downloads.mkdir(parents=True, exist_ok=True)
+            with contextlib.suppress(CDPError):
+                await self.cdp.send(
+                    "Browser.setDownloadBehavior",
+                    {
+                        "behavior": "allow",
+                        "downloadPath": str(self.downloads),
+                        "eventsEnabled": True,
+                    },
+                )
+        targets = await self.cdp.send("Target.getTargets")
+        for info in targets.get("targetInfos", []):
+            if info.get("type") == "page":
+                self.pages[info["targetId"]] = PageInfo(
+                    info["targetId"], info.get("url", ""), info.get("title", "")
+                )
+        if self.pages:
+            await self.switch(next(iter(self.pages)))
+
+    async def stop(self) -> None:
+        cdp, process = self.cdp, self.process
+        self.cdp = None
+        self.process = None
+        self.pages.clear()
+        self.tabs.clear()
+        self.current = None
+        self.new_tabs.clear()
+        if cdp is not None:
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(cdp.send("Browser.close", timeout=5.0), 6.0)
+            await cdp.close()
+        if process is not None:
+            for _ in range(50):
+                if process.poll() is not None:
+                    break
+                await asyncio.sleep(0.1)
+            if process.poll() is None:
+                await asyncio.to_thread(kill_tree, process.pid)
+        if self.temporary_profile is not None:
+            await asyncio.to_thread(shutil.rmtree, self.temporary_profile, True)
+            self.temporary_profile = None
+
+    # -- tabs ------------------------------------------------------------------------
+
+    async def tab(self) -> Tab:
+        if not self.running:
+            await self.start(headless=self.headless)
+        if self.current and self.current in self.tabs:
+            return self.tabs[self.current]
+        if not self.pages:
+            await self.new_tab("about:blank")
+        else:
+            await self.switch(next(reversed(self.pages)))
+        assert self.current is not None
+        return self.tabs[self.current]
+
+    async def new_tab(self, url: str) -> Tab:
+        assert self.cdp is not None
+        made = await self.cdp.send("Target.createTarget", {"url": url, "background": True})
+        target = made["targetId"]
+        self.pages.setdefault(target, PageInfo(target, url))
+        return await self.switch(target)
+
+    async def switch(self, target: str) -> Tab:
+        assert self.cdp is not None
+        if target not in self.tabs:
+            attached = await self.cdp.send(
+                "Target.attachToTarget", {"targetId": target, "flatten": True}
+            )
+            session = attached["sessionId"]
+            tab = Tab(target, session)
+            self.tabs[target] = tab
+            for method in ("Page.enable", "Runtime.enable", "Network.enable"):
+                with contextlib.suppress(CDPError):
+                    await self.cdp.send(method, session=session)
+            with contextlib.suppress(CDPError):
+                await self.cdp.send(
+                    "Page.addScriptToEvaluateOnNewDocument", {"source": PAGE_JS}, session=session
+                )
+            if self.headless:
+                with contextlib.suppress(CDPError):
+                    version = await self.cdp.send("Browser.getVersion")
+                    agent = str(version.get("userAgent", "")).replace("HeadlessChrome", "Chrome")
+                    await self.cdp.send(
+                        "Network.setUserAgentOverride", {"userAgent": agent}, session=session
+                    )
+            await self._auto_attach(session)
+            with contextlib.suppress(CDPError):
+                await self.cdp.send("Runtime.runIfWaitingForDebugger", session=session)
+        self.current = target
+        if not self.headless:
+            with contextlib.suppress(CDPError):
+                await self.cdp.send("Target.activateTarget", {"targetId": target})
+        return self.tabs[target]
+
+    async def close_tab(self, target: str) -> None:
+        assert self.cdp is not None
+        await self.cdp.send("Target.closeTarget", {"targetId": target})
+        self.pages.pop(target, None)
+        self.tabs.pop(target, None)
+        if self.current == target:
+            self.current = None
+
+    # -- events ----------------------------------------------------------------------
+
+    def _spawn(self, work: Any) -> None:
+        task = asyncio.ensure_future(work)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _auto_attach(self, session: str) -> None:
+        """Frames of other sites in this page (or frame) attach as their own sessions."""
+        assert self.cdp is not None
+        with contextlib.suppress(CDPError):
+            await self.cdp.send(
+                "Target.setAutoAttach",
+                {"autoAttach": True, "waitForDebuggerOnStart": False, "flatten": True},
+                session=session,
+            )
+
+    async def _frame_ready(self, frame: Frame) -> None:
+        assert self.cdp is not None
+        for method in ("Runtime.enable", "Network.enable", "Page.enable"):
+            with contextlib.suppress(CDPError):
+                await self.cdp.send(method, session=frame.session)
+        with contextlib.suppress(CDPError):
+            await self.cdp.send(
+                "Page.addScriptToEvaluateOnNewDocument", {"source": PAGE_JS}, session=frame.session
+            )
+        await self._auto_attach(frame.session)
+        with contextlib.suppress(CDPError):
+            await self.cdp.send("Runtime.runIfWaitingForDebugger", session=frame.session)
+
+    def _tab_of(self, session: str | None) -> Tab | None:
+        if not session:
+            return None
+        for tab in self.tabs.values():
+            if tab.session == session or session in tab.frames:
+                return tab
+        return None
+
+    def _on_event(self, method: str, params: dict[str, Any], session: str | None) -> None:
+        if method == "Target.attachedToTarget":
+            info = params.get("targetInfo") or {}
+            owner = self._tab_of(session)
+            if owner is not None and info.get("type") == "iframe" and session:
+                owner.frame_count += 1
+                frame = Frame(
+                    params.get("sessionId", ""),
+                    info.get("targetId", ""),
+                    info.get("url", ""),
+                    f"f{owner.frame_count}",
+                    session,
+                )
+                owner.frames[frame.session] = frame
+                owner.frames_changed = time.monotonic()
+                self._spawn(self._frame_ready(frame))
+            return
+        if method == "Target.detachedFromTarget":
+            owner = self._tab_of(params.get("sessionId"))
+            if owner is not None:
+                owner.frames.pop(params.get("sessionId", ""), None)
+                owner.frames_changed = time.monotonic()
+            return
+        if method.startswith("Target."):
+            info = params.get("targetInfo") or {}
+            target = info.get("targetId") or params.get("targetId", "")
+            if method == "Target.targetCreated" and info.get("type") == "page":
+                self.pages[target] = PageInfo(
+                    target, info.get("url", ""), info.get("title", ""), info.get("openerId", "")
+                )
+                if info.get("openerId"):
+                    self.new_tabs.append(target)
+            elif method == "Target.targetInfoChanged" and target in self.pages:
+                self.pages[target].url = info.get("url", "")
+                self.pages[target].title = info.get("title", "")
+            elif method == "Target.targetDestroyed":
+                self.pages.pop(target, None)
+                self.tabs.pop(target, None)
+                if self.current == target:
+                    self.current = None
+            return
+        if method == "Browser.downloadWillBegin":
+            self._download_names[params.get("guid", "")] = params.get("suggestedFilename", "")
+            return
+        if method == "Browser.downloadProgress":
+            state = params.get("state")
+            name = self._download_names.get(params.get("guid", ""), "")
+            if state == "completed" and self.downloads is not None:
+                self.notes.append(f"downloaded: {self.downloads / name}")
+            elif state == "canceled":
+                self.notes.append(f"download canceled: {name}")
+            return
+        tab = self._tab_of(session)
+        if tab is None:
+            return
+        if method == "Network.requestWillBeSent":
+            if params.get("type") not in ("WebSocket", "EventSource", "Ping"):
+                tab.inflight[params.get("requestId", "")] = time.monotonic()
+        elif method in ("Network.loadingFinished", "Network.loadingFailed"):
+            tab.inflight.pop(params.get("requestId", ""), None)
+        elif method == "Runtime.consoleAPICalled":
+            if params.get("type") in ("error", "assert", "warning"):
+                parts = [_remote_text(arg) for arg in params.get("args", [])]
+                kind = "warning" if params.get("type") == "warning" else "error"
+                tab.console.append(f"{kind}: {' '.join(parts)[:300]}")
+        elif method == "Runtime.exceptionThrown":
+            details = params.get("exceptionDetails") or {}
+            exc = details.get("exception") or {}
+            text = exc.get("description") or details.get("text") or "uncaught exception"
+            tab.console.append(f"uncaught: {str(text).splitlines()[0][:300]}")
+        elif method == "Page.javascriptDialogOpening":
+            kind = params.get("type", "alert")
+            message = str(params.get("message", ""))[:300]
+            if kind in ("alert", "beforeunload"):
+                tab.notes.append(f"the page showed {kind} {message!r} (accepted)")
+                self._spawn(self._answer_dialog(tab, accept=True))
+            else:
+                tab.dialog = {"type": kind, "message": message}
+        elif method == "Page.javascriptDialogClosed":
+            tab.dialog = None
+        elif method == "Page.frameStartedLoading":
+            tab.loading.add(params.get("frameId", ""))
+        elif method == "Page.frameStoppedLoading":
+            tab.loading.discard(params.get("frameId", ""))
+        elif method == "Page.frameNavigated":
+            info = params.get("frame") or {}
+            if not info.get("parentId"):
+                tab.navigated = True
+                tab.url = info.get("url", "")
+                tab.inflight.clear()
+
+    async def _answer_dialog(self, tab: Tab, *, accept: bool, text: str = "") -> None:
+        if self.cdp is None:
+            return
+        params: dict[str, Any] = {"accept": accept}
+        if text:
+            params["promptText"] = text
+        with contextlib.suppress(CDPError):
+            await self.cdp.send("Page.handleJavaScriptDialog", params, session=tab.session)
+        tab.dialog = None
+
+    # -- page ------------------------------------------------------------------------
+
+    async def send(
+        self,
+        tab: Tab,
+        method: str,
+        params: dict[str, Any] | None = None,
+        *,
+        session: str | None = None,
+        **kw: Any,
+    ) -> dict[str, Any]:
+        if self.cdp is None:
+            raise BrowserError("the browser is not running")
+        try:
+            return await self.cdp.send(method, params, session=session or tab.session, **kw)
+        except CDPError as exc:
+            raise BrowserError(str(exc)) from exc
+
+    async def call(
+        self, tab: Tab, expression: str, *, timeout: float = 15.0, session: str | None = None
+    ) -> Any:
+        """Run ``expression`` in the page (or one of its frames) with KaroX's helpers
+        present; its JSON value."""
+        frame = tab.frames.get(session or "")
+        setup = f"window.__karox.setPrefix({json.dumps(frame.prefix)}); " if frame else ""
+        source = f"(() => {{ if (!window.__karox) {{ {PAGE_JS} }} {setup}return {expression}; }})()"
+        reply = await self.send(
+            tab,
+            "Runtime.evaluate",
+            {"expression": source, "returnByValue": True, "awaitPromise": True},
+            timeout=timeout,
+            session=session,
+        )
+        if reply.get("exceptionDetails"):
+            details = reply["exceptionDetails"]
+            text = (details.get("exception") or {}).get("description") or details.get("text")
+            raise BrowserError(f"page script failed: {str(text)[:300]}")
+        return (reply.get("result") or {}).get("value")
+
+    # -- refs, also inside other sites' frames -----------------------------------------
+
+    def frame_of(self, tab: Tab, ref: str) -> Frame | None:
+        match = _FRAME_REF.match(ref)
+        if not match:
+            return None
+        frame = next((f for f in tab.frames.values() if f.prefix == match.group(1)), None)
+        if frame is None:
+            raise BrowserError(f"{ref} was in a frame that is gone; read the page again")
+        return frame
+
+    async def on_ref(self, tab: Tab, ref: str, expression: str) -> Any:
+        """``expression`` (about ``ref``) in the document that has the element."""
+        frame = self.frame_of(tab, ref)
+        return await self.call(tab, expression, session=frame.session if frame else None)
+
+    async def _offset(self, tab: Tab, frame: Frame | None) -> tuple[float, float]:
+        """Where a frame's document starts in the page's viewport."""
+        x = y = 0.0
+        while frame is not None:
+            parent = frame.parent_session if frame.parent_session != tab.session else None
+            rect = await self.call(
+                tab, f"window.__karox.rect({json.dumps(frame.parent_ref)})", session=parent
+            )
+            if not rect:
+                raise BrowserError("the frame is not on the page any more")
+            x += rect["x"]
+            y += rect["y"]
+            frame = tab.frames.get(frame.parent_session)
+        return x, y
+
+    async def ref_point(self, tab: Tab, ref: str) -> dict[str, Any]:
+        frame = self.frame_of(tab, ref)
+        dx, dy = await self._offset(tab, frame)
+        spot = await self.on_ref(tab, ref, f"window.__karox.point({json.dumps(ref)})")
+        if spot and "x" in spot:
+            spot["x"] += dx
+            spot["y"] += dy
+        return spot or {"error": "stale"}
+
+    async def ref_rect(self, tab: Tab, ref: str) -> dict[str, float] | None:
+        frame = self.frame_of(tab, ref)
+        dx, dy = await self._offset(tab, frame)
+        rect: dict[str, float] | None = await self.on_ref(
+            tab, ref, f"window.__karox.rect({json.dumps(ref)})"
+        )
+        if rect:
+            rect["x"] += dx
+            rect["y"] += dy
+        return rect
+
+    async def ref_object(self, tab: Tab, ref: str) -> tuple[str, str | None]:
+        """The element as a remote object (id, session) for DOM commands."""
+        frame = self.frame_of(tab, ref)
+        session = frame.session if frame else None
+        reply = await self.send(
+            tab,
+            "Runtime.evaluate",
+            {"expression": f"window.__karox && window.__karox.element({json.dumps(ref)})"},
+            session=session,
+        )
+        return str((reply.get("result") or {}).get("objectId") or ""), session
+
+    async def with_frames(
+        self,
+        tab: Tab,
+        lines: list[str],
+        options: dict[str, Any],
+        session: str | None = None,
+        depth: int = 0,
+    ) -> list[str]:
+        """``lines`` with each cross-site frame's own lines put under it, indented."""
+        out: list[str] = []
+        for line in lines:
+            out.append(line)
+            for match in re.finditer(r"\[((?:f\d+)?e\d+)\] frame \"", line):
+                frame = await self._frame_for(tab, match.group(1), session)
+                if frame is None or depth >= 2:
+                    out[-1] += " (not readable: screenshot it)"
+                    continue
+                try:
+                    sub = await self.call(
+                        tab,
+                        f"window.__karox.snapshot({json.dumps(options)})",
+                        session=frame.session,
+                    )
+                except BrowserError:
+                    out[-1] += " (still loading)"
+                    continue
+                inner = await self.with_frames(tab, sub["lines"], options, frame.session, depth + 1)
+                out += [f"  {text}" for text in inner] or ["  (the frame shows no text)"]
+        return out
+
+    async def _frame_for(self, tab: Tab, ref: str, session: str | None) -> Frame | None:
+        object_id = ""
+        with contextlib.suppress(BrowserError):
+            reply = await self.send(
+                tab,
+                "Runtime.evaluate",
+                {"expression": f"window.__karox.element({json.dumps(ref)})"},
+                session=session,
+            )
+            object_id = (reply.get("result") or {}).get("objectId") or ""
+        if not object_id:
+            return None
+        try:
+            node = (
+                await self.send(tab, "DOM.describeNode", {"objectId": object_id}, session=session)
+            ).get("node") or {}
+        except BrowserError:
+            return None
+        for frame in tab.frames.values():
+            if frame.target_id == node.get("frameId"):
+                frame.parent_ref = ref
+                frame.parent_session = session or tab.session
+                return frame
+        return None
+
+    async def evaluate(self, tab: Tab, expression: str, *, timeout: float = 15.0) -> Any:
+        """The model's own JavaScript, as written."""
+        reply = await self.send(
+            tab,
+            "Runtime.evaluate",
+            {
+                "expression": expression,
+                "returnByValue": True,
+                "awaitPromise": True,
+                "replMode": True,
+            },
+            timeout=timeout,
+        )
+        if reply.get("exceptionDetails"):
+            details = reply["exceptionDetails"]
+            text = (details.get("exception") or {}).get("description") or details.get("text")
+            raise BrowserError(f"{str(text)[:600]}")
+        result = reply.get("result") or {}
+        if "value" in result:
+            return result["value"]
+        return result.get("description") or result.get("type")
+
+    async def settle(self, tab: Tab, *, budget: float = 3.0) -> None:
+        """Wait until the page is loaded, has no request in flight and has not changed for
+        QUIET_MS, or ``budget`` seconds pass. A dialog ends the wait (the page is paused)."""
+        end = time.monotonic() + budget
+        await asyncio.sleep(0.06)
+        while time.monotonic() < end:
+            if tab.dialog is not None or self.current != tab.target_id:
+                return
+            now = time.monotonic()
+            busy = any(now - started < LONG_POLL_S for started in tab.inflight.values())
+            try:
+                state = await self.call(
+                    tab, "[document.readyState, window.__karox.quiet()]", timeout=2.0
+                )
+            except BrowserError:
+                await asyncio.sleep(0.1)  # between documents
+                continue
+            steady = not tab.loading and now - tab.frames_changed > 0.4
+            ready = bool(state) and state[0] != "loading" and state[1] >= QUIET_MS
+            if ready and not busy and steady and await self._frames_settled(tab):
+                return
+            await asyncio.sleep(0.08)
+
+    async def _frames_settled(self, tab: Tab) -> bool:
+        """Other sites' frames are loaded and quiet too (a frame that navigated is a new
+        session that may not have its document yet)."""
+        for frame in list(tab.frames.values()):
+            try:
+                state = await self.call(
+                    tab,
+                    "[document.readyState, window.__karox.quiet()]",
+                    timeout=1.0,
+                    session=frame.session,
+                )
+            except BrowserError:
+                return False
+            if not state or state[0] == "loading" or state[1] < QUIET_MS:
+                return False
+        return True
+
+    async def goto(self, tab: Tab, url: str) -> None:
+        reply = await self.send(tab, "Page.navigate", {"url": url}, timeout=30.0)
+        if reply.get("errorText"):
+            raise BrowserError(f"could not open {url}: {reply['errorText']}")
+        await self.settle(tab, budget=15.0)
+
+    async def mouse(self, tab: Tab, kind: str, x: float, y: float, **extra: Any) -> None:
+        await self.send(tab, "Input.dispatchMouseEvent", {"type": kind, "x": x, "y": y, **extra})
+
+    async def click(
+        self, tab: Tab, x: float, y: float, *, count: int = 1, button: str = "left"
+    ) -> None:
+        await self.mouse(tab, "mouseMoved", x, y)
+        for number in range(1, count + 1):
+            for kind in ("mousePressed", "mouseReleased"):
+                params = {"type": kind, "x": x, "y": y, "button": button, "clickCount": number}
+                await self._input(tab, "Input.dispatchMouseEvent", params)
+
+    async def key(self, tab: Tab, combo: str) -> None:
+        for event in key_events(combo):
+            await self._input(tab, "Input.dispatchKeyEvent", event)
+
+    async def _input(self, tab: Tab, method: str, params: dict[str, Any]) -> None:
+        """An input event; one that opens a dialog gets its answer only once the dialog
+        is closed, so the wait ends when a dialog opens (the event is delivered)."""
+        sent = asyncio.ensure_future(self.send(tab, method, params))
+        while not sent.done():
+            if tab.dialog is not None:
+                sent.add_done_callback(lambda f: f.cancelled() or f.exception())
+                return
+            await asyncio.wait({sent}, timeout=0.05)
+        sent.result()
+
+    async def screenshot(
+        self, tab: Tab, *, clip: dict[str, float] | None = None, full: bool = False
+    ) -> bytes:
+        import base64
+
+        params: dict[str, Any] = {"format": "jpeg", "quality": 70}
+        if clip:
+            params["clip"] = {**clip, "scale": 1}
+        elif full:
+            size = await self.call(
+                tab, "[innerWidth, Math.min(document.documentElement.scrollHeight, 6000)]"
+            )
+            params["captureBeyondViewport"] = True
+            params["clip"] = {"x": 0, "y": 0, "width": size[0], "height": size[1], "scale": 1}
+        reply = await self.send(tab, "Page.captureScreenshot", params, timeout=30.0)
+        data = base64.b64decode(reply.get("data", ""))
+        if not clip and not full:
+            width = await self.call(tab, "innerWidth")
+            tab.shot_scale = (_jpeg_width(data) or width) / max(width or 1, 1)
+        return data
+
+
+def _remote_text(arg: dict[str, Any]) -> str:
+    if "value" in arg:
+        value = arg["value"]
+        return value if isinstance(value, str) else json.dumps(value)[:200]
+    return str(arg.get("description") or arg.get("type") or "")
+
+
+def _jpeg_width(data: bytes) -> int:
+    """The width in a JPEG's SOF header (no image library)."""
+    index = 2
+    while index + 9 < len(data):
+        if data[index] != 0xFF:
+            return 0
+        marker = data[index + 1]
+        size = int.from_bytes(data[index + 2 : index + 4], "big")
+        if marker in (0xC0, 0xC1, 0xC2):
+            return int.from_bytes(data[index + 7 : index + 9], "big")
+        index += 2 + size
+    return 0
+
+
+_NAMED = {
+    "enter": ("Enter", "Enter", 13, "\r"),
+    "tab": ("Tab", "Tab", 9, ""),
+    "escape": ("Escape", "Escape", 27, ""),
+    "esc": ("Escape", "Escape", 27, ""),
+    "backspace": ("Backspace", "Backspace", 8, ""),
+    "delete": ("Delete", "Delete", 46, ""),
+    "space": (" ", "Space", 32, " "),
+    "arrowup": ("ArrowUp", "ArrowUp", 38, ""),
+    "arrowdown": ("ArrowDown", "ArrowDown", 40, ""),
+    "arrowleft": ("ArrowLeft", "ArrowLeft", 37, ""),
+    "arrowright": ("ArrowRight", "ArrowRight", 39, ""),
+    "up": ("ArrowUp", "ArrowUp", 38, ""),
+    "down": ("ArrowDown", "ArrowDown", 40, ""),
+    "left": ("ArrowLeft", "ArrowLeft", 37, ""),
+    "right": ("ArrowRight", "ArrowRight", 39, ""),
+    "home": ("Home", "Home", 36, ""),
+    "end": ("End", "End", 35, ""),
+    "pageup": ("PageUp", "PageUp", 33, ""),
+    "pagedown": ("PageDown", "PageDown", 34, ""),
+}
+_MODIFIERS = {"alt": 1, "control": 2, "ctrl": 2, "meta": 4, "cmd": 4, "shift": 8}
+_COMMANDS = {"a": "selectAll", "c": "copy", "v": "paste", "x": "cut", "z": "undo"}
+
+
+def key_events(combo: str) -> list[dict[str, Any]]:
+    """CDP key events for "Enter", "Control+A", "Shift+Tab", "F5", "a"."""
+    parts = [p for p in combo.replace(" ", "").split("+") if p]
+    if not parts:
+        raise BrowserError("empty key")
+    *mods, last = parts
+    modifiers = 0
+    for mod in mods:
+        if mod.lower() not in _MODIFIERS:
+            raise BrowserError(f"unknown modifier {mod!r}")
+        modifiers |= _MODIFIERS[mod.lower()]
+    lowered = last.lower()
+    commands: list[str] = []
+    if lowered in _NAMED:
+        key, code, vk, text = _NAMED[lowered]
+    elif len(lowered) > 1 and lowered[0] == "f" and lowered[1:].isdigit():
+        number = int(lowered[1:])
+        key, code, vk, text = f"F{number}", f"F{number}", 111 + number, ""
+    elif len(last) == 1:
+        char = last
+        key = char
+        code = (
+            f"Key{char.upper()}" if char.isalpha() else (f"Digit{char}" if char.isdigit() else "")
+        )
+        vk = ord(char.upper()) if char.isalnum() else 0
+        text = "" if modifiers & (1 | 2 | 4) else char
+        if modifiers & (2 | 4) and lowered in _COMMANDS:
+            commands = [_COMMANDS[lowered]]
+    else:
+        raise BrowserError(f"unknown key {last!r}")
+    down: dict[str, Any] = {
+        "type": "keyDown" if text else "rawKeyDown",
+        "key": key,
+        "code": code,
+        "windowsVirtualKeyCode": vk,
+        "modifiers": modifiers,
+    }
+    if text:
+        down["text"] = text
+    if commands:
+        down["commands"] = commands
+    up = {
+        "type": "keyUp",
+        "key": key,
+        "code": code,
+        "windowsVirtualKeyCode": vk,
+        "modifiers": modifiers,
+    }
+    return [down, up]
+
+
+def default_profile(home: Path) -> Path:
+    return home / "browser" / "profile"
+
+
+def downloads_dir() -> Path:
+    raw = os.environ.get("KAROX_DOWNLOADS")
+    return Path(raw) if raw else Path.home() / "Downloads"

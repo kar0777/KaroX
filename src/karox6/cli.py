@@ -238,6 +238,12 @@ def _parser(settings: dict[str, Any] | None = None) -> argparse.ArgumentParser:
         help="with --direct: leave out the screenshot tool (the client cannot see the screen)",
     )
     mcp.add_argument(
+        "--no-browser",
+        action="store_true",
+        help="with --direct: leave out the browser tool (the client cannot use a web browser "
+        "on this machine)",
+    )
+    mcp.add_argument(
         "--root",
         type=Path,
         default=None,
@@ -1334,6 +1340,7 @@ async def _mcp_async(args: argparse.Namespace) -> None:
             any_path=args.any_cwd,
             approval_mode=args.approve_dangerous,
             screenshot=not args.no_screenshot,
+            browser=not args.no_browser,
         )
         server = McpServer(direct=backend, redactor=redactor)
     else:

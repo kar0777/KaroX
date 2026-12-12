@@ -1,0 +1,262 @@
+"""browser: the installed Chrome driven over CDP, pages read as text with refs."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import hashlib
+import json
+import struct
+from pathlib import Path
+
+import pytest
+
+from karox6.browser import ws
+from karox6.browser.chrome import _jpeg_width, key_events
+from karox6.tools.base import ApprovalRequest, ToolContext
+from karox6.tools.browser import find_browser
+from karox6.tools.files import FileTracker
+from karox6.tools.jobs import JobManager
+from karox6.tools.shell import detect_shell
+from karox6.tools.web import BrowserTool, _diff
+
+
+def test_keys_become_cdp_key_events():
+    down, up = key_events("Enter")
+    assert down["type"] == "keyDown"
+    assert down["text"] == "\r"
+    assert down["windowsVirtualKeyCode"] == 13
+    assert up["type"] == "keyUp"
+    down, _ = key_events("Control+A")
+    assert down["modifiers"] == 2
+    assert down["commands"] == ["selectAll"]
+    assert "text" not in down
+    down, _ = key_events("Shift+Tab")
+    assert down["modifiers"] == 8
+    assert down["key"] == "Tab"
+    assert key_events("F5")[0]["windowsVirtualKeyCode"] == 116
+    with pytest.raises(Exception, match="unknown"):
+        key_events("Hyper+X")
+
+
+def test_a_small_change_is_one_line_and_the_rest_is_plus_and_minus():
+    old = ['[e5] textbox "Name" [e6] button "Send"', "Hello", "Footer"]
+    new = ['[e5] textbox "Name" value="Ann" [e6] button "Send"', "Footer", "Thanks, Ann!"]
+    assert _diff(old, new) == [
+        '~ [e5] textbox "Name" value="Ann" [e6] button "Send"',
+        "- Hello",
+        "+ Thanks, Ann!",
+    ]
+    assert _diff(old, old) == []
+
+
+def test_jpeg_width_is_read_from_its_header():
+    sof = b"\xff\xc0" + struct.pack(">HBHH", 17, 8, 600, 1280) + b"\x00" * 13
+    data = b"\xff\xd8" + b"\xff\xe0" + struct.pack(">H", 16) + b"\x00" * 14 + sof
+    assert _jpeg_width(data) == 1280
+    assert _jpeg_width(b"not a jpeg") == 0
+
+
+def test_the_websocket_client_talks_to_a_server():
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        head = (await reader.readuntil(b"\r\n\r\n")).decode()
+        key = next(
+            line.split(":", 1)[1].strip()
+            for line in head.split("\r\n")
+            if line.lower().startswith("sec-websocket-key")
+        )
+        accept = base64.b64encode(
+            hashlib.sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest()
+        ).decode()
+        writer.write(
+            "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            f"Sec-WebSocket-Accept: {accept}\r\n\r\n".encode()
+        )
+        _first, second = await reader.readexactly(2)
+        size = second & 0x7F
+        if size == 126:
+            (size,) = struct.unpack("!H", await reader.readexactly(2))
+        mask = await reader.readexactly(4)
+        payload = bytes(b ^ mask[i % 4] for i, b in enumerate(await reader.readexactly(size)))
+        reply = json.dumps({"size": len(payload), "head": payload[:3].decode()}).encode()
+        writer.write(b"\x89\x00")  # a ping first: answered by the client on the way
+        half = len(reply) // 2  # then the reply in two fragments
+        writer.write(bytes([0x01, half]) + reply[:half])
+        writer.write(bytes([0x80, len(reply) - half]) + reply[half:])
+        await writer.drain()
+        await reader.readexactly(6)  # the pong
+        writer.write(b"\x88\x02\x03\xe8")
+        await writer.drain()
+        await reader.read()  # the client closes its side
+        writer.close()
+
+    async def go() -> None:
+        server = await asyncio.start_server(serve, "127.0.0.1", 0)
+        port = server.sockets[0].getsockname()[1]
+        client = await ws.WebSocket.connect(f"ws://127.0.0.1:{port}/devtools/browser/x")
+        await client.send("x" * 300)  # a 16-bit length
+        assert json.loads(await client.recv()) == {"size": 300, "head": "xxx"}
+        with pytest.raises(ws.ConnectionClosed):
+            await client.recv()
+        await client.close()
+        server.close()
+        await server.wait_closed()
+
+    asyncio.run(go())
+
+
+PAGE = """<!doctype html><html><head><title>Shop</title></head><body>
+<nav><a href="other.html">Other</a> <a href="other.html" target="_blank">New tab</a></nav>
+<h1>Welcome</h1>
+<p>Read the <a href="https://example.com/docs">docs</a> first.</p>
+<form onsubmit="event.preventDefault(); out.textContent = 'Hello ' + nm.value">
+  <label for="nm">Your name</label> <input id="nm">
+  <label><input type="checkbox" id="ok"> I agree</label>
+  <select id="size"><option>Small</option><option>Large</option></select>
+  <button>Send</button>
+</form>
+<p id="out"></p>
+<div style="cursor:pointer" onclick="this.textContent='Opened'">Open details</div>
+<button onclick="if (confirm('Delete all?')) out.textContent = 'deleted'">Delete</button>
+<button onclick="null.boom()">Break</button>
+<button onclick="out.textContent = 'paid'">Buy now</button>
+<iframe srcdoc="<button onclick=&quot;this.textContent='Pressed'&quot;>Inside</button>"
+  width="300" height="80"></iframe>
+</body></html>"""
+
+
+def _ref(text: str, wanted: str) -> str:
+    line = next(line for line in text.splitlines() if wanted in line)
+    at = line.index(wanted)
+    start = line.rindex("[", 0, at)
+    return line[start + 1 : line.index("]", start)]
+
+
+def test_a_real_browser_reads_and_uses_a_page(monkeypatch, tmp_path):
+    monkeypatch.delenv("KAROX_BROWSER", raising=False)
+    found = find_browser()
+    if found is None:
+        pytest.skip("no Chromium-family browser installed")
+    monkeypatch.setenv("KAROX_DOWNLOADS", str(tmp_path / "downloads"))
+    site = tmp_path / "site"
+    site.mkdir()
+    (site / "page.html").write_text(PAGE, encoding="utf-8")
+    (site / "other.html").write_text("<title>Other</title><h2>Other page</h2>", encoding="utf-8")
+    asked: list[ApprovalRequest] = []
+
+    async def approve(request: ApprovalRequest) -> bool:
+        asked.append(request)
+        return False
+
+    ctx = ToolContext(
+        workspace=site,
+        session_dir=tmp_path / "session",
+        files=FileTracker(site),
+        jobs=JobManager(),
+        shell=detect_shell(),
+        approve=approve,
+    )
+    tool = BrowserTool(found, tmp_path / "home")
+
+    async def go() -> None:
+        async def call(**args):
+            result = await tool.run(args, ctx)
+            return result
+
+        try:
+            page = await call(action="open", url="page.html")
+            text = page.content
+            assert not page.is_error, text
+            assert "# Welcome" in text
+            assert "Read the [e" in text
+            assert 'link "docs" -> example.com' in text
+            assert 'textbox "Your name"' in text
+            assert "Your name [e" not in text
+            assert 'select = "Small" (2 options)' in text
+            assert 'clickable "Open details"' in text
+            assert 'button "Inside"' in text  # a same-site frame is read in place
+            typed = await call(
+                action="type", ref=_ref(text, 'textbox "Your name"'), text="Ann", submit=True
+            )
+            assert "~ " in typed.content
+            assert 'value="Ann"' in typed.content
+            assert "+ Hello Ann" in typed.content
+            assert "Page:" not in typed.content  # same page: no header again
+            checked = await call(action="click", ref=_ref(text, 'checkbox "I agree"'))
+            assert 'checkbox "I agree" checked' in checked.content
+            chosen = await call(action="select", ref=_ref(text, "select ="), text="large")
+            assert 'select = "Large"' in chosen.content
+            opened = await call(action="click", ref=_ref(text, 'clickable "Open details"'))
+            assert 'clickable "Opened"' in opened.content
+            inside = await call(action="click", ref=_ref(text, 'button "Inside"'))
+            assert 'button "Pressed"' in inside.content
+            asking = await call(action="click", ref=_ref(text, 'button "Delete"'))
+            assert "confirm dialog" in asking.content
+            assert "Delete all?" in asking.content
+            blocked = await call(action="snapshot")
+            assert blocked.is_error
+            assert "dialog is open" in blocked.content
+            answered = await call(action="dialog", accept=True)
+            assert "+ deleted" in answered.content or "~ deleted" in answered.content
+            broke = await call(action="click", ref=_ref(text, 'button "Break"'))
+            assert "page errors: uncaught: TypeError" in broke.content
+            paid = await call(action="click", ref=_ref(text, 'button "Buy now"'))
+            assert paid.is_error
+            assert paid.meta["blocked_rule"] == "browser-payment"
+            assert asked
+            assert asked[-1].rule == "browser-payment"
+            assert "paid" not in (await call(action="js", code="out.textContent")).content
+            found_lines = await call(action="snapshot", find="agree")
+            assert found_lines.content.count("\n") == 1  # the header and one line
+            shot = await call(action="screenshot")
+            assert shot.meta["image_jpeg"][:2] == b"\xff\xd8"
+            element = await call(action="screenshot", ref=_ref(text, 'button "Delete"'))
+            assert element.meta["image_jpeg"][:2] == b"\xff\xd8"
+            tabbed = await call(action="click", ref=_ref(text, 'link "New tab"'))
+            assert "new tab opened" in tabbed.content
+            assert "## Other page" in tabbed.content
+            tabs = await call(action="tabs")
+            assert "*2." in tabs.content
+            back = await call(action="tab", index=1)
+            assert "# Welcome" in back.content
+            moved = await call(action="click", ref=_ref(text, 'link "Other"'))
+            assert "## Other page" in moved.content
+            assert "Page: Other" in moved.content
+            returned = await call(action="back")
+            assert "# Welcome" in returned.content
+            stale = await call(action="click", ref="e999")
+            assert stale.is_error
+            assert "latest page text" in stale.content
+        finally:
+            await tool.close()
+        assert not tool.chrome.running
+
+    asyncio.run(go())
+
+
+def test_direct_mode_offers_the_browser_with_a_confirmation(monkeypatch, tmp_path):
+    fake = tmp_path / "chrome.exe"
+    fake.write_text("")
+    monkeypatch.setenv("KAROX_BROWSER", str(fake))
+    from karox6.mcp.direct import DirectTools
+
+    direct = DirectTools(tmp_path, home=tmp_path / "home", approval_mode="ask")
+    specs = {spec["name"]: spec for spec in direct.specs()}
+    assert specs["browser"]["annotations"]["openWorldHint"] is True
+    assert specs["browser"]["inputSchema"]["properties"]["confirmed"]["type"] == "boolean"
+    assert "Use browser for web pages" in direct.instructions
+    off = DirectTools(tmp_path, home=tmp_path / "home", browser=False)
+    assert "browser" not in off.tools
+
+
+def test_the_agent_gets_the_browser_when_one_is_installed(monkeypatch, tmp_path):
+    from karox6.tools.registry import build_tools
+
+    fake = tmp_path / "chrome.exe"
+    fake.write_text("")
+    monkeypatch.setenv("KAROX_BROWSER", str(fake))
+    tools = {t.name: t for t in build_tools(detect_shell(), home=tmp_path)}
+    assert isinstance(tools["browser"], BrowserTool)
+    assert tools["browser"].chrome.profile == Path(tmp_path) / "browser" / "profile"
+    monkeypatch.setenv("KAROX_BROWSER", "0")
+    assert "browser" not in [t.name for t in build_tools(detect_shell())]

@@ -1,0 +1,639 @@
+"""``browser``: use the installed Chrome / Edge like a person: open pages, read them as
+compact text with element refs, click, type, press keys, take screenshots.
+
+Built for few tokens. A page is read as text (a screenshot only when asked), an action's
+result says what changed on the page instead of repeating it, and one tool with an
+``action`` keeps the tool list short for KaroX's model and for ChatGPT alike.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import difflib
+import json
+import re
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlsplit
+
+from karox6.browser.chrome import BrowserError, Chrome, Tab, default_profile, downloads_dir
+from karox6.tools.base import ApprovalRequest, ToolContext, ToolResult
+
+IDLE_CLOSE_S = 15 * 60  # an unused browser is closed (its memory back); logins persist
+SNAPSHOT_CHARS = 6000
+FULL_CHARS = 40_000
+JS_RESULT_CHARS = 8000
+DIFF_SHARE = 0.6  # a diff bigger than this share of the page: show the page instead
+ACTIONS = (
+    "open",
+    "snapshot",
+    "click",
+    "type",
+    "press",
+    "select",
+    "hover",
+    "scroll",
+    "screenshot",
+    "back",
+    "forward",
+    "reload",
+    "wait",
+    "tabs",
+    "tab",
+    "close_tab",
+    "js",
+    "console",
+    "dialog",
+    "upload",
+    "show",
+    "hide",
+    "close",
+)
+# Buttons whose click may spend money or commit to something: asked first.
+_PAYMENT = re.compile(
+    r"\b(buy|pay|purchase|checkout|check out|place (an )?order|order now|subscribe|"
+    r"confirm (and )?pay|donate)\b|оплат|купить|заказать|оформить заказ|подписаться",
+    re.IGNORECASE,
+)
+
+
+class BrowserTool:
+    name = "browser"
+    description = (
+        "Use a real web browser (the installed Chrome/Edge, KaroX's own profile: logins "
+        "persist). action=open url=... loads a page (http(s), or a workspace .html path); "
+        "every page comes back as text, one line per block, with refs for what you can use: "
+        '[e5] button "Sign in", [e9] textbox "Email". Act by ref: click, type (text=..., '
+        "submit=true presses Enter), select (text=option), hover, upload (paths=[...]); press "
+        "key=Enter|Escape|Control+A; scroll direction=down. After an action you get only "
+        "what changed on the page. snapshot re-reads it (find=word filters lines, full=true "
+        "for all of it); screenshot when the look matters (ref= for one element, full=true "
+        "for the page; then click/hover x,y in its pixels for canvas or unlabeled spots). "
+        "tabs / tab index=N / close_tab; back, forward, reload; wait text=... or ms=...; js "
+        "code=... returns a value; console shows page errors; dialog accept=true|false "
+        "answers confirm/prompt. Logins, CAPTCHAs and payments: action=show opens a window "
+        "for the user to do it, hide goes back to the background. Refs change when the page "
+        "reloads: use the latest."
+    )
+    parameters: dict[str, Any] = {
+        "type": "object",
+        "properties": {
+            "action": {"type": "string", "enum": list(ACTIONS)},
+            "url": {"type": "string", "description": "open: URL or workspace .html path"},
+            "new_tab": {"type": "boolean", "description": "open: in a new tab"},
+            "ref": {"type": "string", "description": "element ref from the page text, e.g. e12"},
+            "text": {
+                "type": "string",
+                "description": "type: text; select: option; wait: text to wait for; "
+                "dialog: prompt answer",
+            },
+            "submit": {"type": "boolean", "description": "type: press Enter after"},
+            "append": {"type": "boolean", "description": "type: keep the field's text"},
+            "key": {
+                "type": "string",
+                "description": "press: Enter, Tab, Escape, ArrowDown, Control+A, ...",
+            },
+            "x": {"type": "number", "description": "click/hover/scroll: x in screenshot pixels"},
+            "y": {"type": "number", "description": "click/hover/scroll: y in screenshot pixels"},
+            "count": {"type": "integer", "description": "click: 2 for a double click"},
+            "button": {"type": "string", "enum": ["left", "right", "middle"]},
+            "direction": {"type": "string", "enum": ["down", "up", "left", "right"]},
+            "amount": {
+                "type": "integer",
+                "description": "scroll: pixels (default most of a screen)",
+            },
+            "find": {"type": "string", "description": "snapshot: only lines containing this"},
+            "full": {
+                "type": "boolean",
+                "description": "snapshot: the whole page; screenshot: full page",
+            },
+            "index": {"type": "integer", "description": "tab / close_tab: tab number from tabs"},
+            "code": {
+                "type": "string",
+                "description": "js: an expression or statements; the last value is returned",
+            },
+            "accept": {"type": "boolean", "description": "dialog: accept (true) or dismiss"},
+            "paths": {"type": "array", "items": {"type": "string"}, "description": "upload: files"},
+            "ms": {"type": "integer", "description": "wait: milliseconds (max 30000)"},
+        },
+        "required": ["action"],
+    }
+    read_only = False
+
+    def __init__(self, executable: str, home: Path) -> None:
+        self.chrome = Chrome(executable, default_profile(home), downloads_dir())
+        self._lock: asyncio.Lock | None = None
+        self._idle: asyncio.TimerHandle | None = None
+        self._console_seen: dict[str, int] = {}
+
+    async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        async with self._lock:
+            if self._idle is not None:
+                self._idle.cancel()
+            try:
+                return await self._run(args, ctx)
+            except BrowserError as exc:
+                return ToolResult(f"Error: {exc}", is_error=True)
+            finally:
+                if self.chrome.running:
+                    loop = asyncio.get_running_loop()
+                    self._idle = loop.call_later(
+                        IDLE_CLOSE_S, lambda: asyncio.ensure_future(self.close())
+                    )
+
+    async def close(self) -> None:
+        await self.chrome.stop()
+
+    async def _run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        action = str(args.get("action") or "")
+        chrome = self.chrome
+        if action == "close":
+            await chrome.stop()
+            return ToolResult("The browser is closed.")
+        if action in ("show", "hide"):
+            urls = [p.url for p in chrome.pages.values() if p.url] if chrome.running else []
+            await chrome.start(headless=action == "hide", urls=urls or None)
+            tab = await chrome.tab()
+            await chrome.settle(tab, budget=8.0)
+            said = (
+                "The browser window is open on the user's screen: ask them to do the step "
+                "(log in, solve the CAPTCHA, review the payment), then continue here."
+                if action == "show"
+                else "The browser runs in the background again."
+            )
+            return await self._page(tab, said, full_page=True)
+        tab = await chrome.tab()
+        if tab.dialog is not None and action not in ("dialog", "tabs", "tab", "screenshot"):
+            return ToolResult(
+                f"Error: a {tab.dialog['type']} dialog is open: {tab.dialog['message']!r}. "
+                "Answer it with action=dialog accept=true|false (text= for a prompt).",
+                is_error=True,
+            )
+        if action == "open":
+            return await self._open(args, ctx)
+        if action == "snapshot":
+            return await self._page(
+                tab,
+                "",
+                full_page=True,
+                find=str(args.get("find") or ""),
+                full=bool(args.get("full")),
+            )
+        if action in ("click", "hover"):
+            return await self._click(tab, args, ctx, hover=action == "hover")
+        if action == "type":
+            return await self._type(tab, args, ctx)
+        if action == "press":
+            key = str(args.get("key") or "").strip()
+            if not key:
+                return _error("press needs key=, e.g. Enter")
+            if key.lower() == "enter" and (
+                blocked := await self._payment_gate(tab, "", "press Enter", ctx)
+            ):
+                return blocked
+            await chrome.key(tab, key)
+            await chrome.settle(tab)
+            return await self._page(tab, f"Pressed {key}.")
+        if action == "select":
+            return await self._select(tab, args)
+        if action == "scroll":
+            return await self._scroll(tab, args)
+        if action == "screenshot":
+            return await self._screenshot(tab, args)
+        if action in ("back", "forward"):
+            history = await chrome.send(tab, "Page.getNavigationHistory")
+            index = history.get("currentIndex", 0) + (-1 if action == "back" else 1)
+            entries = history.get("entries", [])
+            if not 0 <= index < len(entries):
+                return _error(f"there is no page to go {action} to")
+            await chrome.send(tab, "Page.navigateToHistoryEntry", {"entryId": entries[index]["id"]})
+            await chrome.settle(tab, budget=15.0)
+            return await self._page(tab, f"Went {action}.", full_page=True)
+        if action == "reload":
+            await chrome.send(tab, "Page.reload")
+            await chrome.settle(tab, budget=15.0)
+            return await self._page(tab, "Reloaded.", full_page=True)
+        if action == "wait":
+            return await self._wait(tab, args)
+        if action == "tabs":
+            return ToolResult(self._tab_list())
+        if action in ("tab", "close_tab"):
+            targets = list(chrome.pages)
+            index = args.get("index")
+            if not isinstance(index, int) or not 1 <= index <= len(targets):
+                return _error(f"index must be 1..{len(targets)}\n{self._tab_list()}")
+            target = targets[index - 1]
+            if action == "close_tab":
+                await chrome.close_tab(target)
+                return ToolResult(f"Closed tab {index}.\n{self._tab_list()}")
+            tab = await chrome.switch(target)
+            return await self._page(tab, f"Switched to tab {index}.", full_page=True)
+        if action == "js":
+            code = str(args.get("code") or "")
+            if not code.strip():
+                return _error("js needs code=")
+            value = await chrome.evaluate(tab, code, timeout=30.0)
+            text = (
+                value
+                if isinstance(value, str)
+                else json.dumps(value, ensure_ascii=False, default=str)
+            )
+            if len(text) > JS_RESULT_CHARS:
+                text = text[:JS_RESULT_CHARS] + f"... ({len(text)} chars in all)"
+            return ToolResult(f"Result: {text}" + self._extras(tab))
+        if action == "console":
+            lines = list(tab.console)
+            self._console_seen[tab.target_id] = len(tab.console)
+            return ToolResult("\n".join(lines) if lines else "No errors or warnings on this page.")
+        if action == "dialog":
+            if tab.dialog is None:
+                return _error("no dialog is open")
+            await chrome._answer_dialog(
+                tab, accept=bool(args.get("accept")), text=str(args.get("text") or "")
+            )
+            await chrome.settle(tab)
+            return await self._page(tab, "Answered the dialog.")
+        if action == "upload":
+            return await self._upload(tab, args, ctx)
+        return _error(f"unknown action {action!r}; one of: {', '.join(ACTIONS)}")
+
+    # -- actions ---------------------------------------------------------------------
+
+    async def _open(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        raw = str(args.get("url") or "").strip()
+        if not raw:
+            return _error("open needs url=")
+        url = raw
+        if not re.match(r"^[a-z][a-z0-9+.-]*:", raw, re.IGNORECASE):
+            path = ctx.resolve(raw.split("#")[0].split("?")[0])
+            if path.is_file():
+                url = path.resolve().as_uri() + raw[len(raw.split("#")[0].split("?")[0]) :]
+            else:
+                url = "https://" + raw
+        chrome = self.chrome
+        if args.get("new_tab"):
+            tab = await chrome.new_tab("about:blank")
+        else:
+            tab = await chrome.tab()
+        await chrome.goto(tab, url)
+        return await self._page(tab, "", full_page=True)
+
+    async def _target(
+        self, tab: Tab, args: dict[str, Any]
+    ) -> tuple[float, float, str] | ToolResult:
+        """The point to act on: a ref's centre, or x,y from the last screenshot."""
+        ref = str(args.get("ref") or "").strip()
+        if ref:
+            spot = await self.chrome.ref_point(tab, ref)
+            if not spot or spot.get("error") == "stale":
+                return _error(
+                    f"{ref} is not on the page any more (it changed): use a ref from the "
+                    "latest page text"
+                )
+            if spot.get("error"):
+                return _error(f"{ref} is not visible; scroll to it or use another element")
+            described = await self.chrome.on_ref(
+                tab, ref, f"window.__karox.describe(window.__karox.element({json.dumps(ref)}))"
+            )
+            note = f" (covered by {spot['covered']})" if spot.get("covered") else ""
+            return float(spot["x"]), float(spot["y"]), f"{described}{note}"
+        x, y = args.get("x"), args.get("y")
+        if isinstance(x, int | float) and isinstance(y, int | float):
+            scale = tab.shot_scale or 1.0
+            return float(x) / scale, float(y) / scale, f"the point ({x:g}, {y:g})"
+        return _error("give ref= (from the page text) or x= and y= (screenshot pixels)")
+
+    async def _click(
+        self, tab: Tab, args: dict[str, Any], ctx: ToolContext, *, hover: bool
+    ) -> ToolResult:
+        target = await self._target(tab, args)
+        if isinstance(target, ToolResult):
+            return target
+        x, y, what = target
+        if hover:
+            await self.chrome.mouse(tab, "mouseMoved", x, y)
+            await self.chrome.settle(tab, budget=1.5)
+            return await self._page(tab, f"Hovered {what}.")
+        if blocked := await self._payment_gate(tab, what, f"click {what}", ctx):
+            return blocked
+        count = _int(args, "count", 1)
+        button = str(args.get("button") or "left")
+        await self.chrome.click(tab, x, y, count=max(1, min(int(count), 3)), button=button)
+        await self.chrome.settle(tab, budget=8.0)
+        verb = {1: "Clicked", 2: "Double-clicked"}.get(int(count), "Clicked")
+        if button != "left":
+            verb = f"{button.capitalize()}-clicked"
+        return await self._page(tab, f"{verb} {what}.")
+
+    async def _type(self, tab: Tab, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        text = args.get("text")
+        if not isinstance(text, str):
+            return _error("type needs text=")
+        ref = str(args.get("ref") or "").strip()
+        chrome = self.chrome
+        what = "the focused element"
+        if ref:
+            state = await chrome.on_ref(tab, ref, f"window.__karox.focus({json.dumps(ref)})")
+            if state == "stale":
+                return _error(
+                    f"{ref} is not on the page any more: use a ref from the latest page text"
+                )
+            what = await chrome.on_ref(
+                tab, ref, f"window.__karox.describe(window.__karox.element({json.dumps(ref)}))"
+            )
+            if state != "ok":
+                spot = await chrome.ref_point(tab, ref)
+                if spot and not spot.get("error"):
+                    await chrome.click(tab, spot["x"], spot["y"])
+            if args.get("append"):
+                await chrome.key(tab, "End")
+        if text:
+            await chrome.send(tab, "Input.insertText", {"text": text})
+        elif ref and not args.get("append"):
+            await chrome.key(tab, "Delete")  # the selection: the field is now empty
+        said = f"Typed {len(text)} character(s) into {what}."
+        if args.get("submit"):
+            if blocked := await self._payment_gate(tab, what, "submit the form", ctx):
+                return blocked
+            await chrome.key(tab, "Enter")
+            said = f"Typed into {what} and pressed Enter."
+            await chrome.settle(tab, budget=8.0)
+        else:
+            await chrome.settle(tab, budget=1.5)
+        return await self._page(tab, said)
+
+    async def _select(self, tab: Tab, args: dict[str, Any]) -> ToolResult:
+        ref = str(args.get("ref") or "").strip()
+        option = str(args.get("text") or "")
+        if not ref or not option:
+            return _error("select needs ref= (the select) and text= (the option)")
+        state = await self.chrome.on_ref(
+            tab, ref, f"window.__karox.choose({json.dumps(ref)}, {json.dumps(option)})"
+        )
+        if state != "ok":
+            if state == "not a select":
+                return _error(f"{ref} is not a <select>: click it, then click the option")
+            return _error(f"{ref}: {state}")
+        await self.chrome.settle(tab)
+        return await self._page(tab, f"Selected {option!r} in {ref}.")
+
+    async def _scroll(self, tab: Tab, args: dict[str, Any]) -> ToolResult:
+        chrome = self.chrome
+        ref = str(args.get("ref") or "").strip()
+        direction = str(args.get("direction") or "down")
+        if ref and not args.get("direction"):
+            rect = await chrome.ref_rect(tab, ref)
+            if rect is None:
+                return _error(f"{ref} is not on the page any more")
+            await chrome.settle(tab, budget=1.5)
+            return await self._page(tab, f"Scrolled {ref} into view.")
+        size = await chrome.call(tab, "[innerWidth, innerHeight]")
+        amount = _int(args, "amount", int(size[1] * 0.8))
+        dx, dy = {
+            "down": (0, amount),
+            "up": (0, -amount),
+            "right": (amount, 0),
+            "left": (-amount, 0),
+        }[direction if direction in ("down", "up", "left", "right") else "down"]
+        x, y = size[0] / 2, size[1] / 2
+        if ref:
+            rect = await chrome.ref_rect(tab, ref)
+            if rect:
+                x, y = rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] / 2
+        elif isinstance(args.get("x"), int | float) and isinstance(args.get("y"), int | float):
+            x, y = float(args["x"]) / tab.shot_scale, float(args["y"]) / tab.shot_scale
+        await chrome.mouse(tab, "mouseWheel", x, y, deltaX=dx, deltaY=dy)
+        await chrome.settle(tab, budget=2.0)
+        return await self._page(tab, f"Scrolled {direction}.")
+
+    async def _screenshot(self, tab: Tab, args: dict[str, Any]) -> ToolResult:
+        chrome = self.chrome
+        ref = str(args.get("ref") or "").strip()
+        clip = None
+        if ref:
+            clip = await chrome.ref_rect(tab, ref)
+            if not clip or clip["width"] < 1 or clip["height"] < 1:
+                return _error(f"{ref} is not visible")
+            await asyncio.sleep(0.05)
+        data = await chrome.screenshot(tab, clip=clip, full=bool(args.get("full")))
+        info = await chrome.call(tab, "[document.title, location.href]")
+        what = (
+            f"element {ref}"
+            if ref
+            else ("the whole page" if args.get("full") else "the visible part")
+        )
+        scale = (
+            ""
+            if ref or args.get("full") or tab.shot_scale == 1
+            else f" (screenshot pixels = {tab.shot_scale:g} x CSS pixels)"
+        )
+        text = f"Screenshot of {what} of {info[0]!r} ({info[1]}){scale}. The picture follows."
+        return ToolResult(text + self._extras(tab), meta={"image_jpeg": data})
+
+    async def _wait(self, tab: Tab, args: dict[str, Any]) -> ToolResult:
+        chrome = self.chrome
+        wanted = str(args.get("text") or "")
+        ms = _int(args, "ms", 0)
+        if wanted:
+            limit = min(max(ms or 10_000, 100), 30_000) / 1000
+            deadline = asyncio.get_running_loop().time() + limit
+            probe = f"(document.body && document.body.innerText.includes({json.dumps(wanted)}))"
+            while asyncio.get_running_loop().time() < deadline:
+                with contextlib.suppress(BrowserError):
+                    if await chrome.call(tab, probe, timeout=3.0):
+                        await chrome.settle(tab, budget=1.0)
+                        return await self._page(tab, f"{wanted!r} is on the page.")
+                await asyncio.sleep(0.2)
+            return await self._page(tab, f"{wanted!r} did not appear within {limit:g}s.")
+        await asyncio.sleep(min(max(ms, 0), 30_000) / 1000)
+        await chrome.settle(tab, budget=2.0)
+        return await self._page(tab, f"Waited {ms} ms.")
+
+    async def _upload(self, tab: Tab, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        ref = str(args.get("ref") or "").strip()
+        paths = args.get("paths") or []
+        if not ref or not paths:
+            return _error("upload needs ref= (a file input) and paths=[...]")
+        files = [ctx.resolve(str(p)) for p in paths]
+        missing = [str(f) for f in files if not f.is_file()]
+        if missing:
+            return _error(f"no such file: {', '.join(missing)}")
+        object_id, session = await self.chrome.ref_object(tab, ref)
+        if not object_id:
+            return _error(f"{ref} is not on the page any more")
+        await self.chrome.send(
+            tab,
+            "DOM.setFileInputFiles",
+            {"files": [str(f) for f in files], "objectId": object_id},
+            session=session,
+        )
+        await self.chrome.settle(tab)
+        return await self._page(tab, f"Chose {len(files)} file(s) in {ref}.")
+
+    async def _payment_gate(
+        self, tab: Tab, what: str, action: str, ctx: ToolContext
+    ) -> ToolResult | None:
+        """A click that may spend money is the user's decision: ask first."""
+        if not what:
+            with contextlib.suppress(BrowserError):
+                what = (
+                    await self.chrome.call(tab, "window.__karox.describe(document.activeElement)")
+                    or ""
+                )
+        if not _PAYMENT.search(what):
+            return None
+        host = urlsplit(tab.url).hostname or tab.url
+        request = ApprovalRequest(
+            tool=self.name,
+            summary=f"{action} on {host}",
+            rule="browser-payment",
+            reason="it may spend money or commit to a purchase or subscription",
+        )
+        if await ctx.approve(request):
+            return None
+        return ToolResult(
+            f"Not done: {action} on {host} may spend money or commit to a purchase. Ask the "
+            "user to confirm it (or to do it themselves: action=show).",
+            is_error=True,
+            meta={"blocked_rule": request.rule},
+        )
+
+    # -- results ---------------------------------------------------------------------
+
+    async def _page(
+        self,
+        tab: Tab,
+        said: str,
+        *,
+        full_page: bool = False,
+        find: str = "",
+        full: bool = False,
+    ) -> ToolResult:
+        """``said`` plus the page: whole when asked, after a navigation or when most of it
+        changed; otherwise only the lines that changed since the last time."""
+        chrome = self.chrome
+        if chrome.new_tabs:
+            opened = [t for t in chrome.new_tabs if t in chrome.pages]
+            chrome.new_tabs.clear()
+            if opened:
+                tab = await chrome.switch(opened[-1])
+                await chrome.settle(tab, budget=8.0)
+                said += " A new tab opened; it is the current tab now."
+                full_page = True
+        if tab.dialog is not None:
+            return ToolResult(
+                f"{said} The page opened a {tab.dialog['type']} dialog: "
+                f"{tab.dialog['message']!r}. Answer with action=dialog accept=true|false.".strip()
+            )
+        options = {"max": FULL_CHARS if full else SNAPSHOT_CHARS, "find": find or None}
+        page = await chrome.call(tab, f"window.__karox.snapshot({json.dumps(options)})")
+        lines: list[str] = page["lines"]
+        if tab.frames and any("] frame " in line for line in lines):
+            lines = await chrome.with_frames(tab, lines, {**options, "find": None})
+        header = _header(chrome, tab, page)
+        previous = tab.lines
+        tab.url = page["url"]
+        if not find:
+            tab.lines = lines
+        navigated = tab.navigated
+        tab.navigated = False
+        body: str
+        if find or full_page or full or navigated or previous is None:
+            body = _whole(lines, page, find)
+        else:
+            diff = _diff(previous, lines)
+            whole = _whole(lines, page, find)
+            if not diff:
+                body = "No change on the page."
+            elif len("\n".join(diff)) > DIFF_SHARE * len(whole):
+                body = whole
+            else:
+                body = "Changed on the page (- gone, + new, ~ changed):\n" + "\n".join(diff)
+            if header == tab.header:
+                header = ""  # same page and title: said before
+        if header:
+            tab.header = header
+        parts = [p for p in (said, header, body) if p]
+        return ToolResult("\n".join(parts) + self._extras(tab))
+
+    def _extras(self, tab: Tab) -> str:
+        chrome = self.chrome
+        notes = chrome.notes + tab.notes
+        chrome.notes.clear()
+        tab.notes.clear()
+        seen = self._console_seen.get(tab.target_id, 0)
+        fresh = list(tab.console)[seen:] if seen <= len(tab.console) else list(tab.console)
+        self._console_seen[tab.target_id] = len(tab.console)
+        errors = [line for line in fresh if not line.startswith("warning:")]
+        if errors:
+            shown = errors[-5:]
+            more = f" (+{len(errors) - 5} more: action=console)" if len(errors) > 5 else ""
+            notes.append("page errors: " + " | ".join(shown) + more)
+        return "".join(f"\n[{note}]" for note in notes)
+
+    def _tab_list(self) -> str:
+        chrome = self.chrome
+        rows = []
+        for number, (target, info) in enumerate(chrome.pages.items(), 1):
+            mark = "*" if target == chrome.current else " "
+            rows.append(f"{mark}{number}. {info.title[:60] or '(no title)'} - {info.url[:100]}")
+        return "Tabs (* = current):\n" + "\n".join(rows) if rows else "No tabs."
+
+
+def _header(chrome: Chrome, tab: Tab, page: dict[str, Any]) -> str:
+    count = len(chrome.pages)
+    where = ""
+    if count > 1:
+        targets = list(chrome.pages)
+        number = targets.index(tab.target_id) + 1 if tab.target_id in targets else "?"
+        where = f" [tab {number}/{count}]"
+    return f"Page: {page['title'][:100] or '(no title)'} - {page['url'][:200]}{where}"
+
+
+def _whole(lines: list[str], page: dict[str, Any], find: str) -> str:
+    if find:
+        if not lines:
+            return f"No line contains {find!r}."
+        more = (
+            f"\n({page['matches'] - len(lines)} more matches)"
+            if page.get("matches", 0) > len(lines)
+            else ""
+        )
+        return "\n".join(lines) + more
+    text = "\n".join(lines) if lines else "(the page shows no text)"
+    above, below = page.get("above", 0), page.get("below", 0)
+    if above or below:
+        text = (
+            (f"({above} lines above)\n" if above else "")
+            + text
+            + (f"\n({below} lines below: scroll, snapshot find=..., or full=true)" if below else "")
+        )
+    return text
+
+
+def _diff(old: list[str], new: list[str]) -> list[str]:
+    """Changed lines; a line that only changed a little (a value, a state) is shown once,
+    as it is now, with ``~``."""
+    out: list[str] = []
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(a=old, b=new, autojunk=False).get_opcodes():
+        if tag == "equal":
+            continue
+        gone, came = old[i1:i2], new[j1:j2]
+        while gone and came and difflib.SequenceMatcher(a=gone[0], b=came[0]).ratio() >= 0.6:
+            out.append(f"~ {came.pop(0)}")
+            gone.pop(0)
+        out += [f"- {line}" for line in gone]
+        out += [f"+ {line}" for line in came]
+    return out
+
+
+def _int(args: dict[str, Any], key: str, default: int) -> int:
+    value = args.get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) else default
+
+
+def _error(text: str) -> ToolResult:
+    return ToolResult(f"Error: {text}", is_error=True)

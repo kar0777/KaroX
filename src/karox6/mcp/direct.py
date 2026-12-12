@@ -44,6 +44,7 @@ DIRECT_TOOLS = {
     "job_list": "List background jobs",
     "job_kill": "Stop a background job",
     "screenshot": "Screenshot of the screen or a window",
+    "browser": "Use a web browser",
 }
 SHELL_TIMEOUT = {
     "type": "integer",
@@ -54,6 +55,13 @@ CONFIRMED = {
     "type": "boolean",
     "description": "true only when repeating a refused destructive command after the user "
     "confirmed exactly that command in the chat",
+}
+
+
+BROWSER_CONFIRMED = {
+    "type": "boolean",
+    "description": "true only when repeating a refused browser action after the user "
+    "confirmed exactly that action in the chat",
 }
 
 
@@ -103,6 +111,7 @@ class DirectTools:
         approval_mode: str = "ask",
         shell: ShellInfo | None = None,
         screenshot: bool = True,
+        browser: bool = True,
     ) -> None:
         self.root = root.resolve()
         self.any_path = any_path
@@ -113,7 +122,9 @@ class DirectTools:
         self._pending: dict[str, float] = {}
         shell = shell or detect_shell()
         self.tools: dict[str, Tool] = {
-            t.name: t for t in build_tools(shell) if t.name in DIRECT_TOOLS
+            t.name: t
+            for t in build_tools(shell, home=home)
+            if t.name in DIRECT_TOOLS and (browser or t.name != "browser")
         }
         if screenshot:
             self.tools["screenshot"] = ScreenshotTool()
@@ -143,6 +154,12 @@ class DirectTools:
             if "screenshot" in self.tools
             else ""
         )
+        if "browser" in self.tools:
+            see += (
+                " Use browser for web pages: it reads a page as text with refs to click and "
+                "type into; when a login, CAPTCHA or payment needs the user, browser "
+                "action=show opens the window for them."
+            )
         return (
             "KaroX gives you direct access to a project directory on the user's machine: "
             f"{self.root}. You do the work yourself with its tools: read, grep and glob to "
@@ -165,6 +182,9 @@ class DirectTools:
             if self.approval_mode == "ask":
                 properties["confirmed"] = CONFIRMED
             schema = {**schema, "properties": properties}
+        elif tool.name == "browser" and self.approval_mode == "ask":
+            properties = {**schema["properties"], "confirmed": BROWSER_CONFIRMED}
+            schema = {**schema, "properties": properties}
         read_only = tool.name in READ_ONLY
         return {
             "name": tool.name,
@@ -174,8 +194,8 @@ class DirectTools:
             "annotations": {
                 "readOnlyHint": read_only,
                 "destructiveHint": not read_only,
-                # Only the shell reaches beyond this machine (downloads, git, ...).
-                "openWorldHint": tool.name == self.shell_name,
+                # The shell and the browser reach beyond this machine.
+                "openWorldHint": tool.name in (self.shell_name, "browser"),
             },
         }
 
@@ -224,12 +244,19 @@ class DirectTools:
             request = asked[-1]
             if len(self._pending) < MAX_PENDING:
                 self._pending[key] = now + CONFIRM_TTL_S
-            text = (
-                f"Not executed: this command matches the destructive-command rule "
-                f"'{request.rule}' ({request.reason}). Ask the user in the chat whether to "
-                f"run it, quoting it exactly: {request.summary}\nOnly if they confirm, call "
-                f"{name} again with the same arguments and confirmed: true."
-            )
+            if name == self.shell_name:
+                text = (
+                    f"Not executed: this command matches the destructive-command rule "
+                    f"'{request.rule}' ({request.reason}). Ask the user in the chat whether to "
+                    f"run it, quoting it exactly: {request.summary}\nOnly if they confirm, call "
+                    f"{name} again with the same arguments and confirmed: true."
+                )
+            else:
+                text = (
+                    f"Not done: {request.summary} ({request.reason}). Ask the user in the "
+                    "chat whether to do it, saying exactly what will happen. Only if they "
+                    f"confirm, call {name} again with the same arguments and confirmed: true."
+                )
         if name != "read":
             text, _ = limit_output(
                 text, spill_dir=ctx.spill_dir, name=name, max_chars=GENERIC_TOOL_CAP
@@ -241,6 +268,9 @@ class DirectTools:
         if png := meta.get("image_png"):
             data = base64.b64encode(png).decode("ascii")
             content.insert(0, {"type": "image", "data": data, "mimeType": "image/png"})
+        elif jpeg := meta.get("image_jpeg"):
+            data = base64.b64encode(jpeg).decode("ascii")
+            content.insert(0, {"type": "image", "data": data, "mimeType": "image/jpeg"})
         return {"content": content, "isError": is_error}
 
     async def shutdown(self) -> None:

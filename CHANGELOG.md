@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- `browser`: the agent, and ChatGPT through the bridge's direct mode, use websites like a person: open pages, click, type, choose, scroll, tabs, dialogs, uploads, screenshots. It drives the installed Chrome or Edge over the DevTools protocol with KaroX's own profile (logins persist), with no new dependency. Pages are read as compact text with element refs (about 1,500 tokens for a long page), an action returns only what changed, and other sites' frames such as cookie banners are read in place. `action=show` hands the window to the user for logins, CAPTCHAs and payments; a click that may spend money is asked first.
+
 ## [6.0.0b6] — December 2026
 
 Sixth beta: a reply the provider cut off is no longer silent.

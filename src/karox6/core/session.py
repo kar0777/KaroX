@@ -174,7 +174,7 @@ class Session:
             *(
                 tools
                 if tools is not None
-                else build_tools(self.shell, apply_patch=config.apply_patch)
+                else build_tools(self.shell, apply_patch=config.apply_patch, home=config.home)
             ),
             *(extra_tools or []),
         ]
@@ -1118,6 +1118,9 @@ class Session:
         """Copy a tool result's pictures into the session (later requests send the same
         bytes whatever happens to the originals); a screenshot arrives as PNG bytes."""
         shot = meta.pop("image_png", None)
+        kind = "png"
+        if shot is None and isinstance(meta.get("image_jpeg"), bytes | bytearray):
+            shot, kind = meta.pop("image_jpeg"), "jpeg"
         if not pictures and not isinstance(shot, bytes | bytearray):
             return []
         folder = self.store.dir / "images"
@@ -1125,9 +1128,10 @@ class Session:
         try:
             folder.mkdir(parents=True, exist_ok=True)
             if isinstance(shot, bytes | bytearray):
-                target = folder / f"tool-{uuid.uuid4().hex[:12]}.png"
+                suffix = ".jpg" if kind == "jpeg" else ".png"
+                target = folder / f"tool-{uuid.uuid4().hex[:12]}{suffix}"
                 target.write_bytes(bytes(shot))
-                kept.append({"path": str(target), "media_type": "image/png"})
+                kept.append({"path": str(target), "media_type": f"image/{kind}"})
             for source in pictures[:MAX_TOOL_PICTURES]:
                 suffix = source.suffix.lower()
                 if suffix not in IMAGE_TYPES:

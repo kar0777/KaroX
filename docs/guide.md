@@ -310,6 +310,27 @@ Commands the agent runs start at below-normal priority on Windows, so they never
 CPU from your own programs; `KAROX_COMMAND_PRIORITY=normal` keeps the normal priority.
 `KAROX_BROWSER=<path>` picks the browser, `KAROX_BROWSER=0` turns the tool off.
 
+## Using the web
+
+With the same browser installed, the agent also has a `browser` tool to use sites the way
+you do: open pages, click, type, choose, scroll, switch tabs, answer dialogs, upload
+files. It drives your installed Chrome or Edge over the DevTools protocol (no Playwright,
+nothing to install) with KaroX's own profile in `~/.karox6/browser/profile`: logins stay
+between sessions, and your everyday browser profile is never touched. The browser runs in
+the background, dies with KaroX and closes after 15 idle minutes.
+
+A page reaches the model as text, one line per block, with a ref for each thing it can
+use: `[e5] textbox "Email"`, `[e9] button "Sign in"`. That costs about 1,500 tokens for a
+long page (a screenshot costs more and says less), and after an action the model gets only
+the lines that changed. Frames of other sites (cookie banners, embedded forms) are read
+in place. Screenshots are taken when the look matters; the model can then click by
+position for canvas and unlabeled spots.
+
+Logins, CAPTCHAs and payments are yours: `action=show` opens the window on your screen
+for you to do the step, and the agent goes on after it. A click on a buy, pay, order or
+subscribe button is asked first like a dangerous command. Downloads go to your Downloads
+folder (`KAROX_DOWNLOADS` changes it).
+
 Only the newest 8 pictures of a conversation are sent again with each request (older ones
 become a line of text; the session keeps them all), and a provider's limit on pictures per
 request ("at most 20 images") lowers that number instead of being taken for "this model

@@ -140,6 +140,12 @@ types. Screenshots are sent as they are: secret masking covers text only, so kee
 secrets off the screen while the model looks, or start the server with `--no-screenshot`
 to leave the tool out.
 
+`browser` lets the model use websites on your machine with KaroX's own browser profile
+(see [Using the web](guide.md#using-the-web)): it reads pages as text with refs, clicks and
+types, and opens the window for you (`action=show`) when a login, CAPTCHA or payment
+needs a person. A click that may spend money is refused until you confirm it in the chat,
+like a destructive command. `--no-browser` leaves the tool out.
+
 Destructive commands (the same rules as for the agent) follow `--approve-dangerous`: `ask`
 (default) refuses the call and tells the model to ask you in the chat; once you agree, it
 repeats the call with `confirmed: true`. The confirmation runs only that refused call,
