@@ -35,6 +35,8 @@ from karox6.tui_text import (
         ("Here it is:\n```python\nprint(1)\n```", False),
         ("````md\n```python\nx\n```\n````", False),
         ("Use ``` fences around code like this.", False),  # not a fence line
+        ("```example``` is inline code", False),
+        ("~~~ a`b\ncode", True),  # a tilde fence's info may hold a backtick
         # prose is never judged: a cut word and a terse ending look the same
         ("AI-помощник покупателя. Продукт рабо", False),
         ("Готово. Проверь у себя", False),

@@ -425,13 +425,28 @@ def test_what_the_server_says_about_the_end_is_kept_for_diagnosis():
 
 def test_a_reply_the_server_flags_as_broken_is_marked():
     last = chunk({"content": ""}, "stop")
-    last["choices"][0]["response_error"] = {"format_error": "unterminated_text"}
+    last["choices"][0]["response_error"] = {
+        "format_error": "unterminated_text",
+        "details": ["y" * 1000],  # a long detail must not hide the flag
+    }
     last["choices"][0]["native_finish_reason"] = "x" * 2000
+    last["choices"][0]["matched_stop"] = True  # not a token id: kept
     result, _ = run_response(sse(chunk({"content": "Продукт рабо"}), last))
     assert result.flagged == "unterminated_text"
+    assert result.provider_notes["response_error"]["details"]["chars"] > 1000
     huge = result.provider_notes["native_finish_reason"]
     assert huge["chars"] == 2002  # marked, never a cut-off dict
     assert len(huge["clipped"]) == 600
+    assert result.provider_notes["matched_stop"] is True
+
+
+@pytest.mark.parametrize("odd", ["truncated", ["x"], {"format_error": 1}, {"format_error": {}}])
+def test_an_odd_response_error_does_not_break_the_reply(odd):
+    last = chunk({"content": ""}, "stop")
+    last["choices"][0]["response_error"] = odd
+    result, _ = run_response(sse(chunk({"content": "ok"}), last))
+    assert result.message.content == "ok"
+    assert result.flagged == ("1" if odd == {"format_error": 1} else "")
 
 
 def test_the_raw_finish_reason_is_kept_when_it_was_renamed():
@@ -442,10 +457,12 @@ def test_the_raw_finish_reason_is_kept_when_it_was_renamed():
 
 def test_a_reply_aborted_by_the_server_reports_what_it_added():
     last = chunk({"content": ""}, "abort")
-    last["choices"][0]["response_error"] = {"format_error": "aborted"}
+    last["choices"][0]["response_error"] = {"format_error": "aborted", "log": "z" * 900}
+    last["choices"][0]["native_finish_reason"] = "upstream_timeout"
     with pytest.raises(ProviderError) as exc:
         run_response(sse(chunk({"content": "half"}), last))
     assert "aborted" in str(exc.value)
+    assert "upstream_timeout" in str(exc.value)  # a long field does not hide the next
 
 
 def test_done_with_usage_but_no_finish_reason_is_kept():

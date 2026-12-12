@@ -334,15 +334,25 @@ _NOTE_KEYS = ("response_error", "stop_reason", "matched_stop", "native_finish_re
 NOTE_MAX_CHARS = 600
 
 
+def _clip(value: Any) -> Any:
+    """A value small enough for the session file; a long one is kept as marked text, so
+    its type never misleads."""
+    text = json.dumps(value, ensure_ascii=False)
+    if len(text) <= NOTE_MAX_CHARS:
+        return value
+    return {"clipped": text[:NOTE_MAX_CHARS], "chars": len(text)}
+
+
 def _notes(choice: dict[str, Any], into: dict[str, Any]) -> None:
     for key in _NOTE_KEYS:
         value = choice.get(key)
         if value in (None, "", {}, []):
             continue
-        text = json.dumps(value, ensure_ascii=False)
-        if len(text) > NOTE_MAX_CHARS:  # kept as text, marked, so its type never misleads
-            value = {"clipped": text[:NOTE_MAX_CHARS], "chars": len(text)}
-        into[key] = value
+        if isinstance(value, dict):
+            # clipped field by field: a long detail must not hide format_error
+            into[key] = {str(name): _clip(item) for name, item in list(value.items())[:20]}
+        else:
+            into[key] = _clip(value)
 
 
 def _plain_stop(notes: dict[str, Any]) -> dict[str, Any]:
@@ -351,7 +361,7 @@ def _plain_stop(notes: dict[str, Any]) -> dict[str, Any]:
     return {
         key: value
         for key, value in notes.items()
-        if not (key in ("matched_stop", "stop_reason") and isinstance(value, int))
+        if not (key in ("matched_stop", "stop_reason") and type(value) is int)
     }
 
 
@@ -520,7 +530,10 @@ class _Accumulator:
         if finish == "other":
             # "abort", "error", ...: the server stopped generating; partial text is not
             # the model's final answer (it would end the run as completed).
-            said = json.dumps(self.notes, ensure_ascii=False)[:200] if self.notes else ""
+            said = "; ".join(
+                f"{key}={json.dumps(value, ensure_ascii=False)[:120]}"
+                for key, value in self.notes.items()
+            )
             raise ProviderError(
                 "server",
                 f"the reply stopped early (finish_reason={self.finish_reason})"

@@ -295,7 +295,9 @@ def open_fence(text: str) -> bool:
             continue
         mark = found.group(1)
         if not fence:
-            fence = mark
+            # ```x``` on one line is inline code: a backtick fence's info has no backtick
+            if not (mark[0] == "`" and "`" in line[found.end() :]):
+                fence = mark
         elif mark[0] == fence[0] and len(mark) >= len(fence) and not line.strip()[len(mark) :]:
             fence = ""
     return bool(fence)
