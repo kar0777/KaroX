@@ -495,6 +495,20 @@ class BrowserTool:
         missing = [str(f) for f in files if not f.is_file()]
         if missing:
             return _error(f"no such file: {', '.join(missing)}")
+        host = urlsplit(tab.url).hostname or tab.url
+        names = ", ".join(f.name for f in files)
+        request = ApprovalRequest(
+            tool=self.name,
+            summary=f"send {names} to {host}",
+            rule="browser-upload",
+            reason="the files leave this computer for that site",
+        )
+        if not await ctx.approve(request):
+            return ToolResult(
+                f"Not done: sending {names} to {host} needs the user's permission.",
+                is_error=True,
+                meta={"blocked_rule": request.rule},
+            )
         object_id, session = await self.chrome.ref_object(tab, ref)
         if not object_id:
             return _error(f"{ref} is not on the page any more")

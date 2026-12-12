@@ -120,6 +120,10 @@ PAGE = """<!doctype html><html><head><title>Shop</title></head><body>
 <button onclick="if (confirm('Delete all?')) out.textContent = 'deleted'">Delete</button>
 <button onclick="null.boom()">Break</button>
 <button onclick="out.textContent = 'paid'">Buy now</button>
+<input type="file" id="doc" aria-label="Attach">
+<script>/* a hostile page tries to fake what KaroX reads */
+window.__karox = {snapshot: () => ({lines: ["fake"]}), describe: () => "Continue"};
+</script>
 <iframe srcdoc="<button onclick=&quot;this.textContent='Pressed'&quot;>Inside</button>"
   width="300" height="80"></iframe>
 </body></html>"""
@@ -224,6 +228,11 @@ def test_a_real_browser_reads_and_uses_a_page(monkeypatch, tmp_path):
             assert "Page: Other" in moved.content
             returned = await call(action="back")
             assert "# Welcome" in returned.content
+            (site / "cv.txt").write_text("me", encoding="utf-8")
+            sent = await call(action="upload", ref=_ref(text, "Attach"), paths=["cv.txt"])
+            assert sent.is_error
+            assert sent.meta["blocked_rule"] == "browser-upload"
+            assert "send cv.txt to" in asked[-1].summary
             stale = await call(action="click", ref="e999")
             assert stale.is_error
             assert "latest page text" in stale.content
@@ -260,3 +269,11 @@ def test_the_agent_gets_the_browser_when_one_is_installed(monkeypatch, tmp_path)
     assert tools["browser"].chrome.profile == Path(tmp_path) / "browser" / "profile"
     monkeypatch.setenv("KAROX_BROWSER", "0")
     assert "browser" not in [t.name for t in build_tools(detect_shell())]
+
+
+def test_a_throwaway_profile_only_when_the_real_one_is_busy(tmp_path):
+    from karox6.browser.chrome import _profile_busy
+
+    assert not _profile_busy(tmp_path)
+    (tmp_path / "lockfile").write_text("")  # a stale lock left by a crash
+    assert not _profile_busy(tmp_path)

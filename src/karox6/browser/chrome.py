@@ -25,6 +25,7 @@ from typing import Any
 
 from karox6.browser.cdp import CDP, CDPError
 from karox6.browser.page_js import PAGE_JS
+from karox6.browser.ws import ConnectionClosed
 from karox6.lifetime import join_karox_job
 from karox6.tools.proc import kill_tree
 
@@ -32,6 +33,7 @@ START_TIMEOUT_S = 20.0
 WINDOW = (1280, 800)
 LONG_POLL_S = 4.0  # a request open longer than this (a stream, a long poll) is not "loading"
 QUIET_MS = 250  # the page has not changed for this long: settled
+WORLD = "karox"  # the isolated world KaroX's page helpers run in
 
 
 class BrowserError(Exception):
@@ -97,6 +99,8 @@ class Chrome:
         self.temporary_profile: Path | None = None
         self._download_names: dict[str, str] = {}
         self._tasks: set[asyncio.Future[Any]] = set()
+        self._worlds: dict[str, int] = {}  # session -> KaroX's world in its top frame
+        self._top_frames: dict[str, str] = {}  # session -> its top frame id
 
     @property
     def running(self) -> bool:
@@ -118,8 +122,10 @@ class Chrome:
         try:
             await self._launch(profile, urls)
         except BrowserError:
-            # The profile is held by another browser (another KaroX): a throwaway one.
             await self.stop()
+            if not _profile_busy(profile):
+                raise  # a broken browser, not a busy profile: say so
+            # The profile is held by another browser (another KaroX): a throwaway one.
             profile = Path(tempfile.mkdtemp(prefix="karox-browser-"))
             self.temporary_profile = profile
             await self._launch(profile, urls)
@@ -179,7 +185,10 @@ class Chrome:
             raise BrowserError(
                 f"the browser did not open its DevTools port in {START_TIMEOUT_S:.0f}s"
             )
-        self.cdp = await CDP.connect(endpoint)
+        try:
+            self.cdp = await CDP.connect(endpoint)
+        except (OSError, ValueError, ConnectionClosed) as exc:
+            raise BrowserError(f"cannot connect to the browser: {exc}") from exc
         self.cdp.listeners.append(self._on_event)
         await self.cdp.send("Target.setDiscoverTargets", {"discover": True})
         if self.downloads is not None:
@@ -210,6 +219,8 @@ class Chrome:
         self.tabs.clear()
         self.current = None
         self.new_tabs.clear()
+        self._worlds.clear()
+        self._top_frames.clear()
         if cdp is not None:
             with contextlib.suppress(Exception):
                 await asyncio.wait_for(cdp.send("Browser.close", timeout=5.0), 6.0)
@@ -260,7 +271,9 @@ class Chrome:
                     await self.cdp.send(method, session=session)
             with contextlib.suppress(CDPError):
                 await self.cdp.send(
-                    "Page.addScriptToEvaluateOnNewDocument", {"source": PAGE_JS}, session=session
+                    "Page.addScriptToEvaluateOnNewDocument",
+                    {"source": PAGE_JS, "worldName": WORLD},
+                    session=session,
                 )
             if self.headless:
                 with contextlib.suppress(CDPError):
@@ -310,7 +323,9 @@ class Chrome:
                 await self.cdp.send(method, session=frame.session)
         with contextlib.suppress(CDPError):
             await self.cdp.send(
-                "Page.addScriptToEvaluateOnNewDocument", {"source": PAGE_JS}, session=frame.session
+                "Page.addScriptToEvaluateOnNewDocument",
+                {"source": PAGE_JS, "worldName": WORLD},
+                session=frame.session,
             )
         await self._auto_attach(frame.session)
         with contextlib.suppress(CDPError):
@@ -378,6 +393,19 @@ class Chrome:
             elif state == "canceled":
                 self.notes.append(f"download canceled: {name}")
             return
+        if method == "Runtime.executionContextCreated" and session:
+            context = params.get("context") or {}
+            frame_id = (context.get("auxData") or {}).get("frameId")
+            if context.get("name") == WORLD and frame_id == self._top_frames.get(session):
+                self._worlds[session] = int(context.get("id", 0))
+            return
+        if method == "Runtime.executionContextDestroyed" and session:
+            if self._worlds.get(session) == params.get("executionContextId"):
+                self._worlds.pop(session, None)
+            return
+        if method == "Runtime.executionContextsCleared" and session:
+            self._worlds.pop(session, None)
+            return
         tab = self._tab_of(session)
         if tab is None:
             return
@@ -401,9 +429,9 @@ class Chrome:
             message = str(params.get("message", ""))[:300]
             if kind in ("alert", "beforeunload"):
                 tab.notes.append(f"the page showed {kind} {message!r} (accepted)")
-                self._spawn(self._answer_dialog(tab, accept=True))
+                self._spawn(self._answer_dialog(tab, accept=True, session=session))
             else:
-                tab.dialog = {"type": kind, "message": message}
+                tab.dialog = {"type": kind, "message": message, "session": session}
         elif method == "Page.javascriptDialogClosed":
             tab.dialog = None
         elif method == "Page.frameStartedLoading":
@@ -419,14 +447,17 @@ class Chrome:
                 tab.url = info.get("url", "")
                 tab.inflight.clear()
 
-    async def _answer_dialog(self, tab: Tab, *, accept: bool, text: str = "") -> None:
+    async def _answer_dialog(
+        self, tab: Tab, *, accept: bool, text: str = "", session: str | None = None
+    ) -> None:
         if self.cdp is None:
             return
+        session = session or (tab.dialog or {}).get("session") or tab.session
         params: dict[str, Any] = {"accept": accept}
         if text:
             params["promptText"] = text
         with contextlib.suppress(CDPError):
-            await self.cdp.send("Page.handleJavaScriptDialog", params, session=tab.session)
+            await self.cdp.send("Page.handleJavaScriptDialog", params, session=session)
         tab.dialog = None
 
     # -- page ------------------------------------------------------------------------
@@ -455,9 +486,8 @@ class Chrome:
         frame = tab.frames.get(session or "")
         setup = f"window.__karox.setPrefix({json.dumps(frame.prefix)}); " if frame else ""
         source = f"(() => {{ if (!window.__karox) {{ {PAGE_JS} }} {setup}return {expression}; }})()"
-        reply = await self.send(
+        reply = await self._in_world(
             tab,
-            "Runtime.evaluate",
             {"expression": source, "returnByValue": True, "awaitPromise": True},
             timeout=timeout,
             session=session,
@@ -467,6 +497,52 @@ class Chrome:
             text = (details.get("exception") or {}).get("description") or details.get("text")
             raise BrowserError(f"page script failed: {str(text)[:300]}")
         return (reply.get("result") or {}).get("value")
+
+    async def _in_world(
+        self,
+        tab: Tab,
+        params: dict[str, Any],
+        *,
+        timeout: float = 15.0,
+        session: str | None = None,
+    ) -> dict[str, Any]:
+        """Runtime.evaluate in KaroX's isolated world of the session's top frame:
+        it shares the page's DOM, not its JavaScript, so a page cannot fake what
+        KaroX reads (a \"Buy\" button described as \"Continue\")."""
+        where = session or tab.session
+        for attempt in range(2):
+            context = await self._world(tab, where)
+            try:
+                return await self.send(
+                    tab,
+                    "Runtime.evaluate",
+                    {**params, "contextId": context},
+                    timeout=timeout,
+                    session=where,
+                )
+            except BrowserError as exc:
+                # The document changed since: its world went with it.
+                self._worlds.pop(where, None)
+                if attempt or "context" not in str(exc).lower():
+                    raise
+        raise AssertionError("unreachable")
+
+    async def _world(self, tab: Tab, session: str) -> int:
+        context = self._worlds.get(session)
+        if context is not None:
+            return context
+        tree = await self.send(tab, "Page.getFrameTree", session=session)
+        top = ((tree.get("frameTree") or {}).get("frame") or {}).get("id", "")
+        self._top_frames[session] = top
+        made = await self.send(
+            tab,
+            "Page.createIsolatedWorld",
+            {"frameId": top, "worldName": WORLD},
+            session=session,
+        )
+        context = int(made["executionContextId"])
+        self._worlds[session] = context
+        return context
 
     # -- refs, also inside other sites' frames -----------------------------------------
 
@@ -523,9 +599,8 @@ class Chrome:
         """The element as a remote object (id, session) for DOM commands."""
         frame = self.frame_of(tab, ref)
         session = frame.session if frame else None
-        reply = await self.send(
+        reply = await self._in_world(
             tab,
-            "Runtime.evaluate",
             {"expression": f"window.__karox && window.__karox.element({json.dumps(ref)})"},
             session=session,
         )
@@ -564,9 +639,8 @@ class Chrome:
     async def _frame_for(self, tab: Tab, ref: str, session: str | None) -> Frame | None:
         object_id = ""
         with contextlib.suppress(BrowserError):
-            reply = await self.send(
+            reply = await self._in_world(
                 tab,
-                "Runtime.evaluate",
                 {"expression": f"window.__karox.element({json.dumps(ref)})"},
                 session=session,
             )
@@ -798,6 +872,22 @@ def key_events(combo: str) -> list[dict[str, Any]]:
         "modifiers": modifiers,
     }
     return [down, up]
+
+
+def _profile_busy(profile: Path) -> bool:
+    """Another browser runs with this profile: its lock is held."""
+    if sys.platform == "win32":
+        lock = profile / "lockfile"
+        if not lock.exists():
+            return False
+        try:
+            lock.unlink()  # a stale lock goes; a live one cannot be removed
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+        return False
+    return (profile / "SingletonLock").is_symlink()
 
 
 def default_profile(home: Path) -> Path:
