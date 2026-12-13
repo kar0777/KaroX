@@ -114,13 +114,15 @@ karox mcp        # KaroX as an MCP server over stdio
 
 <!-- live-bench:end -->
 
-Read this as a tie on solves: two points over 1,614 attempts is about one standard error. Where KaroX stands out is memory, and cost next to Claude Code:
+Read this as a tie on solves: two points over 1,614 attempts is about one standard error. Where KaroX stands out is memory:
 
-| CLI | peak memory per task | cost on 15 GitHub tasks (GLM-5.3-Flash) |
-|---|---:|---:|
-| KaroX 6 | **542 MB** | $3.88 |
-| Claude Code | 1,279 MB | $16.67 |
-| OpenCode | 2,585 MB | $3.61 |
+| CLI | peak memory per task |
+|---|---:|
+| KaroX 6 | **542 MB** |
+| Claude Code | 1,279 MB |
+| OpenCode | 2,585 MB |
+
+*Correction, 13 December 2026: this section used to compare costs on GLM-5.3-Flash ($3.88 for KaroX, $16.67 for Claude Code). We removed that because our benchmark gateway dropped the model's reasoning for Claude Code, which put it at a disadvantage. [Details](docs/benchmarks.md#glm-53-flash).*
 
 Every run, table and caveat, plus how to reproduce them: [docs/benchmarks.md](docs/benchmarks.md).
 

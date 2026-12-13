@@ -38,6 +38,8 @@ Caveats: one model only, and it is a temporary stealth model, so absolute number
 
 ## GLM-5.3-Flash
 
+> **Correction, 13 December 2026: the Claude Code row below is not a fair comparison.** Our benchmark gateway translates Claude Code's protocol for this model, and that translation dropped the model's reasoning. KaroX and OpenCode speak the model's own protocol and kept it. With long histories, GLM reasoned in 2-21% of Claude Code's calls (depending on the provider) against 54-69% for KaroX and OpenCode. This probably cost Claude Code solves, extra calls and money, so do not use this table to compare it with the others. The gateway is fixed ([test](https://github.com/kar0777/karox-hard12-bench/blob/devin/bench/gateway/tests/test_reasoning_replay.py)); Claude Code has not been re-measured yet. The KaroX and OpenCode rows are not affected. In the logs we checked from the 60-task run above, the model returned no reasoning to any CLI, so there was nothing to lose there.
+
 Tested versions: KaroX 6.0.0.dev79, Claude Code 2.1.329, OpenCode 2.3.2.
 
 | CLI | solved | agent time (sum) | model calls | input tokens | cost | cost/task |
@@ -46,7 +48,7 @@ Tested versions: KaroX 6.0.0.dev79, Claude Code 2.1.329, OpenCode 2.3.2.
 | Claude Code | 9/15 | 450 min | 4,887 | 501M | $16.67 | $1.11 |
 | OpenCode | 8/15 | 286 min | 1,492 | 94M | $3.61 | $0.24 |
 
-In this run, KaroX matched Claude Code's solves at ~4.3x lower cost and ~1.6x less time, with ~4x fewer model calls.
+KaroX and OpenCode are close on solves, time and cost in this run.
 
 ## DeepSeek-V4.1-Flash
 
@@ -58,6 +60,8 @@ In this run, KaroX matched Claude Code's solves at ~4.3x lower cost and ~1.6x le
 | OpenCode | 7 | 329 min | 878 | 62M |
 
 ## Blind review of solved patches
+
+These are patches from the GLM-5.3-Flash run above, so the same correction applies to the Claude Code row: its model had lost its reasoning.
 
 The review covered 8 tasks solved by two or more CLIs. Patch labels were shuffled. Two independent reviewer models — Codex gpt-6.2-sol and Gemini 4 Neon — scored the patches from 1 to 10; the table shows averaged scores.
 
