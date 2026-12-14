@@ -12,6 +12,7 @@ import contextlib
 import hashlib
 import json
 import os
+import re
 import signal
 import stat
 import subprocess
@@ -89,6 +90,46 @@ NO_PROGRESS_NOTICE = (
     "or analysis task, change nothing. Run verification if it is relevant, then finish with "
     "a short summary of what is resolved and what remains unresolved."
 )
+
+FINISH_AFTER_GREEN_NOTICE = (
+    "The code has changed and the tests you just ran pass. If the change is complete, finish "
+    "now: delete temporary files, look over the final diff once and reply with your summary. "
+    "Continue only for a requirement of the task you can name that is still missing or "
+    "untested, and do only that. Do not repeat passing checks, compare with the original code "
+    "again or widen the test run for reassurance."
+)
+_TEST_COMMAND = re.compile(
+    r"\b(pytest|unittest|tox|nox|runtests|ctest|rspec|phpunit|jest|vitest|mocha)\b|\bbin/test\b"
+    r"|\bmanage\.py test\b"
+    r"|\b(cargo|go|npm|pnpm|yarn|bun|deno|dotnet|mvn|gradle|gradlew|make|mix|swift|zig)\b[^|;&\n]*\btest"
+)
+# The tree is not the agent's own while one of these runs inside the command.
+_OTHER_TREE = re.compile(r"\bgit\b[^|;&\n]*\b(stash|checkout|restore|worktree|switch)\b")
+_PASSED = re.compile(
+    r"\b[1-9]\d* (?:tests? )?pass(?:ed|ing)\b"  # pytest, cargo, jest, vitest, mocha
+    r"|\bRan [1-9]\d* tests?\b[\s\S]*^OK\b"  # unittest
+    r"|^ok\s+\S+\s+(?:\d|\(cached\))"  # go
+    r"|\bPassed:\s+[1-9]|^OK \([1-9]\d* tests?\b",  # dotnet, phpunit
+    re.M,
+)
+_NOT_PASSED = re.compile(
+    r"\b[1-9]\d* (?:tests? )?(?:failed|failing|failures?|errors?)\b|\b(?:failures|errors)=[1-9]"
+    r"|^(?:FAILED|FAIL|ERROR|E  )\b|^--- FAIL|\bFailed:\s+[1-9]|\bno tests ran\b|\btimed out\b",
+    re.M,
+)
+_PROSE = (".md", ".rst", ".txt", ".adoc")
+
+
+def tests_passed(command: str, output: str) -> bool:
+    """A test command whose visible output reports passed tests and no failed ones. The exit
+    code says nothing: test runs are usually piped to tail or grep."""
+    return (
+        _TEST_COMMAND.search(command) is not None
+        and _OTHER_TREE.search(command) is None
+        and _PASSED.search(output) is not None
+        and _NOT_PASSED.search(output) is None
+    )
+
 
 FINISH_GATE_MAX_STEPS = 8
 FINISH_GATE_MIN_STEPS = 2
@@ -216,6 +257,18 @@ class ProgressGuard:
 class GitChangeSummary:
     changed: list[str]
     modified_tests: list[str]
+    added: list[str] = field(default_factory=list)  # changed files the original code did not have
+
+    def has_source_change(self) -> bool:
+        """Whether code other than tests and prose changed. A new file at the top of the
+        repository does not count: it is usually a throwaway script."""
+        added = set(self.added)
+        return any(
+            not is_test_file(path)
+            and not path.lower().endswith(_PROSE)
+            and not (path in added and "/" not in path)
+            for path in self.changed
+        )
 
 
 def is_test_file(path: str) -> bool:
@@ -768,4 +821,11 @@ class WorkspaceMonitor:
                 )
             )
         ]
-        return GitChangeSummary(changed=changed, modified_tests=modified_tests)
+        added = [
+            path
+            for path in changed
+            if path not in self._start_snapshot
+            and path not in committed
+            and not now[path].existed_in_head
+        ]
+        return GitChangeSummary(changed=changed, modified_tests=modified_tests, added=added)

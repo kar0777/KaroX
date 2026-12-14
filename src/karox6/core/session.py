@@ -35,6 +35,7 @@ from karox6.core import events as ev
 from karox6.core.config import SessionConfig as SessionConfig  # noqa: PLC0414
 from karox6.core.digest import is_tool_failure
 from karox6.core.loopguard import (
+    FINISH_AFTER_GREEN_NOTICE,
     FINISH_GATE_CAP_NOTICE,
     FINISH_GATE_MAX_STEPS,
     FINISH_GATE_MIN_SECONDS,
@@ -43,6 +44,7 @@ from karox6.core.loopguard import (
     ProgressGuard,
     WorkspaceMonitor,
     finish_gate_message,
+    tests_passed,
 )
 from karox6.core.messages import (
     IMAGE_TOKENS,
@@ -372,8 +374,11 @@ class Session:
         start_files: dict[str, tuple[int, int] | None] = {}
         with contextlib.suppress(Exception):
             start_files = await asyncio.to_thread(self._file_stamps, None)
-        need_monitor = self.config.progress_guard or (
-            self.config.finish_gate and not self.config.review and not self._is_read_only()
+        green_watch = self.config.finish_after_green and not self._is_read_only()
+        need_monitor = (
+            self.config.progress_guard
+            or green_watch
+            or (self.config.finish_gate and not self.config.review and not self._is_read_only())
         )
         monitor: WorkspaceMonitor | None = None
         progress_guard: ProgressGuard | None = None
@@ -576,6 +581,21 @@ class Session:
                         )
                         if progress_notice is not None:
                             self._notice("progress_guard", progress_notice, emit)
+                if (
+                    green_watch
+                    and monitor is not None
+                    and gate_cap is None
+                    and any(
+                        not tool_events[call.id].is_error
+                        and tests_passed(_command_text(call.arguments), tool_events[call.id].output)
+                        for call in message.tool_calls
+                        if call.id in tool_events
+                    )
+                ):
+                    changes = await asyncio.to_thread(monitor.changes_since_start)
+                    if changes is not None and changes.has_source_change():
+                        green_watch = False  # once per run
+                        self._notice("finish_after_green", FINISH_AFTER_GREEN_NOTICE, emit)
                 if steps in self.config.step_notices:
                     self._notice("step", self.config.step_notices[steps], emit)
                 if not warned and self._deadline_near(started):

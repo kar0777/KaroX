@@ -491,6 +491,13 @@ def _add_session_args(p: argparse.ArgumentParser, settings: dict[str, Any] | Non
         default=True,
         help="inject a wrap-up notice after prolonged steps without progress (default: on)",
     )
+    p.add_argument(
+        "--finish-after-green",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="once, when the changed code first passes a test run, ask the model to finish "
+        "unless a named requirement is still open (git repos; experimental, default: off)",
+    )
     if settings:
         p.set_defaults(**settings)
 
@@ -1205,6 +1212,7 @@ def _session_config(
         review=args.review,
         finish_gate=args.finish_gate,
         progress_guard=args.progress_guard,
+        finish_after_green=args.finish_after_green,
         code_mode=args.code_mode,
         skills=_skills_on(args),
         hooks=_hooks_on(args),

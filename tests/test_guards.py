@@ -1391,3 +1391,61 @@ def test_commit_tracking_non_git_directory(tmp_path: Path) -> None:
     assert tracker.changed_files() == ["a.py"]
     assert monitor.diff_hash() != h0
     assert monitor.changes_since_start() is None
+
+
+# -- finish after green ---------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("command", "output", "expected"),
+    [
+        ("python -m pytest -q | tail -3", "12 passed, 2 xfailed in 0.3s", True),
+        ("python -m pytest -q | tail -3", "1 failed, 12 passed in 0.3s", False),
+        ("python -m pytest -q | tail -3", "12 passed, 1 error in 0.3s", False),
+        ("python -m pytest -q", "no tests ran in 0.01s", False),
+        ("python -m unittest", "....\nRan 4 tests in 0.1s\n\nOK\n", True),
+        ("python -m unittest", "Ran 4 tests in 0.1s\n\nFAILED (failures=1)\n", False),
+        ("python -m unittest", "Ran 0 tests in 0.0s\n\nOK\n", False),
+        ("go test ./...", "ok  \texample.com/a\t0.01s\n", True),
+        ("go test ./...", "ok  \texample.com/a\t0.01s\nFAIL\texample.com/b\t0.1s\n", False),
+        ("cargo test", "test result: ok. 5 passed; 0 failed; 0 ignored", True),
+        ("npm test", "Tests:       7 passed, 7 total", True),
+        ("grep -rn '3 passed' docs", "docs/a.txt:3 passed", False),
+        ("git stash -q && python -m pytest -q; git stash pop", "12 passed in 0.3s", False),
+    ],
+)
+def test_tests_passed_reads_the_run_summary(command: str, output: str, expected: bool) -> None:
+    assert loopguard.tests_passed(command, output) is expected
+
+
+def _green_session(tmp_path: Path, calls: list[tuple[str, dict[str, Any]]], **config: Any) -> Any:
+    tmp_path.mkdir(exist_ok=True)
+    ws = make_repo(tmp_path)
+    provider = ScriptedProvider([*(Turn(calls=[c]) for c in calls), Turn(text="done")])
+    cfg = SessionConfig(model="m", workspace=ws, home=tmp_path / "home", **config)
+    events = run(Session(cfg, provider))
+    assert finished(events).status == "completed"
+    return [e for e in events if isinstance(e, ev.Notice) and e.kind == "finish_after_green"]
+
+
+GREEN = ("bash", {"command": "echo 'pytest: 3 passed in 0.1s'"})
+FIX = ("edit", {"file_path": "app.py", "old_string": "return 1", "new_string": "return 2"})
+
+
+@needs_git
+def test_finish_after_green_fires_once_and_only_after_a_source_change(tmp_path: Path) -> None:
+    scratch = ("write", {"file_path": "repro.py", "content": "print(1)\n"})
+    new_test = ("write", {"file_path": "tests/test_new.py", "content": "assert True\n"})
+    before = [GREEN, scratch, GREEN, new_test, GREEN]
+    assert not _green_session(tmp_path / "a", before, finish_after_green=True)
+    assert (
+        len(_green_session(tmp_path / "b", [*before, FIX, GREEN, GREEN], finish_after_green=True))
+        == 1
+    )
+
+
+@needs_git
+def test_finish_after_green_is_off_by_default_and_ignores_red_runs(tmp_path: Path) -> None:
+    red = ("bash", {"command": "echo 'pytest: 1 failed, 3 passed in 0.1s'"})
+    assert not _green_session(tmp_path / "a", [FIX, GREEN])
+    assert not _green_session(tmp_path / "b", [FIX, red], finish_after_green=True)
