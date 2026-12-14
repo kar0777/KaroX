@@ -124,6 +124,15 @@ Read this as a tie on solves: two points over 1,614 attempts is about one standa
 
 *Correction, 13 December 2026: this section used to compare costs on GLM-5.3-Flash ($3.88 for KaroX, $16.67 for Claude Code). We removed that because our benchmark gateway dropped the model's reasoning for Claude Code, which put it at a disadvantage. [Details](docs/benchmarks.md#glm-53-flash).*
 
+**Against Codex CLI** (36 GitHub tasks, one attempt each, GLM-5.3-Flash, December 2026):
+
+| CLI | solved | agent time per task (median) | cost per task (median) | peak memory (median) |
+|---|---:|---:|---:|---:|
+| KaroX 6.0.0b7 | 29/36 | 6.5 min | $0.15 | **383 MB** |
+| Codex CLI 0.174.0 | 26/36 | **2.2 min** | **$0.05** | 1,242 MB |
+
+Solves are a tie: the 95% interval of the difference is -1 to +7 tasks. Codex was about 4x faster and almost 3x cheaper, and that gap is real. KaroX used about a third of the memory. [How we measured it, and why we ran Codex twice](docs/benchmarks.md#codex-cli-36-tasks).
+
 Every run, table and caveat, plus how to reproduce them: [docs/benchmarks.md](docs/benchmarks.md).
 
 ## <img src="docs/assets/icons/toolbox.svg" width="24" height="24" alt=""> Features

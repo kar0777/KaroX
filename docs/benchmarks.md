@@ -50,6 +50,26 @@ Tested versions: KaroX 6.0.0.dev79, Claude Code 2.1.329, OpenCode 2.3.2.
 
 KaroX and OpenCode are close on solves, time and cost in this run.
 
+## Codex CLI, 36 tasks
+
+36 recent GitHub issues from public Python repositories, chosen before the run from tasks whose hidden tests check only what the issue states. One attempt per task per CLI, GLM-5.3-Flash on FreeInference, the same gateway and sampling settings. KaroX 6.0.0b7, Codex CLI 0.174.0. The plan was written before the run: [codex12.md](https://github.com/kar0777/karox-hard12-bench/blob/devin/bench/data/prereg/codex12.md). Harness runs: KaroX 49013585062, Codex 49184066437.
+
+| | KaroX 6 | Codex CLI | KaroX / Codex per task (95% CI) |
+|---|---:|---:|---:|
+| solved | 29/36 | 26/36 | difference +3 tasks (-1 to +7) |
+| agent time, sum | 447 min | 92 min | 4.0x (3.3 to 5.0) |
+| model calls | 2,698 | 1,486 | 1.9x (1.7 to 2.3) |
+| output tokens | 1.81M | 0.44M | 3.8x (3.2 to 4.5) |
+| cost at list price | $7.31 | $2.75 | 2.8x (2.3 to 3.6) |
+| peak memory, median (35 tasks) | 383 MB | 1,242 MB | 0.32x |
+| CPU time, median (35 tasks) | 135 s | 44 s | 4.9x on the sum |
+
+KaroX alone solved 4 tasks, Codex alone 1, both 25, neither 6. The interval of the difference includes 0, so this is a tie on solves. Codex used far less time, tokens and CPU for it. Ratios are geometric means over tasks, with a bootstrap over tasks (10,000 resamples); CPU is the exception.
+
+**Why Codex ran twice.** In the first run (49013585062) our gateway lost the model's reasoning between Codex's calls, and the model nearly stopped thinking: 3% of calls with a long history contained reasoning. That run also ended early, on the provider's daily quota. Codex had 13 of 26 tasks against 19 for KaroX. We judged that result unfair to Codex, fixed the gateway, and wrote down the fix and the plan before running Codex again on all 36 tasks. In the new run every stored piece of reasoning was sent back, and about 90% of calls contained reasoning. KaroX was not re-run because its requests did not pass through the faulty code.
+
+Caveats: one model, one attempt per task, Python only. The two CLIs ran on different machines at different hours, so the time ratio includes some provider and runner noise. GLM is not the model Codex is built for.
+
 ## DeepSeek-V4.1-Flash
 
 14 valid tasks; one task was void because the provider rejected both CLIs' first request.
