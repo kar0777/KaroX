@@ -1449,3 +1449,24 @@ def test_finish_after_green_is_off_by_default_and_ignores_red_runs(tmp_path: Pat
     red = ("bash", {"command": "echo 'pytest: 1 failed, 3 passed in 0.1s'"})
     assert not _green_session(tmp_path / "a", [FIX, GREEN])
     assert not _green_session(tmp_path / "b", [FIX, red], finish_after_green=True)
+
+
+def test_all_tests_green_needs_every_test_run_of_the_step() -> None:
+    green = ("python -m pytest -q tests/a.py", "16 passed in 0.2s", False)
+    red = ("python -m pytest -q tests/b.py", "1 failed, 44 passed in 0.9s", False)
+    other = ("git diff --stat", "app.py | 2 +-", False)
+    assert loopguard.all_tests_green([green, other])
+    assert not loopguard.all_tests_green([green, red])
+    assert not loopguard.all_tests_green([green, ("pytest -q", "16 passed", True)])
+    assert not loopguard.all_tests_green([other])
+
+
+@needs_git
+def test_finish_after_green_waits_while_any_test_run_of_the_step_fails(tmp_path: Path) -> None:
+    tmp_path.mkdir(exist_ok=True)
+    ws = make_repo(tmp_path)
+    red = ("bash", {"command": "echo 'pytest: 1 failed, 44 passed in 0.9s'"})
+    provider = ScriptedProvider([Turn(calls=[FIX]), Turn(calls=[GREEN, red]), Turn(text="done")])
+    cfg = SessionConfig(model="m", workspace=ws, home=tmp_path / "home", finish_after_green=True)
+    events = run(Session(cfg, provider))
+    assert not [e for e in events if isinstance(e, ev.Notice) and e.kind == "finish_after_green"]

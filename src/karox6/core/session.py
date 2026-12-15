@@ -43,8 +43,8 @@ from karox6.core.loopguard import (
     LoopGuard,
     ProgressGuard,
     WorkspaceMonitor,
+    all_tests_green,
     finish_gate_message,
-    tests_passed,
 )
 from karox6.core.messages import (
     IMAGE_TOKENS,
@@ -585,11 +585,16 @@ class Session:
                     green_watch
                     and monitor is not None
                     and gate_cap is None
-                    and any(
-                        not tool_events[call.id].is_error
-                        and tests_passed(_command_text(call.arguments), tool_events[call.id].output)
-                        for call in message.tool_calls
-                        if call.id in tool_events
+                    and all_tests_green(
+                        [
+                            (
+                                _command_text(call.arguments),
+                                tool_events[call.id].output,
+                                tool_events[call.id].is_error,
+                            )
+                            for call in message.tool_calls
+                            if call.id in tool_events
+                        ]
                     )
                 ):
                     changes = await asyncio.to_thread(monitor.changes_since_start)

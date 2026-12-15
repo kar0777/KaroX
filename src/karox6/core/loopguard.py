@@ -131,6 +131,18 @@ def tests_passed(command: str, output: str) -> bool:
     )
 
 
+def is_test_command(command: str) -> bool:
+    """A command that runs this repository's tests."""
+    return _TEST_COMMAND.search(command) is not None and _OTHER_TREE.search(command) is None
+
+
+def all_tests_green(runs: list[tuple[str, str, bool]]) -> bool:
+    """One step's tool calls as (command, output, is_error): at least one test run passed and
+    no test run in the same step failed or ended without a pass."""
+    tests = [(c, o, e) for c, o, e in runs if is_test_command(c)]
+    return bool(tests) and all(not e and tests_passed(c, o) for c, o, e in tests)
+
+
 FINISH_GATE_MAX_STEPS = 8
 FINISH_GATE_MIN_STEPS = 2
 FINISH_GATE_MIN_SECONDS = 90.0
