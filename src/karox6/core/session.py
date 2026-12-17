@@ -153,6 +153,9 @@ FINAL_NOTICE = (
 )
 
 
+_EDIT_TOOLS = frozenset({"edit", "write", "apply_patch"})
+
+
 class Session:
     def __init__(
         self,
@@ -585,6 +588,8 @@ class Session:
                     green_watch
                     and monitor is not None
                     and gate_cap is None
+                    # an edit in the same step may come after the passing run
+                    and not any(call.name in _EDIT_TOOLS for call in message.tool_calls)
                     and all_tests_green(
                         [
                             (

@@ -96,26 +96,54 @@ FINISH_AFTER_GREEN_NOTICE = (
     "possible:\n"
     "{test_line}\n"
     "- Check once whether the same root cause reaches other code paths you have already seen "
-    "(other callers, branches, options or entry points) and fix those too, with a test case "
-    "for each.\n"
-    "- Then delete temporary files, look over the final diff once and reply with your summary.\n"
-    "Run only the test files you touched. Do not repeat passing checks, rerun the whole suite "
-    "or compare with the original code again for reassurance."
+    "(other callers, branches, options or entry points). Fix those the task covers, with a "
+    "test case for each; mention the rest in your summary.\n"
+    "- After any further edit, run the smallest affected test files once (yours and the "
+    "existing ones for the changed code). Do not rerun the whole suite, repeat passing "
+    "checks or compare with the original code again for reassurance.\n"
+    "- Then delete the temporary files you created, look over the final diff once and reply "
+    "with your summary."
 )
 FINISH_AFTER_GREEN_NO_TEST = (
-    "- Your diff changes no test file: add a regression test for the issue next to the "
-    "related tests in the project's own test suite, and run that file."
+    "- No test file is in your diff: if the project has tests for this code, add a "
+    "regression test for the reported problem next to them and run that file."
 )
 FINISH_AFTER_GREEN_HAS_TEST = (
     "- Make sure your tests check the reported case and its consequences, not only that "
     "the code runs."
 )
+_TEST_CODE = (
+    ".py",
+    ".js",
+    ".jsx",
+    ".ts",
+    ".tsx",
+    ".go",
+    ".rs",
+    ".java",
+    ".kt",
+    ".rb",
+    ".php",
+    ".cs",
+)
+
+
+def _is_test_code(path: str) -> bool:
+    """A test module (not a fixture, conftest or data file next to the tests)."""
+    norm = path.replace("\\", "/").lower()
+    name = norm.rsplit("/", 1)[-1]
+    if not name.endswith(_TEST_CODE) or name == "conftest.py":
+        return False
+    return is_test_file(path) or "/__tests__/" in f"/{norm}" or "/spec/" in f"/{norm}"
 
 
 def finish_after_green_notice(changed: list[str]) -> str:
-    """The finish notice; asks for a regression test when the diff has none."""
-    has_test = any(is_test_file(path) for path in changed)
-    line = FINISH_AFTER_GREEN_HAS_TEST if has_test else FINISH_AFTER_GREEN_NO_TEST
+    """The finish notice; asks for a regression test when the diff has no test module."""
+    line = (
+        FINISH_AFTER_GREEN_HAS_TEST
+        if any(_is_test_code(path) for path in changed)
+        else FINISH_AFTER_GREEN_NO_TEST
+    )
     return FINISH_AFTER_GREEN_NOTICE.format(test_line=line)
 
 

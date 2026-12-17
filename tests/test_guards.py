@@ -1454,11 +1454,14 @@ def test_finish_after_green_is_off_by_default_and_ignores_red_runs(tmp_path: Pat
 def test_finish_after_green_notice_asks_for_a_test_only_when_the_diff_has_none() -> None:
     bare = loopguard.finish_after_green_notice(["src/app.py"])
     tested = loopguard.finish_after_green_notice(["src/app.py", "tests/test_app.py"])
-    assert "changes no test file" in bare
-    assert "changes no test file" not in tested
+    assert "No test file" in bare
+    assert "No test file" not in tested
     assert "other code paths" in bare
     assert "other code paths" in tested
     assert "{" not in bare + tested
+    fixture_only = loopguard.finish_after_green_notice(["src/app.py", "tests/conftest.py"])
+    assert "No test file" in fixture_only
+    assert "No test file" not in loopguard.finish_after_green_notice(["src/__tests__/a.test.ts"])
 
 
 @needs_git
@@ -1466,8 +1469,18 @@ def test_finish_after_green_notice_sees_the_tests_in_the_diff(tmp_path: Path) ->
     new_test = ("write", {"file_path": "tests/test_new.py", "content": "assert True\n"})
     (bare,) = _green_session(tmp_path / "a", [FIX, GREEN], finish_after_green=True)
     (tested,) = _green_session(tmp_path / "b", [new_test, FIX, GREEN], finish_after_green=True)
-    assert "changes no test file" in bare.text
-    assert "changes no test file" not in tested.text
+    assert "No test file" in bare.text
+    assert "No test file" not in tested.text
+
+
+@needs_git
+def test_finish_after_green_ignores_a_step_that_also_edits(tmp_path: Path) -> None:
+    tmp_path.mkdir(exist_ok=True)
+    ws = make_repo(tmp_path)
+    provider = ScriptedProvider([Turn(calls=[GREEN, FIX]), Turn(text="done")])
+    cfg = SessionConfig(model="m", workspace=ws, home=tmp_path / "home", finish_after_green=True)
+    events = run(Session(cfg, provider))
+    assert not [e for e in events if isinstance(e, ev.Notice) and e.kind == "finish_after_green"]
 
 
 def test_all_tests_green_needs_every_test_run_of_the_step() -> None:
