@@ -92,12 +92,33 @@ NO_PROGRESS_NOTICE = (
 )
 
 FINISH_AFTER_GREEN_NOTICE = (
-    "The code has changed and the tests you just ran pass. If the change is complete, finish "
-    "now: delete temporary files, look over the final diff once and reply with your summary. "
-    "Continue only for a requirement of the task you can name that is still missing or "
-    "untested, and do only that. Do not repeat passing checks, compare with the original code "
-    "again or widen the test run for reassurance."
+    "The code has changed and the tests you just ran pass. Finish in as few steps as "
+    "possible:\n"
+    "{test_line}\n"
+    "- Check once whether the same root cause reaches other code paths you have already seen "
+    "(other callers, branches, options or entry points) and fix those too, with a test case "
+    "for each.\n"
+    "- Then delete temporary files, look over the final diff once and reply with your summary.\n"
+    "Run only the test files you touched. Do not repeat passing checks, rerun the whole suite "
+    "or compare with the original code again for reassurance."
 )
+FINISH_AFTER_GREEN_NO_TEST = (
+    "- Your diff changes no test file: add a regression test for the issue next to the "
+    "related tests in the project's own test suite, and run that file."
+)
+FINISH_AFTER_GREEN_HAS_TEST = (
+    "- Make sure your tests check the reported case and its consequences, not only that "
+    "the code runs."
+)
+
+
+def finish_after_green_notice(changed: list[str]) -> str:
+    """The finish notice; asks for a regression test when the diff has none."""
+    has_test = any(is_test_file(path) for path in changed)
+    line = FINISH_AFTER_GREEN_HAS_TEST if has_test else FINISH_AFTER_GREEN_NO_TEST
+    return FINISH_AFTER_GREEN_NOTICE.format(test_line=line)
+
+
 _TEST_COMMAND = re.compile(
     r"\b(pytest|unittest|tox|nox|runtests|ctest|rspec|phpunit|jest|vitest|mocha)\b|\bbin/test\b"
     r"|\bmanage\.py test\b"

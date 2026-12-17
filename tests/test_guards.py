@@ -1451,6 +1451,25 @@ def test_finish_after_green_is_off_by_default_and_ignores_red_runs(tmp_path: Pat
     assert not _green_session(tmp_path / "b", [FIX, red], finish_after_green=True)
 
 
+def test_finish_after_green_notice_asks_for_a_test_only_when_the_diff_has_none() -> None:
+    bare = loopguard.finish_after_green_notice(["src/app.py"])
+    tested = loopguard.finish_after_green_notice(["src/app.py", "tests/test_app.py"])
+    assert "changes no test file" in bare
+    assert "changes no test file" not in tested
+    assert "other code paths" in bare
+    assert "other code paths" in tested
+    assert "{" not in bare + tested
+
+
+@needs_git
+def test_finish_after_green_notice_sees_the_tests_in_the_diff(tmp_path: Path) -> None:
+    new_test = ("write", {"file_path": "tests/test_new.py", "content": "assert True\n"})
+    (bare,) = _green_session(tmp_path / "a", [FIX, GREEN], finish_after_green=True)
+    (tested,) = _green_session(tmp_path / "b", [new_test, FIX, GREEN], finish_after_green=True)
+    assert "changes no test file" in bare.text
+    assert "changes no test file" not in tested.text
+
+
 def test_all_tests_green_needs_every_test_run_of_the_step() -> None:
     green = ("python -m pytest -q tests/a.py", "16 passed in 0.2s", False)
     red = ("python -m pytest -q tests/b.py", "1 failed, 44 passed in 0.9s", False)

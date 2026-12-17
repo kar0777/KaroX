@@ -35,7 +35,6 @@ from karox6.core import events as ev
 from karox6.core.config import SessionConfig as SessionConfig  # noqa: PLC0414
 from karox6.core.digest import is_tool_failure
 from karox6.core.loopguard import (
-    FINISH_AFTER_GREEN_NOTICE,
     FINISH_GATE_CAP_NOTICE,
     FINISH_GATE_MAX_STEPS,
     FINISH_GATE_MIN_SECONDS,
@@ -44,6 +43,7 @@ from karox6.core.loopguard import (
     ProgressGuard,
     WorkspaceMonitor,
     all_tests_green,
+    finish_after_green_notice,
     finish_gate_message,
 )
 from karox6.core.messages import (
@@ -600,7 +600,9 @@ class Session:
                     changes = await asyncio.to_thread(monitor.changes_since_start)
                     if changes is not None and changes.has_source_change():
                         green_watch = False  # once per run
-                        self._notice("finish_after_green", FINISH_AFTER_GREEN_NOTICE, emit)
+                        self._notice(
+                            "finish_after_green", finish_after_green_notice(changes.changed), emit
+                        )
                 if steps in self.config.step_notices:
                     self._notice("step", self.config.step_notices[steps], emit)
                 if not warned and self._deadline_near(started):
