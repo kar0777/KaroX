@@ -612,6 +612,18 @@ class Session:
                         self._notice(
                             "finish_after_green", finish_after_green_notice(changes.changed), emit
                         )
+                if steps in self.config.step_notices:
+                    self._notice("step", self.config.step_notices[steps], emit)
+                if not warned and self._deadline_near(started):
+                    self._notice("deadline", self._deadline_text(started), emit)
+                    warned = True
+                wrap = self.config.wrap_up_steps
+                if wrap and reminded == 0 and steps >= wrap:
+                    self._notice("wrap_up", WRAP_UP_NOTICE.format(steps=steps), emit)
+                    reminded = 1
+                elif wrap and reminded == 1 and steps >= wrap + FINAL_CALL_STEPS:
+                    self._notice("wrap_up", FINAL_NOTICE.format(steps=steps), emit)
+                    reminded = 2
                 if batch_guard is not None and gate_cap is None:
                     from karox6.tools.shell import ShellTool
 
@@ -632,18 +644,6 @@ class Session:
                     )
                     if batch_text is not None:
                         self._notice("batch_steps", batch_text, emit)
-                if steps in self.config.step_notices:
-                    self._notice("step", self.config.step_notices[steps], emit)
-                if not warned and self._deadline_near(started):
-                    self._notice("deadline", self._deadline_text(started), emit)
-                    warned = True
-                wrap = self.config.wrap_up_steps
-                if wrap and reminded == 0 and steps >= wrap:
-                    self._notice("wrap_up", WRAP_UP_NOTICE.format(steps=steps), emit)
-                    reminded = 1
-                elif wrap and reminded == 1 and steps >= wrap + FINAL_CALL_STEPS:
-                    self._notice("wrap_up", FINAL_NOTICE.format(steps=steps), emit)
-                    reminded = 2
         except ProviderError as exc:
             status, reason = "error", str(exc)
             emit(ev.ErrorEvent(code=exc.code, message=str(exc)))
@@ -1238,6 +1238,7 @@ class Session:
             subagents=False,
             finish_gate=False,
             progress_guard=False,
+            batch_steps=False,
             snapshot_on_finish=False,
             stream_deltas=False,
             max_steps=min(cfg.max_steps or SUBAGENT_MAX_STEPS, SUBAGENT_MAX_STEPS),
@@ -1321,6 +1322,7 @@ class Session:
             review=False,
             finish_gate=False,
             progress_guard=False,
+            batch_steps=False,
             snapshot_on_finish=False,
             stream_deltas=False,
             max_steps=REVIEW_MAX_STEPS,

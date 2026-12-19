@@ -1533,6 +1533,15 @@ def _fires(guard: loopguard.BatchGuard, steps: list[Any]) -> list[int]:
         ("python -m pytest -q", False),
         ("cat $(ls)", False),
         ("cd /w", False),
+        ("rg 'foo|bar' src", True),
+        ("grep -n x a.py 2>&1 | head", True),
+        ("sed -n '10,20p;30,40p' a.py", True),
+        ("sort -o out in", False),
+        ("sed --in-place=.bak 's/a/b/' f", False),
+        ("sed -n 'w out' a", False),
+        ("ls\ntouch out", False),
+        ("ls & touch x", False),
+        ("cat a >> b", False),
     ],
 )
 def test_is_look_command(command: str, look: bool) -> None:
@@ -1597,7 +1606,8 @@ def test_batch_guard_stays_quiet_when_another_notice_was_given() -> None:
     guard.observe(1, READ)
     guard.observe(2, READ)
     assert guard.observe(3, READ, quiet=True) is None
-    assert guard.observe(4, READ) is not None  # the limit was not spent
+    # the run starts afresh after the other notice, and the limit was not spent
+    assert [guard.observe(i, READ) is not None for i in (4, 5, 6)] == [False, False, True]
 
 
 def test_batch_steps_is_off_by_default_and_notices_in_a_session(tmp_path: Path) -> None:
@@ -1615,6 +1625,8 @@ def test_batch_steps_is_off_by_default_and_notices_in_a_session(tmp_path: Path) 
 
     assert not notices()
     assert len(notices(batch_steps=True)) == 1
+    # a wrap-up notice in the same step wins
+    assert not notices(batch_steps=True, wrap_up_steps=3)
 
 
 def test_cli_batch_steps_flag() -> None:

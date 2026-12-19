@@ -242,37 +242,67 @@ _BATCH_EDIT_TOOLS = frozenset({"edit", "write"})
 _ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=\S*$")
 
 
+def _sed_reads(args: list[str]) -> bool:
+    """`sed -n 'A,Bp' file...`: only -n with print-range scripts."""
+    if "-n" not in args:
+        return False
+    rest = [a for a in args if a != "-n"]
+    if not rest or any(a.startswith("-") for a in rest):
+        return False
+    return bool(_SED_PRINT.match(rest[0]))
+
+
+_SED_PRINT = re.compile(
+    r"^\s*(?:\$|\d+)?(?:,\s*(?:\$|\d+))?\s*p\s*(?:;\s*(?:\$|\d+)?(?:,\s*(?:\$|\d+))?\s*p\s*)*;?\s*$"
+)
+_FIND_ACTIONS = frozenset(
+    {"-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"}
+)
+
+
 def is_look_command(command: str) -> bool:
-    """True when a shell command only reads: every pipeline/list part runs a program from
-    ``_LOOK_COMMANDS`` (or `cd`), nothing is redirected into a file, and no part edits in
-    place (`sed -i`), deletes or executes (`find -delete/-exec`). Anything unclear is False."""
+    """True when a shell command only reads: every part of its pipeline or `&&`/`;` list runs
+    a program from ``_LOOK_COMMANDS`` (or `cd`), nothing is redirected into a file, `sed` only
+    prints line ranges, `sort` writes no file and `find` runs no action. Anything unclear
+    (substitutions, newlines, background `&`, unbalanced quotes) is False."""
     text = command.strip()
-    if not text or re.search(r"[`$]\(|`|<\(|>\(", text):
+    if not text or "\n" in text or re.search(r"[`$]\(|`|<\(|>\(", text):
         return False
-    # drop harmless redirections, then refuse any other one
-    text = re.sub(r"\d?>\s*/dev/null|2>&1", " ", text)
-    if ">" in text:
+    # the harmless redirections; any other one may write a file
+    text = re.sub(r"(?<![\w>&])(?:[12]?>\s*/dev/null|2>&1)(?![\w>])", " ", text)
+    try:
+        lexer = shlex.shlex(text, posix=True, punctuation_chars="|&;<>")
+        lexer.whitespace_split = True
+        tokens = list(lexer)
+    except ValueError:
         return False
+    parts: list[list[str]] = [[]]
+    for tok in tokens:
+        if tok in ("|", "||", "&&", ";"):
+            parts.append([])
+        elif set(tok) <= set("|&;<>"):
+            return False  # background `&`, redirections and anything unusual
+        else:
+            parts[-1].append(tok)
     looked = False
-    for part in re.split(r"\|\||&&|[|;]", text):
-        try:
-            words = shlex.split(part)
-        except ValueError:
-            return False
-        while words and _ASSIGNMENT.match(words[0]):
-            words = words[1:]
+    for part in parts:
+        skip = 0
+        while skip < len(part) and _ASSIGNMENT.match(part[skip]):
+            skip += 1
+        words = part[skip:]
         if not words:
             continue
         program = os.path.basename(words[0])
+        args = words[1:]
         if program == "cd":
             continue
         if program not in _LOOK_COMMANDS:
             return False
-        if program == "sed" and any(w.startswith("-i") or w == "--in-place" for w in words[1:]):
+        if program == "sed" and not _sed_reads(args):
             return False
-        if program == "find" and any(
-            w in ("-delete", "-exec", "-execdir", "-ok", "-fprint") for w in words[1:]
-        ):
+        if program == "sort" and any(a == "-o" or a.startswith(("-o", "--output")) for a in args):
+            return False
+        if program == "find" and any(a in _FIND_ACTIONS for a in args):
             return False
         looked = True
     return looked
@@ -337,6 +367,8 @@ class BatchGuard:
         self._last_step = step
         self._history.append(self.classify(calls))
         if quiet:
+            # another notice spoke this step: start the run afresh after it
+            self._history.clear()
             return None
         for kind, run in (("explore", self.explore_run), ("edit", self.edit_run)):
             tail = self._history[-run:]
