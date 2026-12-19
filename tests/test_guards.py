@@ -1542,6 +1542,11 @@ def _fires(guard: loopguard.BatchGuard, steps: list[Any]) -> list[int]:
         ("ls\ntouch out", False),
         ("ls & touch x", False),
         ("cat a >> b", False),
+        ("cat a#b > out", False),
+        ("uniq in out", False),
+        ("sort -uo out in", False),
+        ("sort -u a | uniq -c", True),
+        ("rg -F '|' src", False),  # a quoted operator is not split safely: not counted
     ],
 )
 def test_is_look_command(command: str, look: bool) -> None:

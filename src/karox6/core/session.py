@@ -624,6 +624,8 @@ class Session:
                 elif wrap and reminded == 1 and steps >= wrap + FINAL_CALL_STEPS:
                     self._notice("wrap_up", FINAL_NOTICE.format(steps=steps), emit)
                     reminded = 2
+                if batch_guard is not None and reminded:
+                    batch_guard = None  # the model was asked to wrap up; no more batching advice
                 if batch_guard is not None and gate_cap is None:
                     from karox6.tools.shell import ShellTool
 

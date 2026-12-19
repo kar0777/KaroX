@@ -273,6 +273,7 @@ def is_look_command(command: str) -> bool:
     try:
         lexer = shlex.shlex(text, posix=True, punctuation_chars="|&;<>")
         lexer.whitespace_split = True
+        lexer.commenters = ""  # `#` is text here; a comment could hide a redirection
         tokens = list(lexer)
     except ValueError:
         return False
@@ -300,8 +301,13 @@ def is_look_command(command: str) -> bool:
             return False
         if program == "sed" and not _sed_reads(args):
             return False
-        if program == "sort" and any(a == "-o" or a.startswith(("-o", "--output")) for a in args):
+        if program == "sort" and any(
+            a.startswith("--output") or (a.startswith("-") and not a.startswith("--") and "o" in a)
+            for a in args
+        ):
             return False
+        if program == "uniq" and len([a for a in args if not a.startswith("-")]) > 1:
+            return False  # `uniq in out` writes out
         if program == "find" and any(a in _FIND_ACTIONS for a in args):
             return False
         looked = True
