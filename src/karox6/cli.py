@@ -498,6 +498,13 @@ def _add_session_args(p: argparse.ArgumentParser, settings: dict[str, Any] | Non
         help="once, when the changed code first passes a test run, ask the model to finish "
         "unless a named requirement is still open (git repos; experimental, default: off)",
     )
+    p.add_argument(
+        "--batch-steps",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="after several steps that each made one read, search or same-file edit, ask the "
+        "model to batch them into one step (experimental, default: off)",
+    )
     if settings:
         p.set_defaults(**settings)
 
@@ -1213,6 +1220,7 @@ def _session_config(
         finish_gate=args.finish_gate,
         progress_guard=args.progress_guard,
         finish_after_green=args.finish_after_green,
+        batch_steps=args.batch_steps,
         code_mode=args.code_mode,
         skills=_skills_on(args),
         hooks=_hooks_on(args),

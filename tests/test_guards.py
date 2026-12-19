@@ -1502,3 +1502,82 @@ def test_finish_after_green_waits_while_any_test_run_of_the_step_fails(tmp_path:
     cfg = SessionConfig(model="m", workspace=ws, home=tmp_path / "home", finish_after_green=True)
     events = run(Session(cfg, provider))
     assert not [e for e in events if isinstance(e, ev.Notice) and e.kind == "finish_after_green"]
+
+
+def _step(
+    name: str, args: dict[str, Any], command: str | None = None
+) -> list[tuple[str, str, str | None]]:
+    return [(name, json.dumps(args), command)]
+
+
+def test_batch_guard_asks_after_three_single_reads_or_searches() -> None:
+    guard = loopguard.BatchGuard()
+    read = _step("read", {"file_path": "a.py"})
+    shell_grep = _step(
+        "bash", {"command": "cd /w && grep -rn foo src | head"}, "cd /w && grep -rn foo src | head"
+    )
+    assert guard.observe(1, read) is None
+    assert guard.observe(2, shell_grep) is None
+    text = guard.observe(3, _step("grep", {"pattern": "x"}))
+    assert text is not None
+    assert "together in one step" in text
+    # cooldown: the next run of three does not fire right away
+    for step in (4, 5, 6):
+        assert guard.observe(step, read) is None
+    assert guard.observe(11, read) is not None
+
+
+def test_batch_guard_ignores_steps_with_several_calls_or_other_commands() -> None:
+    guard = loopguard.BatchGuard()
+    two = [
+        ("read", json.dumps({"file_path": "a.py"}), None),
+        ("read", json.dumps({"file_path": "b.py"}), None),
+    ]
+    test = _step("bash", {"command": "python -m pytest -q"}, "python -m pytest -q")
+    read = _step("read", {"file_path": "a.py"})
+    assert [guard.observe(i, s) for i, s in enumerate([read, two, read, test, read, read], 1)] == [
+        None
+    ] * 6
+
+
+def test_batch_guard_asks_after_two_single_edits_to_the_same_file() -> None:
+    guard = loopguard.BatchGuard()
+    a = _step("edit", {"file_path": "app.py", "old_string": "1", "new_string": "2"})
+    b = _step("edit", {"file_path": "lib.py", "old_string": "1", "new_string": "2"})
+    assert guard.observe(1, a) is None
+    assert guard.observe(2, b) is None  # different files
+    text = guard.observe(
+        3, _step("edit", {"file_path": "lib.py", "old_string": "3", "new_string": "4"})
+    )
+    assert text is not None
+    assert "lib.py" in text
+
+
+def test_batch_guard_fires_at_most_max_notices_per_kind() -> None:
+    guard = loopguard.BatchGuard(cooldown=1, max_notices=2)
+    read = _step("read", {"file_path": "a.py"})
+    fired = [guard.observe(i, read) for i in range(1, 30)]
+    assert sum(t is not None for t in fired) == 2
+
+
+def test_batch_steps_is_off_by_default_and_notices_in_a_session(tmp_path: Path) -> None:
+    (tmp_path / "ws").mkdir()
+    (tmp_path / "ws" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    reads = [("read", {"file_path": "a.py"})] * 3
+
+    def notices(**config: Any) -> list[ev.Notice]:
+        provider = ScriptedProvider([*(Turn(calls=[c]) for c in reads), Turn(text="done")])
+        cfg = SessionConfig(model="m", workspace=tmp_path / "ws", home=tmp_path / "home", **config)
+        events = run(Session(cfg, provider))
+        assert finished(events).status == "completed"
+        return [e for e in events if isinstance(e, ev.Notice) and e.kind == "batch_steps"]
+
+    assert not notices()
+    assert len(notices(batch_steps=True)) == 1
+
+
+def test_cli_batch_steps_flag() -> None:
+    on = cli._parser().parse_args(["run", "--model", "m", "--batch-steps", "task"])
+    off = cli._parser().parse_args(["run", "--model", "m", "task"])
+    assert on.batch_steps is True
+    assert off.batch_steps is False

@@ -39,6 +39,7 @@ from karox6.core.loopguard import (
     FINISH_GATE_MAX_STEPS,
     FINISH_GATE_MIN_SECONDS,
     FINISH_GATE_MIN_STEPS,
+    BatchGuard,
     LoopGuard,
     ProgressGuard,
     WorkspaceMonitor,
@@ -378,6 +379,7 @@ class Session:
         with contextlib.suppress(Exception):
             start_files = await asyncio.to_thread(self._file_stamps, None)
         green_watch = self.config.finish_after_green and not self._is_read_only()
+        batch_guard = BatchGuard() if self.config.batch_steps and not self._is_read_only() else None
         need_monitor = (
             self.config.progress_guard
             or green_watch
@@ -608,6 +610,24 @@ class Session:
                         self._notice(
                             "finish_after_green", finish_after_green_notice(changes.changed), emit
                         )
+                if batch_guard is not None and gate_cap is None:
+                    from karox6.tools.shell import ShellTool
+
+                    batch_text = batch_guard.observe(
+                        steps,
+                        [
+                            (
+                                call.name,
+                                call.arguments,
+                                _command_text(call.arguments)
+                                if isinstance(self._lookup(call.name), ShellTool)
+                                else None,
+                            )
+                            for call in message.tool_calls
+                        ],
+                    )
+                    if batch_text is not None:
+                        self._notice("batch_steps", batch_text, emit)
                 if steps in self.config.step_notices:
                     self._notice("step", self.config.step_notices[steps], emit)
                 if not warned and self._deadline_near(started):

@@ -196,6 +196,108 @@ FINISH_GATE_MAX_STEPS = 8
 FINISH_GATE_MIN_STEPS = 2
 FINISH_GATE_MIN_SECONDS = 90.0
 FINISH_GATE_MAX_FILES = 20
+BATCH_EXPLORE_NOTICE = (
+    "Your last {count} steps each made a single read or search. Every step re-sends the whole "
+    "conversation, so when you already know several files, symbols or patterns you need, request "
+    "them together in one step (several read and grep calls at once) and read whole relevant "
+    "sections instead of small windows."
+)
+BATCH_EDIT_NOTICE = (
+    "Your last {count} steps each made one edit to {path}. When you already know the remaining "
+    "changes to a file, make them together in one step (several edit calls at once; they are "
+    "applied in order)."
+)
+# Shell commands that only look at files: a step that runs one of these is exploration.
+_EXPLORE_COMMANDS = frozenset(
+    {
+        "cat",
+        "head",
+        "tail",
+        "sed",
+        "nl",
+        "less",
+        "grep",
+        "egrep",
+        "rg",
+        "ag",
+        "find",
+        "ls",
+        "tree",
+        "wc",
+        "file",
+        "stat",
+    }
+)
+_EXPLORE_TOOLS = frozenset({"read", "grep", "glob"})
+_BATCH_EDIT_TOOLS = frozenset({"edit", "write"})
+
+
+def _first_word(command: str) -> str:
+    """The program a shell command runs, past a leading `cd dir &&` / `cd dir;`."""
+    text = re.sub(r"^\s*cd\s+\S+\s*(?:&&|;)\s*", "", command)
+    parts = text.split()
+    return os.path.basename(parts[0]) if parts else ""
+
+
+@dataclass(slots=True)
+class BatchGuard:
+    """Asks for independent reads, searches and same-file edits to go in one step.
+
+    A step is one model call; most steps carry a single tool call, and each re-sends the whole
+    conversation. After ``explore_run`` steps in a row that each made one read or search, or
+    ``edit_run`` steps in a row that each made one edit to the same file, one notice says to
+    batch them. Each kind waits ``cooldown`` steps between notices and fires at most
+    ``max_notices`` times per run."""
+
+    explore_run: int = 3
+    edit_run: int = 2
+    cooldown: int = 8
+    max_notices: int = 3
+    _history: list[tuple[str, str]] = field(default_factory=list)
+    _last: dict[str, int] = field(default_factory=dict)
+    _fired: dict[str, int] = field(default_factory=dict)
+
+    @staticmethod
+    def classify(calls: list[tuple[str, str, str | None]]) -> tuple[str, str]:
+        """One step's kind: ("explore", ""), ("edit", path) or ("other", "").
+        ``calls`` holds (tool name, raw arguments, shell command or None) per call."""
+        if len(calls) != 1:
+            return ("other", "")
+        name, raw, command = calls[0]
+        if command is not None:
+            return ("explore", "") if _first_word(command) in _EXPLORE_COMMANDS else ("other", "")
+        if name in _EXPLORE_TOOLS:
+            return ("explore", "")
+        if name in _BATCH_EDIT_TOOLS:
+            try:
+                data = json.loads(raw or "{}")
+            except (ValueError, TypeError):
+                return ("other", "")
+            path = data.get("file_path") if isinstance(data, dict) else None
+            return ("edit", path) if isinstance(path, str) and path else ("other", "")
+        return ("other", "")
+
+    def observe(self, step: int, calls: list[tuple[str, str, str | None]]) -> str | None:
+        """Record one completed step; returns a notice to inject, or None."""
+        self._history.append(self.classify(calls))
+        for kind, run in (("explore", self.explore_run), ("edit", self.edit_run)):
+            tail = self._history[-run:]
+            if len(tail) < run or any(k != kind for k, _ in tail):
+                continue
+            if kind == "edit" and len({p for _, p in tail}) != 1:
+                continue
+            if self._fired.get(kind, 0) >= self.max_notices:
+                continue
+            if step - self._last.get(kind, -self.cooldown) < self.cooldown:
+                continue
+            self._fired[kind] = self._fired.get(kind, 0) + 1
+            self._last[kind] = step
+            if kind == "explore":
+                return BATCH_EXPLORE_NOTICE.format(count=run)
+            return BATCH_EDIT_NOTICE.format(count=run, path=tail[-1][1])
+        return None
+
+
 FINISH_GATE_CAP_NOTICE = (
     "You have reached the post-finish check step limit. Reply now with your final answer "
     "(what you changed, what is verified, what remains) without calling tools."

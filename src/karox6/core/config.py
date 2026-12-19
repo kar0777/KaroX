@@ -51,6 +51,7 @@ class SessionConfig:
     finish_gate: bool = False  # pre-finish self-check once per user task (opt-in)
     progress_guard: bool = True  # wrap-up notice after prolonged steps without progress
     finish_after_green: bool = False  # ask to finish once changed code passes tests (A/B)
+    batch_steps: bool = False  # ask to batch single-call read/search/edit steps (A/B)
     step_notices: dict[int, str] = field(default_factory=dict)  # step -> notice (the review)
     retry: RetryPolicy = field(default_factory=RetryPolicy)
 
