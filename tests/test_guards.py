@@ -1456,8 +1456,9 @@ def test_finish_after_green_notice_asks_for_a_test_only_when_the_diff_has_none()
     tested = loopguard.finish_after_green_notice(["src/app.py", "tests/test_app.py"])
     assert "No test file" in bare
     assert "No test file" not in tested
-    assert "other code paths" in bare
-    assert "other code paths" in tested
+    assert "same root cause" in bare
+    assert "scripts, docs" in bare
+    assert "same root cause" in tested
     assert "{" not in bare + tested
     fixture_only = loopguard.finish_after_green_notice(["src/app.py", "tests/conftest.py"])
     assert "No test file" in fixture_only
