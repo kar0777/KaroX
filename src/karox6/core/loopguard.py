@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import signal
 import stat
 import subprocess
@@ -203,12 +204,14 @@ BATCH_EXPLORE_NOTICE = (
     "sections instead of small windows."
 )
 BATCH_EDIT_NOTICE = (
-    "Your last {count} steps each made one edit to {path}. When you already know the remaining "
-    "changes to a file, make them together in one step (several edit calls at once; they are "
-    "applied in order)."
+    "Your last {count} steps each made one edit to the same file. When you already know several "
+    "independent changes to a file, make them together in one step (several edit calls at once; "
+    "they are applied in order). If a change depends on an earlier one succeeding, wait for its "
+    "result, and check every result."
 )
-# Shell commands that only look at files: a step that runs one of these is exploration.
-_EXPLORE_COMMANDS = frozenset(
+# Programs that only look at files or filter text. A shell step counts as exploration when
+# every program of its pipeline is one of these and nothing is written.
+_LOOK_COMMANDS = frozenset(
     {
         "cat",
         "head",
@@ -218,6 +221,7 @@ _EXPLORE_COMMANDS = frozenset(
         "less",
         "grep",
         "egrep",
+        "fgrep",
         "rg",
         "ag",
         "find",
@@ -226,17 +230,52 @@ _EXPLORE_COMMANDS = frozenset(
         "wc",
         "file",
         "stat",
+        "sort",
+        "uniq",
+        "cut",
+        "tr",
+        "column",
     }
 )
 _EXPLORE_TOOLS = frozenset({"read", "grep", "glob"})
 _BATCH_EDIT_TOOLS = frozenset({"edit", "write"})
+_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=\S*$")
 
 
-def _first_word(command: str) -> str:
-    """The program a shell command runs, past a leading `cd dir &&` / `cd dir;`."""
-    text = re.sub(r"^\s*cd\s+\S+\s*(?:&&|;)\s*", "", command)
-    parts = text.split()
-    return os.path.basename(parts[0]) if parts else ""
+def is_look_command(command: str) -> bool:
+    """True when a shell command only reads: every pipeline/list part runs a program from
+    ``_LOOK_COMMANDS`` (or `cd`), nothing is redirected into a file, and no part edits in
+    place (`sed -i`), deletes or executes (`find -delete/-exec`). Anything unclear is False."""
+    text = command.strip()
+    if not text or re.search(r"[`$]\(|`|<\(|>\(", text):
+        return False
+    # drop harmless redirections, then refuse any other one
+    text = re.sub(r"\d?>\s*/dev/null|2>&1", " ", text)
+    if ">" in text:
+        return False
+    looked = False
+    for part in re.split(r"\|\||&&|[|;]", text):
+        try:
+            words = shlex.split(part)
+        except ValueError:
+            return False
+        while words and _ASSIGNMENT.match(words[0]):
+            words = words[1:]
+        if not words:
+            continue
+        program = os.path.basename(words[0])
+        if program == "cd":
+            continue
+        if program not in _LOOK_COMMANDS:
+            return False
+        if program == "sed" and any(w.startswith("-i") or w == "--in-place" for w in words[1:]):
+            return False
+        if program == "find" and any(
+            w in ("-delete", "-exec", "-execdir", "-ok", "-fprint") for w in words[1:]
+        ):
+            return False
+        looked = True
+    return looked
 
 
 @dataclass(slots=True)
@@ -244,42 +283,61 @@ class BatchGuard:
     """Asks for independent reads, searches and same-file edits to go in one step.
 
     A step is one model call; most steps carry a single tool call, and each re-sends the whole
-    conversation. After ``explore_run`` steps in a row that each made one read or search, or
-    ``edit_run`` steps in a row that each made one edit to the same file, one notice says to
-    batch them. Each kind waits ``cooldown`` steps between notices and fires at most
-    ``max_notices`` times per run."""
+    conversation. After ``explore_run`` steps in a row that each made one successful read or
+    search, or ``edit_run`` steps in a row that each made one successful edit to the same file,
+    one notice says to batch them. Each kind waits ``cooldown`` steps between notices and fires
+    at most ``max_notices`` times per run. A step that is not observed (an empty or cut reply,
+    a resumed turn) breaks the run."""
 
     explore_run: int = 3
     edit_run: int = 2
     cooldown: int = 8
     max_notices: int = 3
     _history: list[tuple[str, str]] = field(default_factory=list)
+    _last_step: int | None = None
     _last: dict[str, int] = field(default_factory=dict)
     _fired: dict[str, int] = field(default_factory=dict)
 
     @staticmethod
-    def classify(calls: list[tuple[str, str, str | None]]) -> tuple[str, str]:
+    def classify(calls: list[tuple[str, str, bool, bool]]) -> tuple[str, str]:
         """One step's kind: ("explore", ""), ("edit", path) or ("other", "").
-        ``calls`` holds (tool name, raw arguments, shell command or None) per call."""
+        ``calls`` holds (tool name, raw arguments, is a shell call, succeeded) per call."""
         if len(calls) != 1:
             return ("other", "")
-        name, raw, command = calls[0]
-        if command is not None:
-            return ("explore", "") if _first_word(command) in _EXPLORE_COMMANDS else ("other", "")
+        name, raw, is_shell, ok = calls[0]
+        if not ok:
+            return ("other", "")
+        try:
+            data = json.loads(raw or "{}")
+        except (ValueError, TypeError):
+            return ("other", "")
+        if not isinstance(data, dict):
+            return ("other", "")
+        if is_shell:
+            command = data.get("command")
+            return (
+                ("explore", "")
+                if isinstance(command, str) and is_look_command(command)
+                else ("other", "")
+            )
         if name in _EXPLORE_TOOLS:
             return ("explore", "")
         if name in _BATCH_EDIT_TOOLS:
-            try:
-                data = json.loads(raw or "{}")
-            except (ValueError, TypeError):
-                return ("other", "")
-            path = data.get("file_path") if isinstance(data, dict) else None
+            path = data.get("file_path")
             return ("edit", path) if isinstance(path, str) and path else ("other", "")
         return ("other", "")
 
-    def observe(self, step: int, calls: list[tuple[str, str, str | None]]) -> str | None:
-        """Record one completed step; returns a notice to inject, or None."""
+    def observe(
+        self, step: int, calls: list[tuple[str, str, bool, bool]], *, quiet: bool = False
+    ) -> str | None:
+        """Record one completed step; returns a notice to inject, or None. ``quiet``: another
+        notice was given this step, so record the step but do not add a second one."""
+        if self._last_step is not None and step != self._last_step + 1:
+            self._history.clear()
+        self._last_step = step
         self._history.append(self.classify(calls))
+        if quiet:
+            return None
         for kind, run in (("explore", self.explore_run), ("edit", self.edit_run)):
             tail = self._history[-run:]
             if len(tail) < run or any(k != kind for k, _ in tail):
@@ -294,7 +352,7 @@ class BatchGuard:
             self._last[kind] = step
             if kind == "explore":
                 return BATCH_EXPLORE_NOTICE.format(count=run)
-            return BATCH_EDIT_NOTICE.format(count=run, path=tail[-1][1])
+            return BATCH_EDIT_NOTICE.format(count=run)
         return None
 
 

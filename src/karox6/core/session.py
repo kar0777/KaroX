@@ -173,6 +173,7 @@ class Session:
         cost_usd: float = 0.0,
     ) -> None:
         self.config = config
+        self._notice_count = 0  # notices given so far (a step with one gives no batch notice)
         self.provider = provider
         self.workspace = config.workspace.resolve()
         self.shell = shell or detect_shell()
@@ -416,6 +417,7 @@ class Session:
                     self._notice("finish_gate_cap", FINISH_GATE_CAP_NOTICE, emit)
                     gate_cap_notified = True
                 steps += 1
+                step_notices = self._notice_count
                 empty_again = overflowed = False
                 for recovery in range(MAX_RECOVERIES + 1):
                     try:
@@ -613,18 +615,20 @@ class Session:
                 if batch_guard is not None and gate_cap is None:
                     from karox6.tools.shell import ShellTool
 
-                    batch_text = batch_guard.observe(
-                        steps,
-                        [
+                    observed = []
+                    for call in message.tool_calls:
+                        tool = self._lookup(call.name)
+                        result = tool_events.get(call.id)
+                        observed.append(
                             (
-                                call.name,
+                                tool.name if tool is not None else call.name,
                                 call.arguments,
-                                _command_text(call.arguments)
-                                if isinstance(self._lookup(call.name), ShellTool)
-                                else None,
+                                isinstance(tool, ShellTool),
+                                result is not None and not is_tool_failure(result),
                             )
-                            for call in message.tool_calls
-                        ],
+                        )
+                    batch_text = batch_guard.observe(
+                        steps, observed, quiet=self._notice_count != step_notices
                     )
                     if batch_text is not None:
                         self._notice("batch_steps", batch_text, emit)
@@ -1500,6 +1504,7 @@ class Session:
         self.store.message(message)
 
     def _notice(self, kind: str, text: str, emit: Callable[[ev.Event], None]) -> None:
+        self._notice_count += 1
         self._append(Message("user", text, meta={"kind": kind}))
         emit(ev.Notice(kind=kind, text=text))
 
