@@ -75,12 +75,13 @@ def test_checks_go_beyond_the_example_of_the_task():
     assert "not from your implementation" in verify
 
 
-def test_no_standing_order_to_add_tests():
-    """The bench task says to leave its tests alone; "add a few focused tests" made KaroX
-    edit a test file in 13 of 17 trials all the same (DSH, without the order: 6)."""
+def test_one_regression_test_not_a_test_suite():
+    """One regression test per fix (Haiku duels: Claude Code's patches carried a test 44 of
+    100 times vs KaroX 32 and won blind review), never a broad "add a few focused tests"
+    order, which made KaroX edit a test file in 13 of 17 trials (DSH)."""
     verify = _section("Verify")
-    assert "Whether to add tests is the task's and the project's call" in verify
-    assert "distinctive names so they cannot collide" in verify
+    assert "Add a regression test that fails without your change" in verify
+    assert "distinctive name that cannot collide" in verify
     assert "Delete temporary scripts before finishing" in verify
     assert not re.search(r"\badd (?:a few |some |focused )+tests\b", BASE_PROMPT, re.IGNORECASE)
 
