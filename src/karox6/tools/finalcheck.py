@@ -257,11 +257,17 @@ class _Check:
     async def run(self, new: list[str], related: list[str]) -> ToolResult:
         started = time.monotonic()
         base = self.original
+        new, related = (
+            await self._existing(new, "new_tests"),
+            await self._existing(related, "related_tests"),
+        )
+        if not new and not related:
+            return self._result(started)
         if new and base is not None and base._extracting is None:  # while the first run goes
             base._extracting = asyncio.ensure_future(asyncio.to_thread(base._extract))
         before: Outcome | None = None
         if base is None:
-            rest = await self._pytest(_merged(new, related, self.cwd), self.cwd)
+            rest = await self._on_change(_merged(new, related, self.cwd))
         else:
             async with base._lock:  # the snapshot holds the new tests meanwhile
                 before, rest = await self._runs(base, new, related)
@@ -274,7 +280,7 @@ class _Check:
         extra = None
         if lost and related and rest.code in (None, 0, 1, 5):
             # pytest leaves some files out of a wider target (python_files, norecursedirs)
-            extra = await self._pytest(lost, self.cwd)
+            extra = await self._on_change(lost)
             if not extra.cases:
                 self._no_result("New tests", extra)
         now = {t: rest.cases[t] for t in self._cases_of(rest, new)}
@@ -290,6 +296,15 @@ class _Check:
         await self._changed_files()
         return self._result(started)
 
+    async def _existing(self, targets: list[str], what: str) -> list[str]:
+        """pytest runs nothing at all when one path is wrong: leave such paths out, say so."""
+        gone = [t for t in targets if not (self.cwd / t.split("::", 1)[0]).exists()]
+        if gone:
+            self.lines.append(f"No such file, left out of {what}: {', '.join(gone)}")
+            if what == "new_tests" or len(gone) == len(targets):
+                self.failed = True
+        return [t for t in targets if t not in gone]
+
     # -- the runs -----------------------------------------------------------------
 
     async def _runs(
@@ -298,13 +313,13 @@ class _Check:
         """The new tests on the original code, and all tests on the change in one process."""
         targets = _merged(new, related, self.cwd)
         if not new:
-            return None, await self._pytest(targets, self.cwd)
+            return None, await self._on_change(targets)
         if not _room():
-            rest = await self._pytest(targets, self.cwd)
+            rest = await self._on_change(targets)
             return await self._before(base, new), rest
         together: list[ProcessRun] = []
         first = asyncio.ensure_future(self._before(base, new, together))
-        second = asyncio.ensure_future(self._pytest(targets, self.cwd, None, together))
+        second = asyncio.ensure_future(self._on_change(targets, together))
         try:
             before, rest = await asyncio.gather(first, second)
         except BaseException:
@@ -344,25 +359,49 @@ class _Check:
         together: list[ProcessRun] | None = None,
         options: list[str] | None = None,
     ) -> Outcome:
-        """A run in the snapshot. One target pytest cannot find there (its file does not
-        import) ends the whole run: go on without it."""
+        """A run in the snapshot."""
         assert self.direct is not None
         tree, there, env = place
+        return await self._tolerant(
+            targets,
+            there,
+            tree,
+            env=env,
+            together=together,
+            yields=together is not None,
+            python=[self.direct],
+            options=options,
+        )
+
+    async def _on_change(
+        self, targets: Sequence[str], together: list[ProcessRun] | None = None
+    ) -> Outcome:
+        """A run in the work tree. A test that does not exist is named in the report, one
+        whose file does not import has failed."""
+        base = self.ctx.original
+        root = base.root if base is not None else self.cwd
+        out = await self._tolerant(targets, self.cwd, root, together=together)
+        gone = _not_found(out.text, root)
+        for i, state in gone.items():  # unless pytest reported the file already
+            if state == "bad" and i.split("::", 1)[0] not in out.cases:
+                out.cases[i] = "bad"
+        if out.code == 4 and out.bad:
+            out.code = 1
+        absent = [i for i, state in gone.items() if state == "absent"]
+        if absent:
+            self._list("No such test, left out", absent)
+            self.failed = self.failed or not out.cases
+        return out
+
+    async def _tolerant(self, targets: Sequence[str], cwd: Path, root: Path, **how: Any) -> Outcome:
+        """One target pytest cannot find ends the whole run: go on without it."""
         left, text, seconds = list(targets), "", 0.0
         while True:
-            out = await self._pytest(
-                left,
-                there,
-                env,
-                together,
-                yields=together is not None,
-                python=[self.direct],
-                options=options,
-            )
+            out = await self._pytest(left, cwd, **how)
             out.text = text = text + out.text
             out.seconds = seconds = seconds + out.seconds
-            gone = _not_found(out.text, tree)
-            keep = [t for t in left if _node_id(t, there, tree) not in gone]
+            gone = _not_found(out.text, root)
+            keep = [t for t in left if _node_id(t, cwd, root) not in gone]
             if out.code != 4 or not keep or len(keep) == len(left):
                 return out
             left = keep

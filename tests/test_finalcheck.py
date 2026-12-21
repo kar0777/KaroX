@@ -691,3 +691,39 @@ def test_a_test_interrupted_midway_has_no_result(tmp_path):
         '<testcase time="0.0"/></testsuite></testsuites>'
     )
     assert finalcheck.read_cases(report) == {("a", "t"): "ok"}
+
+
+def test_a_wrong_path_or_name_does_not_stop_the_check(ctx, repo):
+    fix(repo)
+    out = check(
+        ctx,
+        new_tests=["tests/test_lib.py::test_sub"],
+        related_tests=["tests/test_nowhere.py", "tests/test_lib.py::TestNo", "tests/test_lib.py"],
+    )
+    assert "left out of related_tests: tests/test_nowhere.py" in out.content
+    assert "1 fail there, so they show the change" in out.content
+    assert "All tests on your change: 1 failed, 2 passed" in out.content
+    assert "[final_check: passed" in out.content
+
+
+def test_a_wrong_name_among_related_tests(ctx, repo):
+    out = check(ctx, related_tests=["tests/test_lib.py::test_no", "tests/test_lib.py::test_add"])
+    assert "No such test, left out: tests/test_lib.py::test_no" in out.content
+    assert "[final_check: passed" in out.content
+
+
+@pytest.mark.parametrize("target", ["tests/test_new.py", "tests/test_lib.py::test_no"])
+def test_a_new_test_that_does_not_exist_is_a_failure(ctx, repo, target):
+    fix(repo)
+    out = check(ctx, new_tests=[target], related_tests=["tests/test_lib.py::test_add"])
+    assert "left out" in out.content
+    assert "[final_check: FAILED" in out.content
+
+
+def test_a_named_test_whose_file_does_not_import_has_failed(ctx, repo):
+    (repo / "lib.py").write_text(LIB.replace("def add", "def plus"))
+    out = check(
+        ctx, related_tests=["tests/test_lib.py::test_add", "tests/test_lib.py::test_old_bug"]
+    )
+    assert "your change broke them: tests/test_lib.py" in out.content
+    assert "exit code" not in out.content
