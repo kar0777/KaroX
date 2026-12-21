@@ -727,3 +727,34 @@ def test_a_named_test_whose_file_does_not_import_has_failed(ctx, repo):
     )
     assert "your change broke them: tests/test_lib.py" in out.content
     assert "exit code" not in out.content
+
+
+def test_a_changed_test_file_without_tests(ctx, repo):
+    fix(repo)
+    (repo / "tests" / "test_base.py").write_text("class Base:\n    pass\n")
+    out = check(
+        ctx,
+        new_tests=["tests/test_base.py", "tests/test_lib.py::test_sub"],
+        related_tests=["tests"],
+    )
+    assert "No tests in: tests/test_base.py" in out.content
+    assert "[final_check: passed" in out.content
+
+
+def test_import_paths_of_an_editable_namespace_package(tmp_path):
+    """`kfp.kubernetes` put .../kfp on the path: `import kubernetes` found the wrong one."""
+    root = tmp_path / "platform" / "kfp" / "kubernetes"
+    top = tmp_path / "sdk" / "kfp"
+    (tmp_path / "__editable___x_finder.py").write_text(
+        f"MAPPING: dict[str, str] = {{'kfp.kubernetes': {str(root)!r}, 'kfp': {str(top)!r}}}\n"
+    )
+    script = (
+        f"import site\nsite.getsitepackages = lambda: [{str(tmp_path)!r}]\n" + baseline.IMPORT_PATHS
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True, check=True
+    )
+    rows = done.stdout.splitlines()
+    assert str(tmp_path / "platform") in rows
+    assert str(tmp_path / "sdk") in rows
+    assert str(root.parent) not in rows

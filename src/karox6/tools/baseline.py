@@ -184,7 +184,10 @@ for d in dirs:
     for f in glob.glob(os.path.join(d, "__editable___*finder.py")):
         try:
             m = re.search(r"^MAPPING[^=]*=\s*(\{.*?\})\s*$", open(f).read(), re.M | re.S)
-            out += [os.path.dirname(p) for p in ast.literal_eval(m.group(1)).values()]
+            for name, p in ast.literal_eval(m.group(1)).items():
+                for _ in name.split("."):  # `kfp.kubernetes` is imported from two levels up
+                    p = os.path.dirname(p)
+                out.append(p)
         except Exception:
             pass
 print("\n".join(p for p in out if p))

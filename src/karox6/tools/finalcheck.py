@@ -281,7 +281,9 @@ class _Check:
         if lost and related and rest.code in (None, 0, 1, 5):
             # pytest leaves some files out of a wider target (python_files, norecursedirs)
             extra = await self._on_change(lost)
-            if not extra.cases:
+            if extra.code == 5 and len(lost) < len(new):  # a changed base class or helper
+                self.lines.append(f"No tests in: {', '.join(lost)}")
+            elif not extra.cases:
                 self._no_result("New tests", extra)
         now = {t: rest.cases[t] for t in self._cases_of(rest, new)}
         if extra is not None:
