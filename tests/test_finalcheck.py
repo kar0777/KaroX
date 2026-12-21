@@ -758,3 +758,32 @@ def test_import_paths_of_an_editable_namespace_package(tmp_path):
     assert str(tmp_path / "platform") in rows
     assert str(tmp_path / "sdk") in rows
     assert str(root.parent) not in rows
+
+
+@pytest.mark.parametrize(
+    ("args", "tests", "said"),
+    [
+        ({"new_tests": ["tests/test_lib.py::test_sub"], "related_tests": ["tests"]}, NEW, True),
+        # no new test, no other test, a new test that shows nothing: no such claim
+        ({"related_tests": ["tests"]}, NEW, False),
+        ({"new_tests": ["tests/test_lib.py::test_sub"]}, NEW, False),
+        (
+            {"new_tests": ["tests/test_lib.py::test_idle"], "related_tests": ["tests"]},
+            "\n\ndef test_idle():\n    assert True\n",
+            False,
+        ),
+    ],
+)
+def test_the_change_is_called_verified_only_when_it_is(ctx, repo, args, tests, said):
+    fix(repo, tests=TESTS + tests)
+    text = check(ctx, **args).content
+    assert "[final_check: passed" in text
+    assert (finalcheck.VERIFIED in text) is said
+
+
+def test_a_failed_check_is_never_called_verified(ctx, repo):
+    new = {"new_tests": ["tests/test_lib.py::test_sub"], "related_tests": ["tests"]}
+    fix(repo, lib=FIXED + "\n\nadd = None\n")
+    text = check(ctx, **new).content
+    assert "[final_check: FAILED" in text
+    assert finalcheck.VERIFIED not in text

@@ -37,6 +37,11 @@ FREE_MB = 2048  # and only with this much memory free
 SAMPLE_S = 0.25
 TAIL_CHARS = 6000
 SHOWN = 10
+# models ran the whole suite again after a bare "passed"
+VERIFIED = (
+    "The change is verified. Leave the whole suite to CI: run no more tests unless you edit "
+    "the code again or the user asked for them."
+)
 MAX_IDS = 100  # failing related tests asked about on the original code
 
 _PYTHON = r"(?:[\w.:~+\\/-]*[\\/])?(?:python|pypy)[\w.]*"
@@ -244,6 +249,8 @@ class _Check:
     tails: list[tuple[str, str]] = field(default_factory=list)
     failed: bool = False
     cut: bool = False  # the time limit left tests out
+    shown: bool = False  # a new test fails or cannot run on the original code
+    related: bool = False  # other tests passed as well
     latest: float = 0.0  # no run goes on after it
     unknown: bool = False  # failures whose result on the original code is not known
     runs: int = 0
@@ -639,6 +646,7 @@ class _Check:
         missing = [k for k in passed if there[k] == "missing"]
         skipped = [k for k in passed if there[k] == "skip"]
         same = [k for k in passed if there[k] == "ok"]
+        self.shown = bool(caught or missing)
         if caught:
             self.lines.append(
                 f"{label}: {len(caught)} fail there, so they show the change {took}: "
@@ -677,6 +685,7 @@ class _Check:
         if not rest.cases and rest.code != 0:
             self._no_result("Tests on your change", rest)
             return
+        self.related = any(v == "ok" and i not in new for i, v in rest.cases.items())
         label = "All tests on your change" if new else "Related tests on your change"
         until = ", stopped at the time limit: the tests after that did not run"
         self.cut = rest.code is None
@@ -774,7 +783,8 @@ class _Check:
             verdict = "passed as far as it ran"
         if self.unknown and not self.failed:
             verdict = "incomplete: see the failures with an unknown original result"
-        text += f"\n[final_check: {verdict}, {took:.1f} s]"
+        text += f"\n[final_check: {verdict}, {took:.1f} s"
+        text += f". {VERIFIED}]" if verdict == "passed" and self.shown and self.related else "]"
         good = not self.failed and not self.unknown
         return ToolResult(text, meta={"final_check": good, "seconds": round(took, 1)})
 
