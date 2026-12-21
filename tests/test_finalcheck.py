@@ -1,0 +1,467 @@
+"""final_check: the last verification of a change in one call."""
+
+import asyncio
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+from karox6.core.prompt import BASE_PROMPT, FINAL_CHECK_PROMPT
+from karox6.tools import finalcheck, memuse
+from karox6.tools.baseline import Baseline
+from karox6.tools.finalcheck import PYTHON_CMD, FinalCheckTool, Outcome
+
+pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
+
+PY = sys.executable.replace("\\", "/")
+LIB = "def add(a, b):\n    return a + b\n\n\ndef sub(a, b):\n    return b - a\n"
+FIXED = LIB.replace("return b - a", "return a - b")
+TESTS = (
+    "from lib import add\n\n\n"
+    "def test_add():\n    assert add(1, 2) == 3\n\n\n"
+    "def test_old_bug():\n    assert add(0.1, 0.2) == 0.3\n"  # fails before any change
+)
+NEW = "\n\ndef test_sub():\n    from lib import sub\n\n    assert sub(3, 1) == 2\n"
+
+
+def git(ws, *args):
+    subprocess.run(
+        ["git", "-c", "user.email=t@t", "-c", "user.name=t", *args],
+        cwd=ws,
+        check=True,
+        capture_output=True,
+    )
+
+
+@pytest.fixture
+def repo(ctx):
+    ws = ctx.workspace
+    (ws / "lib.py").write_text(LIB)
+    (ws / "tests").mkdir()
+    (ws / "tests" / "conftest.py").write_text(
+        "import pathlib, sys\nsys.path.insert(0, str(pathlib.Path(__file__).parents[1]))\n"
+    )
+    (ws / "tests" / "test_lib.py").write_text(TESTS)
+    (ws / ".gitignore").write_text("__pycache__/\n")
+    git(ws, "init", "-q")
+    git(ws, "add", ".")
+    git(ws, "commit", "-qm", "base")
+    ctx.original = Baseline.snapshot(ws, ctx.session_dir, ctx.shell)
+    return ws
+
+
+def check(ctx, **args):
+    args.setdefault("python", PY)
+    args.setdefault("related_tests", [])
+    args.setdefault("new_tests", [])
+    return asyncio.run(FinalCheckTool().run(args, ctx))
+
+
+def fix(ws, lib=FIXED, tests=TESTS + NEW):
+    (ws / "lib.py").write_text(lib)
+    (ws / "tests" / "test_lib.py").write_text(tests)
+
+
+@pytest.mark.parametrize("room", [True, False])
+def test_a_good_change_passes_in_one_call(ctx, repo, monkeypatch, room):
+    monkeypatch.setattr(finalcheck, "_room", lambda _now: room)
+    fix(repo)
+    out = check(ctx, new_tests=["tests/test_lib.py::test_sub"], related_tests=["tests"])
+    text = out.content
+    assert "New tests on your change: 1 passed" in text
+    assert "1 fail there, so they show the change" in text
+    assert "tests/test_lib.py::test_sub" in text
+    assert "Related tests on your change: 1 failed, 2 passed" in text
+    assert "also failed on the original code: tests/test_lib.py::test_old_bug" in text
+    assert " M lib.py" in text
+    assert "[final_check: passed" in text
+    assert "Output of" not in text  # old failures need no output
+    # the work tree is as the model left it, the snapshot as the session found it
+    assert (repo / "lib.py").read_text() == FIXED
+    assert (ctx.original.tree / "tests" / "test_lib.py").read_text() == TESTS
+
+
+def test_new_tests_that_fail_end_the_check(ctx, repo):
+    fix(repo, lib=LIB)
+    out = check(ctx, new_tests=["tests/test_lib.py::test_sub"], related_tests=["tests"])
+    assert "New tests on your change: 1 failed" in out.content
+    assert "Nothing else was run" in out.content
+    assert "assert -2 == 2" in out.content
+    assert "[final_check: FAILED" in out.content
+    assert "Related tests" not in out.content
+
+
+def test_a_regression_is_told_from_an_old_failure(ctx, repo):
+    fix(repo, lib=FIXED.replace("return a + b", "return a + b + 1"))
+    out = check(ctx, new_tests=["tests/test_lib.py::test_sub"], related_tests=["tests"])
+    text = out.content
+    assert "your change broke them: tests/test_lib.py::test_add" in text
+    assert "also failed on the original code: tests/test_lib.py::test_old_bug" in text
+    assert "[final_check: FAILED" in text
+    assert "Output of the related tests" in text
+
+
+def test_a_new_test_that_passes_without_the_change_is_named(ctx, repo):
+    weak = "\n\ndef test_weak():\n    assert add(2, 2) == 4\n"
+    fix(repo, tests=TESTS.partition("\n\n\ndef test_old")[0] + NEW + weak)
+    out = check(ctx, new_tests=["tests/test_lib.py"])
+    assert "1 fail there" in out.content
+    assert "added, but pass there too: tests/test_lib.py::test_weak" in out.content
+    assert "test_add" not in out.content  # it was there before
+
+
+def test_only_weak_new_tests(ctx, repo):
+    fix(repo, tests=TESTS + "\n\ndef test_weak():\n    assert add(2, 2) == 4\n")
+    out = check(ctx, new_tests=["tests/test_lib.py::test_weak"])
+    assert "all pass there too, so none of them shows the change" in out.content
+
+
+def test_a_new_file_that_cannot_load_on_the_original_code(ctx, repo):
+    (repo / "lib.py").write_text(FIXED + "\n\ndef mul(a, b):\n    return a * b\n")
+    (repo / "tests" / "test_mul.py").write_text(
+        "from lib import mul\n\n\ndef test_mul():\n    assert mul(2, 3) == 6\n"
+    )
+    out = check(ctx, new_tests=["tests/test_mul.py"], related_tests=["tests/test_lib.py"])
+    assert "they cannot be loaded or run there (ImportError" in out.content
+    assert "[final_check: passed" in out.content
+    assert not (ctx.original.tree / "tests" / "test_mul.py").exists()
+
+
+def test_a_failure_from_running_together_is_not_a_regression(ctx, repo, monkeypatch):
+    """Two runs at once can disturb each other: a failure is confirmed alone first."""
+    flag = ctx.session_dir / "ran"
+    ctx.session_dir.mkdir(parents=True, exist_ok=True)
+    flaky = (
+        f"\n\ndef test_first_time():\n    import pathlib\n    p = pathlib.Path({str(flag)!r})\n"
+        "    old = p.exists()\n    p.write_text('x')\n    assert old\n"
+    )
+    (repo / "tests" / "test_lib.py").write_text(TESTS + flaky)
+    git(repo, "commit", "-qam", "flaky")
+    ctx.original = Baseline.snapshot(repo, ctx.session_dir, ctx.shell)
+    out = check(ctx, related_tests=["tests"])
+    assert "passed when run again on their own" in out.content
+    assert "[final_check: passed" in out.content
+
+
+def test_without_a_repository(ctx):
+    (ctx.workspace / "test_x.py").write_text("def test_x():\n    pass\n")
+    out = check(ctx, new_tests=["test_x.py"], related_tests=["test_x.py"])
+    assert "not run (no snapshot of the original code)" in out.content
+    assert "Related tests on your change: 1 passed" in out.content
+
+
+def test_the_time_limit_stops_the_run(ctx, repo, monkeypatch):
+    (repo / "tests" / "test_slow.py").write_text(
+        "import time\n\n\ndef test_slow():\n    time.sleep(60)\n"
+    )
+    out = check(ctx, related_tests=["tests/test_slow.py"], timeout=10)
+    assert "stopped at the time limit" in out.content
+    assert "[final_check: FAILED" in out.content
+
+
+def test_too_much_memory_side_by_side_runs_in_turn(ctx, repo, monkeypatch):
+    monkeypatch.setattr(finalcheck, "_room", lambda _now: True)
+    monkeypatch.setattr(finalcheck, "SAMPLE_S", 0.05)
+    monkeypatch.setattr(finalcheck, "tree_rss_mb", lambda _pid: 1000)
+    fix(repo)
+    out = check(ctx, new_tests=["tests/test_lib.py::test_sub"], related_tests=["tests"])
+    assert "1 fail there, so they show the change" in out.content
+    assert "[final_check: passed" in out.content
+
+
+def test_room_needs_small_runs_and_free_memory(monkeypatch):
+    monkeypatch.setattr(finalcheck.os, "cpu_count", lambda: 4)
+    monkeypatch.setattr(finalcheck, "available_mb", lambda: 8000)
+    assert finalcheck._room(Outcome(peak_mb=100))
+    assert not finalcheck._room(Outcome(peak_mb=900))
+    monkeypatch.setattr(finalcheck, "available_mb", lambda: 1000)
+    assert not finalcheck._room(Outcome(peak_mb=100))
+    monkeypatch.setattr(finalcheck, "available_mb", lambda: None)
+    assert not finalcheck._room(Outcome(peak_mb=100))
+    monkeypatch.setattr(finalcheck.os, "cpu_count", lambda: 2)
+    monkeypatch.setattr(finalcheck, "available_mb", lambda: 8000)
+    assert not finalcheck._room(Outcome(peak_mb=100))
+
+
+@pytest.mark.parametrize(
+    ("command", "fine"),
+    [
+        ("python", True),
+        ("python3.12", True),
+        (".venv/bin/python", True),
+        ("D:/x/.venv/Scripts/python.exe", True),
+        ("uv run python", True),
+        ("uv run --group test python", True),
+        ("rm -rf / ; python", False),
+        ("rm -rf x python", False),
+        ("python -c 'x'", False),
+        ("$(x) python", False),
+        ("uv run rm", False),
+        ("uv run rm -rf x python", False),
+        ("uv run sh evil.sh python", False),
+        ("uv run -q rm python", False),
+        ("uv run --extra dev -q python", True),
+        ("conda run -n env python", True),
+    ],
+)
+def test_python_names_an_interpreter_only(command, fine):
+    assert bool(PYTHON_CMD.fullmatch(command)) is fine
+
+
+def test_bad_arguments(ctx):
+    assert check(ctx).is_error
+    assert check(ctx, new_tests=["t.py"], python="rm -rf x").is_error
+    assert check(ctx, new_tests=["t.py"], workdir="nowhere").is_error
+
+
+@pytest.mark.skipif(sys.platform not in ("linux", "win32"), reason="measured there only")
+def test_memory_of_a_process_tree():
+    code = "x = bytearray(80_000_000); print('up', flush=True); input()"
+    kwargs = {} if sys.platform == "win32" else {"start_new_session": True}
+    with subprocess.Popen(
+        [sys.executable, "-c", code], stdin=subprocess.PIPE, stdout=subprocess.PIPE, **kwargs
+    ) as child:
+        child.stdout.readline()
+        used = memuse.tree_rss_mb(child.pid)
+        child.communicate(b"\n")
+    assert used is not None
+    assert 70 <= used <= 400
+    free = memuse.available_mb()
+    assert free is not None
+    assert free > 0
+
+
+def test_the_prompt_names_the_tool_only_with_the_flag():
+    assert "final_check" not in BASE_PROMPT
+    assert FINAL_CHECK_PROMPT.count("final_check") == 1
+    assert "broader related tests" not in FINAL_CHECK_PROMPT
+
+
+# -- found in review -------------------------------------------------------------------
+
+
+def test_a_relative_interpreter_is_not_looked_up_in_the_snapshot(ctx, repo):
+    """.venv is not part of the snapshot: the new tests "could not be run there"."""
+    made = [sys.executable, "-m", "venv", "--without-pip", "--system-site-packages", ".venv"]
+    subprocess.run(made, cwd=repo, check=True)
+    venv = repo / ".venv"
+    site = next(venv.glob("Lib/site-packages"), None) or next(venv.glob("lib/*/site-packages"))
+    (site / "outer.pth").write_text(str(Path(pytest.__file__).parents[1]))
+    (repo / ".gitignore").write_text("__pycache__/\n.venv/\n")
+    fix(repo)
+    python = ".venv/Scripts/python.exe" if os.name == "nt" else ".venv/bin/python"
+    out = check(
+        ctx, python=python, new_tests=["tests/test_lib.py::test_sub"], related_tests=["tests"]
+    )
+    assert "1 fail there, so they show the change" in out.content
+    assert "also failed on the original code: tests/test_lib.py::test_old_bug" in out.content
+
+
+def test_a_launcher_is_asked_for_its_interpreter_once(ctx, repo, monkeypatch):
+    """`uv run` in the snapshot would build an environment for it."""
+    real, seen = finalcheck.ProcessRun.start, []
+
+    async def start(argv, **kwargs):
+        seen.append((Path(argv[0]).stem, Path(kwargs["cwd"])))
+        if argv[0] == "uv":
+            argv = [sys.executable, *argv[3:]]
+        return await real(argv, **kwargs)
+
+    monkeypatch.setattr(finalcheck.ProcessRun, "start", start)
+    monkeypatch.setattr(finalcheck.shutil, "which", lambda name, path=None: None)
+    fix(repo)
+    out = check(ctx, python="uv run python", new_tests=["tests/test_lib.py::test_sub"])
+    assert "1 fail there" in out.content
+    assert {cwd for name, cwd in seen if name == "uv"} == {repo}
+
+
+def test_a_failure_with_an_unknown_original_result_is_not_a_pass(ctx):
+    (ctx.workspace / "test_x.py").write_text("def test_x():\n    assert 0\n")
+    out = check(ctx, related_tests=["test_x.py"])
+    assert "original result unknown" in out.content
+    assert "[final_check: incomplete" in out.content
+    assert out.meta["final_check"] is False
+
+
+def test_a_failing_test_the_change_added_fails_the_check(ctx, repo):
+    fix(repo, tests=TESTS + "\n\ndef test_wrong():\n    assert add(1, 1) == 3\n")
+    out = check(ctx, related_tests=["tests"])
+    assert "fail now: tests/test_lib.py::test_wrong" in out.content
+    assert "[final_check: FAILED" in out.content
+
+
+def test_changed_code_in_a_testing_package_is_not_laid_over_the_original(ctx, repo):
+    (repo / "pkg" / "testing").mkdir(parents=True)
+    (repo / "pkg" / "__init__.py").write_text("")
+    (repo / "pkg" / "testing" / "__init__.py").write_text("ONE = 0\n")
+    (repo / "tests" / "helper.py").write_text("WANT = 0\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "pkg")
+    ctx.original = Baseline.snapshot(repo, ctx.session_dir, ctx.shell)
+    (repo / "pkg" / "testing" / "__init__.py").write_text("ONE = 1\n")
+    (repo / "tests" / "helper.py").write_text("WANT = 1\n")
+    (repo / "tests" / "test_one.py").write_text(
+        "from helper import WANT\nfrom pkg.testing import ONE\n\n\n"
+        "def test_one():\n    assert (ONE, WANT) == (1, 1)\n"
+    )
+    out = check(ctx, new_tests=["tests/test_one.py"])
+    assert "1 fail there" in out.content
+    assert "(0, 1) == (1, 1)" not in out.content  # the caught failure needs no output
+
+
+@pytest.mark.parametrize(
+    ("path", "test", "own"),
+    [
+        ("tests/data/x.json", "tests/unit/test_a.py", True),
+        ("django/test/client.py", "tests/test_client/tests.py", False),
+        ("numpy/testing/utils.py", "numpy/testing/tests/test_utils.py", False),
+        ("pkg/test_helpers.py", "tests/test_a.py", False),
+        ("conftest.py", "tests/test_a.py", True),
+        ("test_b.py", "test_a.py", True),
+        ("lib.py", "test_a.py", False),
+        ("tests/x.py", "tests", True),
+    ],
+)
+def test_what_belongs_to_the_tests(path, test, own):
+    assert finalcheck._belongs(Path(path), Path(test)) is own
+
+
+def test_an_absolute_target_means_its_copy_in_the_snapshot(ctx, repo):
+    fix(repo)
+    target = (repo / "tests" / "test_lib.py").as_posix() + "::test_sub"
+    out = check(ctx, new_tests=[target])
+    assert "1 fail there, so they show the change" in out.content
+
+
+def test_new_tests_that_load_there_and_new_tests_that_do_not(ctx, repo):
+    (repo / "lib.py").write_text(FIXED + "\n\ndef mul(a, b):\n    return a * b\n")
+    (repo / "tests" / "test_mul.py").write_text(
+        "from lib import mul\n\n\ndef test_mul():\n    assert mul(2, 3) == 6\n"
+    )
+    for target in ("tests/test_mul.py", "tests/test_mul.py::test_mul"):
+        out = check(ctx, new_tests=["tests/test_lib.py::test_add", target])
+        assert "1 cannot be loaded or run there (ImportError" in out.content
+        assert "all pass there too" not in out.content
+
+
+def test_a_new_test_skipped_on_the_original_code(ctx, repo):
+    (repo / "lib.py").write_text(FIXED + "\nNEW = True\n")
+    (repo / "tests" / "test_skip.py").write_text(
+        "import lib, pytest\n\n\n@pytest.mark.skipif(not hasattr(lib, 'NEW'), reason='old')\n"
+        "def test_new():\n    assert lib.NEW\n"
+    )
+    out = check(ctx, new_tests=["tests/test_skip.py"])
+    assert "skipped there: tests/test_skip.py::test_new" in out.content
+    assert "all pass there too" not in out.content
+
+
+@pytest.mark.parametrize("stop", [["-x"], ["-xq"], ["--maxfail=1"], ["--maxfail", "1"]])
+def test_every_broken_test_is_named_even_with_stop_options(ctx, repo, stop):
+    two = "\n\ndef test_two():\n    assert add(2, 2) == 4\n"
+    (repo / "tests" / "test_lib.py").write_text(TESTS + two)
+    git(repo, "commit", "-qam", "two")
+    ctx.original = Baseline.snapshot(repo, ctx.session_dir, ctx.shell)
+    (repo / "lib.py").write_text(LIB.replace("a + b", "a + b + 1"))
+    out = check(ctx, related_tests=["tests"], pytest_args=stop)
+    line = next(row for row in out.content.splitlines() if "your change broke them" in row)
+    assert "test_add" in line
+    assert "test_two" in line
+
+
+def test_parameters_with_spaces_and_strict_xfail(ctx, repo):
+    more = (
+        "import pytest\nfrom lib import sub\n\n\n"
+        "@pytest.mark.parametrize('w', ['a b', \"it's, @x\"])\n"
+        "def test_word(w):\n    assert sub(1, 1) == 0\n\n\n"
+        "@pytest.mark.xfail(strict=True)\n"
+        "def test_known():\n    assert sub(3, 1) == 2\n"
+    )
+    (repo / "tests" / "test_more.py").write_text(more)
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "more")
+    ctx.original = Baseline.snapshot(repo, ctx.session_dir, ctx.shell)
+    (repo / "lib.py").write_text(LIB.replace("b - a", "a - b if a - b else 9"))
+    out = check(ctx, related_tests=["tests/test_more.py"], pytest_args=["-rN"])
+    broke = next(row for row in out.content.splitlines() if "your change broke them" in row)
+    assert "test_word[a b]" in broke
+    assert "test_word[it's, @x]" in broke
+    assert "expected to fail there), fail now: tests/test_more.py::test_known" in out.content
+
+
+def test_a_configuration_file_below_the_run_directory(ctx, repo):
+    """pytest takes its directory as the rootdir: ids start there."""
+    (repo / "sub" / "checks").mkdir(parents=True)
+    (repo / "sub" / "pytest.ini").write_text("[pytest]\naddopts = --junit-prefix=x\n")
+    (repo / "sub" / "checks" / "test_s.py").write_text("def test_s():\n    assert 0\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "sub")
+    ctx.original = Baseline.snapshot(repo, ctx.session_dir, ctx.shell)
+    out = check(ctx, related_tests=["sub/checks"])
+    assert "also failed on the original code: sub/checks/test_s.py::test_s" in out.content
+    assert "[final_check: passed" in out.content
+
+
+def test_a_test_file_the_change_broke(ctx, repo):
+    (repo / "lib.py").write_text(FIXED.replace("def add", "def plus"))
+    out = check(ctx, related_tests=["tests"])
+    assert "your change broke them: tests/test_lib.py" in out.content
+    assert "[final_check: FAILED" in out.content
+
+
+def test_a_cancel_while_the_tests_are_laid_restores_the_snapshot(ctx, repo, monkeypatch):
+    fix(repo)
+    lay = finalcheck._Check._lay_tests
+
+    def slow(self, *args):
+        lay(self, *args)
+        import time
+
+        time.sleep(0.6)
+
+    monkeypatch.setattr(finalcheck._Check, "_lay_tests", slow)
+
+    async def go():
+        task = asyncio.ensure_future(
+            FinalCheckTool().run({"new_tests": ["tests/test_lib.py::test_sub"], "python": PY}, ctx)
+        )
+        laid = None
+        while laid is None or "test_sub" not in laid:
+            await asyncio.sleep(0.02)
+            tree = ctx.original.tree
+            file = tree / "tests" / "test_lib.py" if tree else None
+            laid = file.read_text() if file and file.is_file() else None
+        task.cancel()
+        await asyncio.sleep(0.05)
+        task.cancel()  # impatience must not stop the clean-up
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(go())
+    assert (ctx.original.tree / "tests" / "test_lib.py").read_text() == TESTS
+
+
+def test_a_run_going_on_alone_is_not_stopped_for_memory(ctx, repo, monkeypatch):
+    monkeypatch.setattr(finalcheck, "_room", lambda _now: True)
+    monkeypatch.setattr(finalcheck, "SAMPLE_S", 0.05)
+    monkeypatch.setattr(finalcheck, "tree_rss_mb", lambda _pid: 1000)
+    monkeypatch.setattr(finalcheck.ProcessRun, "active", property(lambda self: False))
+    fix(repo)
+    out = check(ctx, new_tests=["tests/test_lib.py::test_sub"], related_tests=["tests"])
+    assert "1 fail there" in out.content
+    assert "[final_check: passed" in out.content
+
+
+def test_the_memory_limit_of_the_own_group(tmp_path):
+    files = memuse._cgroup_files(tmp_path, "0::/a/b\n4:memory:/docker/x\n3:cpu:/y\n")
+    names = [limit.relative_to(tmp_path).as_posix() for limit, _used in files]
+    assert names == [
+        "a/b/memory.max",
+        "a/memory.max",
+        "memory.max",
+        "memory/docker/x/memory.limit_in_bytes",
+        "memory/docker/memory.limit_in_bytes",
+        "memory/memory.limit_in_bytes",
+    ]

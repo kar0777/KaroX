@@ -44,6 +44,7 @@ class SessionConfig:
     copy_notes: bool = False  # edit lists other copies of replaced code (off until A/B)
     baseline_check: bool = False  # failing pytest ids re-run on the original code (A/B)
     test_watch: bool = False  # which test a silent pytest run is in (A/B)
+    final_check: bool = False  # offer final_check: the last verification in one call (A/B)
     test_clock: bool = False  # how long test commands take, kept per project (A/B)
     syntax_check: bool = False  # say when an edit breaks a .py/.json/.toml file (A/B)
     command_wait_cap_s: int | None = None  # foreground wait cap per command (off until A/B)

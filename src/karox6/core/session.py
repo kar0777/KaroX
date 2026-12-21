@@ -55,7 +55,7 @@ from karox6.core.messages import (
     Usage,
     image_note,
 )
-from karox6.core.prompt import build_system_prompt
+from karox6.core.prompt import FINAL_CHECK_PROMPT, build_system_prompt
 from karox6.core.review import (
     REVIEW_APPEND,
     REVIEW_MAX_SECONDS,
@@ -194,6 +194,10 @@ class Session:
             from karox6.tools.code import RunCodeTool
 
             self.tools.append(RunCodeTool(lambda: self._tool_map))
+        if config.final_check and tools is None:
+            from karox6.tools.finalcheck import FinalCheckTool
+
+            self.tools.append(FinalCheckTool())
         self.skills: list[Any] = []
         if config.skills and tools is None:
             from karox6.core.prompt import _git_root
@@ -240,8 +244,11 @@ class Session:
             from karox6.skills import listing
 
             append = "\n\n".join(p for p in (append, listing(self.skills)) if p)
+        base = config.system_prompt
+        if base is None and "final_check" in self._tool_map:
+            base = FINAL_CHECK_PROMPT
         self.system_prompt = build_system_prompt(
-            self.workspace, self.shell, base=config.system_prompt, append=append
+            self.workspace, self.shell, base=base, append=append
         )
         self._last_input_tokens = 0
         self._last_cached_tokens = 0  # of the last request that measured the context
@@ -319,12 +326,13 @@ class Session:
             command_wait_cap_s=self.config.command_wait_cap_s,
             syntax_check=self.config.syntax_check,
         )
-        if self.config.baseline_check and not self._baseline_taken:
+        if (self.config.baseline_check or self.config.final_check) and not self._baseline_taken:
             self._baseline_taken = True  # the code as the session found it, once
             self._baseline = await asyncio.to_thread(
                 Baseline.snapshot, self.workspace, self.store.dir, self.shell
             )
-        ctx.baseline = self._baseline
+        ctx.baseline = self._baseline if self.config.baseline_check else None
+        ctx.original = self._baseline
         if self.config.test_watch and self._test_watch is None:
             self._test_watch = PytestWatch.create(self.store.dir)
         ctx.test_watch = self._test_watch
@@ -666,6 +674,8 @@ class Session:
                 await self.jobs.shutdown()
             if self._baseline is not None:
                 self._baseline.cleanup()
+                if self.config.final_check:
+                    self._baseline.drop_tree()
             if self._test_watch is not None:
                 self._test_watch.cleanup()
             files_changed: list[str] = []

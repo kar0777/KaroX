@@ -510,6 +510,13 @@ class Baseline:
             with contextlib.suppress(OSError):
                 path.unlink()
 
+    def drop_tree(self) -> None:
+        """Free the disk space of the extracted code; a later use extracts it again."""
+        if self._extracting is not None and self._extracting.done() and not self.broken:
+            shutil.rmtree(self.session_dir / "baseline" / "tree", ignore_errors=True)
+            self.tree = None
+            self._extracting = None
+
     def _resolve(self, node: str, run_dir: Path, root: Path | None = None) -> str:
         """A summary id, relative to the directory pytest took as its rootdir (the run
         directory or one above it), as a path from the repository top level (of ``root``:

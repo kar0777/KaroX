@@ -467,6 +467,12 @@ def _add_session_args(p: argparse.ArgumentParser, settings: dict[str, Any] | Non
         "wait early when one test hangs (experimental)",
     )
     p.add_argument(
+        "--final-check",
+        action="store_true",
+        help="offer final_check: new tests on the change and on the original code plus the "
+        "related tests in one call (experimental, pytest)",
+    )
+    p.add_argument(
         "--test-clock",
         action="store_true",
         help="time test commands, keep the times per project and say how long slow runs "
@@ -1239,6 +1245,7 @@ def _session_config(
         copy_notes=args.copy_notes,
         baseline_check=args.baseline_check,
         test_watch=args.test_watch,
+        final_check=args.final_check,
         test_clock=args.test_clock,
         syntax_check=args.syntax_check,
         command_wait_cap_s=_positive(args.command_wait_cap),

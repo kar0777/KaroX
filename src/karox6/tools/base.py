@@ -61,6 +61,7 @@ class ToolContext:
     command_wait_cap_s: int | None = None  # foreground commands become jobs after this
     reported_copies: set[str] = field(default_factory=set)  # places already listed
     baseline: Baseline | None = None  # failing tests re-run on the original code
+    original: Baseline | None = None  # the code as the session found it (final_check)
     test_watch: PytestWatch | None = None  # which test a pytest run is in
     test_clock: TestClock | None = None  # how long test commands take
     syntax_check: bool = False  # edits say when they break a file's syntax

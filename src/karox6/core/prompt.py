@@ -40,6 +40,20 @@ BASE_PROMPT = """You are KaroX, an autonomous software engineering agent. You wo
 
 When the task is complete and verified, review your final diff for accidental changes, then stop calling tools and reply with a short summary of what you changed and how you verified it. If something could not be done or still fails, say so with the evidence."""  # noqa: E501
 
+# --final-check: the last verification is one tool call instead of a series of test runs
+FINAL_CHECK_PROMPT = BASE_PROMPT.replace(
+    "then run the project's build or type check and the broader related tests.",
+    "then the project's build or type check.",
+).replace(
+    "Delete temporary scripts before finishing.",
+    "Delete temporary scripts before finishing.\n"
+    "- When the change and its regression test are written, call final_check once with the new "
+    "tests and the related test files. It also runs the new tests on the original code, tells "
+    "old failures from new ones and lists the changed files, so do not run those tests "
+    "separately, stash your change or repeat the check unless you edit the code again. In a "
+    "project it cannot run, do these checks with the shell.",
+)
+
 INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md", "KAROX.md")
 INSTRUCTIONS_MAX_CHARS = 16_000
 
