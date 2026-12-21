@@ -30,7 +30,6 @@ from karox6.tools.proc import ProcessRun
 from karox6.tools.shell import shell_env
 
 TIMEOUT_S = 600
-ONE_RUN_MB = 350  # a new-test run above this: the rest runs one at a time
 TOGETHER_MB = 700  # side by side above this: the original-code run stops and waits
 FREE_MB = 2048  # and only with this much memory free
 SAMPLE_S = 0.25
@@ -69,6 +68,11 @@ class Outcome:
     def bad(self) -> list[tuple[str, str]]:
         return [k for k, v in self.cases.items() if v == "bad"]
 
+    def of(self, cases: Sequence[tuple[str, str]]) -> str:
+        kinds = [self.cases[c] for c in cases]
+        names = (("ok", "passed"), ("bad", "failed"), ("skip", "skipped"))
+        return ", ".join(f"{kinds.count(k)} {name}" for k, name in names if k in kinds)
+
     def count(self) -> str:
         found = _SUMMARY.findall(self.text)
         if found:
@@ -96,9 +100,9 @@ class FinalCheckTool:
     name = "final_check"
     description = (
         "Verify a finished Python change in one call (pytest projects). Give the tests you added "
-        "and the existing tests related to the change. It runs the new tests on your change; "
-        "when they pass, it runs them on the original code as well (they should fail there) and "
-        "the related tests on your change, re-runs related tests that fail on the original code "
+        "and the existing tests related to the change. It runs all of them on your change and the "
+        "new ones on the original code as well (they should fail there), re-runs related tests "
+        "that fail on the original code "
         "to tell old failures from new ones, and lists the changed files. Your files are not "
         "touched. Use it instead of separate test runs, `git stash` comparisons and a closing "
         "`git status`; do not repeat its runs afterwards unless you change the code again."
@@ -227,57 +231,65 @@ class _Check:
         self.places = self._target_dirs([*new, *related])
         if new and base is not None and base._extracting is None:  # while the first run goes
             base._extracting = asyncio.ensure_future(asyncio.to_thread(base._extract))
-        now = await self._pytest(new, self.cwd) if new else None
-        if now is not None and not self._new_now(now):
-            return self._result(started)
         before: Outcome | None = None
-        rest: Outcome | None = None
-        base = self.original  # None once the extraction has failed
         if base is None:
-            if related:
-                rest = await self._pytest(related, self.cwd)
+            rest = await self._pytest(_merged(new, related, self.cwd), self.cwd)
         else:
             async with base._lock:  # the snapshot holds the new tests meanwhile
-                before, rest = await self._rest(base, new, related, now)
-        if now is not None:
-            self._new_before(now, before, new)
-        if rest is not None:
-            await self._related(rest)
+                before, rest = await self._runs(base, new, related)
+        shared = self._new_cases(rest, new) if related else list(rest.cases)
+        if new and rest.cases and not shared:  # pytest leaves them out of a wider target
+            now = await self._pytest(new, self.cwd)
+            if not now.cases and now.code != 0:
+                self._no_result("New tests", now)
+            shared = list(now.cases)
+            self._new_now(now, shared, before)
+        elif shared:
+            self._new_now(rest, shared, before)
+        if related or not shared:
+            await self._related(rest, set(shared))
         await self._changed_files()
         return self._result(started)
 
     # -- the runs -----------------------------------------------------------------
 
-    async def _rest(
-        self, base: Baseline, new: list[str], related: list[str], now: Outcome | None
-    ) -> tuple[Outcome | None, Outcome | None]:
-        """The new tests on the original code and the related tests on the change."""
-        place = await self._snapshot_place(base) if new else None
+    async def _runs(
+        self, base: Baseline, new: list[str], related: list[str]
+    ) -> tuple[Outcome | None, Outcome]:
+        """The new tests on the original code, and all tests on the change in one process."""
+        targets = _merged(new, related, self.cwd)
+        if not new:
+            return None, await self._pytest(targets, self.cwd)
+        if not _room():
+            rest = await self._pytest(targets, self.cwd)
+            return await self._before(base, new), rest
+        together: list[ProcessRun] = []
+        first = asyncio.ensure_future(self._before(base, new, together))
+        second = asyncio.ensure_future(self._pytest(targets, self.cwd, None, together))
+        try:
+            before, rest = await asyncio.gather(first, second)
+        except BaseException:
+            for task in (first, second):
+                task.cancel()
+            await asyncio.gather(first, second, return_exceptions=True)
+            raise
+        if before is not None and before.stopped:
+            before = await self._before(base, new)
+        return before, rest
+
+    async def _before(
+        self, base: Baseline, new: list[str], together: list[ProcessRun] | None = None
+    ) -> Outcome | None:
+        """The new tests, laid over the original code. None: there is no such place."""
+        place = await self._snapshot_place(base)
         if place is None:
-            return None, await self._pytest(related, self.cwd) if related else None
+            return None
         tree, there, env = place
         undo: dict[Path, bytes | None] = {}
         laying = asyncio.ensure_future(asyncio.to_thread(self._lay_tests, base, tree, new, undo))
         try:
             await asyncio.shield(laying)
-            if not related:
-                return await self._on_original(new, there, env), None
-            if not _room(now):
-                before = await self._on_original(new, there, env)
-                return before, await self._pytest(related, self.cwd)
-            together: list[ProcessRun] = []
-            first = asyncio.ensure_future(self._on_original(new, there, env, together))
-            second = asyncio.ensure_future(self._pytest(related, self.cwd, None, together))
-            try:
-                before, rest = await asyncio.gather(first, second)
-            except BaseException:
-                for task in (first, second):
-                    task.cancel()
-                await asyncio.gather(first, second, return_exceptions=True)
-                raise
-            if before.stopped:
-                before = await self._on_original(new, there, env)
-            return before, rest
+            return await self._on_original(new, there, env, together)
         finally:
             await _finish(self._restore(laying, undo))
 
@@ -442,6 +454,8 @@ class _Check:
             source, dest = base.root / name, tree / name
             if not source.is_file():
                 continue  # a deleted test stays: it is not among the new ones
+            if _inside(dest, tree) is None:
+                continue  # a link that leads out of the snapshot
             with contextlib.suppress(OSError):
                 undo[dest] = dest.read_bytes() if dest.is_file() else None
                 dest.parent.mkdir(parents=True, exist_ok=True)
@@ -477,22 +491,48 @@ class _Check:
         more = f" (+{len(cases) - SHOWN} more)" if len(cases) > SHOWN else ""
         return ", ".join(ids) + more
 
-    def _new_now(self, now: Outcome) -> bool:
-        """Report the new tests on the change; False when the check ends here."""
-        took = f"({now.seconds:.1f} s)"
-        if now.code is None:
-            self.lines.append(f"New tests: stopped at the time limit {took}.")
-        elif now.bad or now.code != 0:
-            what = now.count() if now.cases else f"pytest ended with exit code {now.code}"
-            self.lines.append(f"New tests on your change: {what} {took}. Nothing else was run.")
-        else:
-            self.lines.append(f"New tests on your change: {now.count()} {took}.")
-            return True
-        self.failed = True
-        self.tails.append(("new tests", now.text))
-        return False
+    def _new_cases(self, run: Outcome, new: list[str]) -> list[tuple[str, str]]:
+        """The cases of ``run`` that belong to the new tests."""
+        base = self.ctx.original
+        if base is None or not new:
+            return []
+        wanted = []
+        for target in new:
+            file, sep, rest = target.partition("::")
+            rel = _inside(self.cwd / file, base.root)
+            if rel is not None:
+                wanted.append(rel.as_posix() + sep + rest)
+        out = []
+        for case in run.cases:
+            i = self._id(case)
+            # a file that does not load is reported as such, not by its tests
+            if any(i == w or i.startswith((f"{w}::", f"{w}[", f"{w}/")) for w in wanted) or any(
+                w.startswith(f"{i}::") for w in wanted
+            ):
+                out.append(case)
+        return out
 
-    def _new_before(self, now: Outcome, before: Outcome | None, new: list[str]) -> None:
+    def _new_now(self, run: Outcome, cases: list[tuple[str, str]], before: Outcome | None) -> None:
+        if not cases:
+            return
+        self.lines.append(f"New tests on your change: {run.of(cases)}.")
+        if any(run.cases[c] == "bad" for c in cases):
+            self.failed = True
+            self.tails.append(("tests on your change", run.text))
+        passed = [c for c in cases if run.cases[c] == "ok"]
+        if passed:
+            self._new_before(passed, before)
+
+    def _no_result(self, label: str, run: Outcome) -> None:
+        self.failed = True
+        took = f"({run.seconds:.1f} s)"
+        if run.code is None:
+            self.lines.append(f"{label}: stopped at the time limit {took}.")
+        else:
+            self.lines.append(f"{label}: pytest ended with exit code {run.code} {took}.")
+        self.tails.append((label.lower(), run.text))
+
+    def _new_before(self, passed: list[tuple[str, str]], before: Outcome | None) -> None:
         label = "New tests on the original code"
         if before is None:
             self.lines.append(f"{label}: not run (no snapshot of the original code).")
@@ -501,7 +541,6 @@ class _Check:
         if before.code is None:
             self.lines.append(f"{label}: no result within the time limit.")
             return
-        passed = [k for k, v in now.cases.items() if v == "ok"]
         there = {k: before.cases.get(k, "missing") for k in passed}
         caught = [k for k in passed if there[k] == "bad"]
         missing = [k for k in passed if there[k] == "missing"]
@@ -523,10 +562,10 @@ class _Check:
             self.lines.append(
                 f"{label}: all pass there too, so none of them shows the change {took}."
             )
-        elif added := [k for k in same if self._is_added(k, new)]:
+        elif added := [k for k in same if self._is_added(k)]:
             self.lines.append(f"  added, but pass there too: {self._names(added)}")
 
-    def _is_added(self, case: tuple[str, str], new: list[str]) -> bool:
+    def _is_added(self, case: tuple[str, str]) -> bool:
         """A test function that its file did not have when the session started."""
         base = self.original
         path = self._id(case).split("::", 1)[0]
@@ -538,22 +577,16 @@ class _Check:
             return True
         return case[1].split("[", 1)[0] not in {n for pair in _DEF.findall(old) for n in pair}
 
-    async def _related(self, rest: Outcome) -> None:
-        took = f"({rest.seconds:.1f} s)"
-        if rest.code is None:
-            self.failed = True
-            self.lines.append(f"Related tests: stopped at the time limit {took}.")
-            self.tails.append(("related tests", rest.text))
+    async def _related(self, rest: Outcome, new: set[tuple[str, str]]) -> None:
+        """``new``: the cases of the new tests in the same run, reported already."""
+        if rest.code is None or (not rest.cases and rest.code != 0):
+            self._no_result("Tests on your change", rest)
             return
-        if not rest.cases and rest.code != 0:
-            self.failed = True
-            self.lines.append(f"Related tests: pytest ended with exit code {rest.code} {took}.")
-            self.tails.append(("related tests", rest.text))
+        label = "All tests on your change" if new else "Related tests on your change"
+        self.lines.append(f"{label}: {rest.count()} ({rest.seconds:.1f} s).")
+        ids = {self._id(c): c for c in rest.bad if c not in new}
+        if not ids:
             return
-        self.lines.append(f"Related tests on your change: {rest.count()} {took}.")
-        if not rest.bad:
-            return
-        ids = {self._id(c): c for c in rest.bad}
         nodes = {i: c for i, c in ids.items() if ".py" in i}
         old = await self._statuses(dict(list(nodes.items())[:MAX_IDS]))
         # not known to fail before: two runs may have disturbed each other, ask again alone
@@ -578,8 +611,8 @@ class _Check:
         self._list("  failing, original result unknown", open_)
         self.failed = self.failed or bool(suspects)
         self.unknown = bool(open_)
-        if suspects or open_:
-            self.tails.append(("related tests", rest.text))
+        if (suspects or open_) and not self.tails:
+            self.tails.append(("tests on your change", rest.text))
 
     def _plain_options(self) -> list[str]:
         """For runs that name their tests: without the options that select tests."""
@@ -696,15 +729,36 @@ async def _finish(work: Any) -> None:
         raise cancelled
 
 
-def _room(first: Outcome | None) -> bool:
-    """May two test runs go side by side? Only small ones, with memory and cores to spare."""
-    if (os.cpu_count() or 1) < 3:
-        return False
+def _merged(new: list[str], related: list[str], cwd: Path) -> list[str]:
+    """All targets once: a test named twice (its id and its directory) would run twice."""
+
+    def place(target: str) -> tuple[Path, str]:
+        file, _, rest = target.partition("::")
+        return Path(os.path.normpath(cwd / file)), rest
+
+    out: list[str] = []
+    todo = list(dict.fromkeys([*new, *related]))
+    for i, target in enumerate(todo):
+        file, rest = place(target)
+        for j, other in enumerate(todo):
+            wide, inner = place(other)
+            if i == j or (wide == file and inner == rest and i < j):
+                continue
+            if file == wide:
+                if not inner or rest == inner or rest.startswith((f"{inner}::", f"{inner}[")):
+                    break
+            elif not inner and wide in file.parents:
+                break
+        else:
+            out.append(target)
+    return out
+
+
+def _room() -> bool:
+    """May two test runs go side by side? With memory and cores to spare; two that turn out
+    large are stopped at TOGETHER_MB and run one after the other."""
     free = available_mb()
-    if free is None or free < FREE_MB:
-        return False
-    # a run too short to be sampled is small
-    return first is None or first.peak_mb is None or first.peak_mb <= ONE_RUN_MB
+    return (os.cpu_count() or 1) >= 3 and free is not None and free >= FREE_MB
 
 
 def _put_back(undo: dict[Path, bytes | None]) -> None:

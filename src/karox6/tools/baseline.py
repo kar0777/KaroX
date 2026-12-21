@@ -21,7 +21,6 @@ import re
 import shlex
 import shutil
 import subprocess
-import tarfile
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
@@ -272,6 +271,11 @@ class Baseline:
             return None
         root = Path(top.stdout.decode("utf-8", "replace").strip())
         stash = _git(root, "stash", "create")  # a commit of the dirty tree; empty when clean
+        if stash is not None and stash.returncode != 0:
+            # it refuses while only the files' times differ from the index (a fresh copy, a
+            # container image); `git status` brings the index up to date
+            _git(root, "status", "--porcelain", "-uno")
+            stash = _git(root, "stash", "create")
         if stash is None or stash.returncode != 0:
             return None  # HEAD would silently drop edits present at the start: no check
         rev = stash.stdout.decode().strip()
@@ -760,34 +764,37 @@ class Baseline:
         if self.tree is not None or self.broken:
             return self.tree
         tree = self.session_dir / "baseline" / "tree"
-        archive = tree.parent / "tree.tar"
+        index = tree.parent / "index"
         try:
             if tree.exists():
                 shutil.rmtree(tree)
             tree.mkdir(parents=True)
-            with archive.open("wb") as fh:
+            # not `git archive`: it leaves out what .gitattributes marks export-ignore,
+            # often the tests
+            for args in (
+                ["read-tree", self.rev],
+                ["checkout-index", "-a", "-q", f"--prefix={tree.as_posix()}/"],
+            ):
                 done = subprocess.run(
-                    ["git", "archive", "--format=tar", self.rev],
+                    ["git", *args],
                     cwd=self.root,
-                    stdout=fh,
-                    stderr=subprocess.DEVNULL,
+                    env={**os.environ, "GIT_INDEX_FILE": str(index)},
+                    capture_output=True,
                     stdin=subprocess.DEVNULL,
                     timeout=120,
                     check=False,
                 )
-            if done.returncode != 0:
-                raise OSError("git archive failed")
-            with tarfile.open(archive) as tar:
-                tar.extractall(tree, filter="data")
+                if done.returncode != 0:
+                    raise OSError(f"git {args[0]} failed")
             self._copy_ignored(tree)
-        except (OSError, subprocess.TimeoutExpired, tarfile.TarError):
+        except (OSError, subprocess.TimeoutExpired):
             self.broken = True
             with contextlib.suppress(OSError):
                 shutil.rmtree(tree)
             return None
         finally:
             with contextlib.suppress(OSError):
-                archive.unlink()
+                index.unlink()
         self.tree = tree
         return tree
 

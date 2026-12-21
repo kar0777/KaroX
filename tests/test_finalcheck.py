@@ -10,9 +10,9 @@ from pathlib import Path
 import pytest
 
 from karox6.core.prompt import BASE_PROMPT, FINAL_CHECK_PROMPT
-from karox6.tools import finalcheck, memuse
+from karox6.tools import baseline, finalcheck, memuse
 from karox6.tools.baseline import Baseline
-from karox6.tools.finalcheck import PYTHON_CMD, FinalCheckTool, Outcome
+from karox6.tools.finalcheck import PYTHON_CMD, FinalCheckTool
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -67,14 +67,14 @@ def fix(ws, lib=FIXED, tests=TESTS + NEW):
 
 @pytest.mark.parametrize("room", [True, False])
 def test_a_good_change_passes_in_one_call(ctx, repo, monkeypatch, room):
-    monkeypatch.setattr(finalcheck, "_room", lambda _now: room)
+    monkeypatch.setattr(finalcheck, "_room", lambda: room)
     fix(repo)
     out = check(ctx, new_tests=["tests/test_lib.py::test_sub"], related_tests=["tests"])
     text = out.content
     assert "New tests on your change: 1 passed" in text
     assert "1 fail there, so they show the change" in text
     assert "tests/test_lib.py::test_sub" in text
-    assert "Related tests on your change: 1 failed, 2 passed" in text
+    assert "All tests on your change: 1 failed, 2 passed" in text
     assert "also failed on the original code: tests/test_lib.py::test_old_bug" in text
     assert " M lib.py" in text
     assert "[final_check: passed" in text
@@ -84,14 +84,14 @@ def test_a_good_change_passes_in_one_call(ctx, repo, monkeypatch, room):
     assert (ctx.original.tree / "tests" / "test_lib.py").read_text() == TESTS
 
 
-def test_new_tests_that_fail_end_the_check(ctx, repo):
+def test_new_tests_that_fail(ctx, repo):
     fix(repo, lib=LIB)
     out = check(ctx, new_tests=["tests/test_lib.py::test_sub"], related_tests=["tests"])
     assert "New tests on your change: 1 failed" in out.content
-    assert "Nothing else was run" in out.content
     assert "assert -2 == 2" in out.content
     assert "[final_check: FAILED" in out.content
-    assert "Related tests" not in out.content
+    assert "on the original code: tests/test_lib.py::test_old_bug" in out.content
+    assert out.content.count("Output of the") == 1
 
 
 def test_a_regression_is_told_from_an_old_failure(ctx, repo):
@@ -101,7 +101,7 @@ def test_a_regression_is_told_from_an_old_failure(ctx, repo):
     assert "your change broke them: tests/test_lib.py::test_add" in text
     assert "also failed on the original code: tests/test_lib.py::test_old_bug" in text
     assert "[final_check: FAILED" in text
-    assert "Output of the related tests" in text
+    assert "Output of the tests on your change" in text
 
 
 def test_a_new_test_that_passes_without_the_change_is_named(ctx, repo):
@@ -150,7 +150,7 @@ def test_without_a_repository(ctx):
     (ctx.workspace / "test_x.py").write_text("def test_x():\n    pass\n")
     out = check(ctx, new_tests=["test_x.py"], related_tests=["test_x.py"])
     assert "not run (no snapshot of the original code)" in out.content
-    assert "Related tests on your change: 1 passed" in out.content
+    assert "All tests on your change: 1 passed" in out.content
 
 
 def test_the_time_limit_stops_the_run(ctx, repo, monkeypatch):
@@ -163,7 +163,7 @@ def test_the_time_limit_stops_the_run(ctx, repo, monkeypatch):
 
 
 def test_too_much_memory_side_by_side_runs_in_turn(ctx, repo, monkeypatch):
-    monkeypatch.setattr(finalcheck, "_room", lambda _now: True)
+    monkeypatch.setattr(finalcheck, "_room", lambda: True)
     monkeypatch.setattr(finalcheck, "SAMPLE_S", 0.05)
     monkeypatch.setattr(finalcheck, "tree_rss_mb", lambda _pid: 1000)
     fix(repo)
@@ -172,18 +172,54 @@ def test_too_much_memory_side_by_side_runs_in_turn(ctx, repo, monkeypatch):
     assert "[final_check: passed" in out.content
 
 
-def test_room_needs_small_runs_and_free_memory(monkeypatch):
+def test_room_needs_cores_and_free_memory(monkeypatch):
     monkeypatch.setattr(finalcheck.os, "cpu_count", lambda: 4)
-    monkeypatch.setattr(finalcheck, "available_mb", lambda: 8000)
-    assert finalcheck._room(Outcome(peak_mb=100))
-    assert not finalcheck._room(Outcome(peak_mb=900))
-    monkeypatch.setattr(finalcheck, "available_mb", lambda: 1000)
-    assert not finalcheck._room(Outcome(peak_mb=100))
-    monkeypatch.setattr(finalcheck, "available_mb", lambda: None)
-    assert not finalcheck._room(Outcome(peak_mb=100))
+    for free, room in ((8000, True), (1000, False), (None, False)):
+        monkeypatch.setattr(finalcheck, "available_mb", lambda free=free: free)
+        assert finalcheck._room() is room
     monkeypatch.setattr(finalcheck.os, "cpu_count", lambda: 2)
     monkeypatch.setattr(finalcheck, "available_mb", lambda: 8000)
-    assert not finalcheck._room(Outcome(peak_mb=100))
+    assert not finalcheck._room()
+
+
+@pytest.mark.parametrize(
+    ("new", "related", "want"),
+    [
+        (["tests/a.py::t"], ["tests"], ["tests"]),
+        (["tests/a.py::t"], ["tests/a.py"], ["tests/a.py"]),
+        (["tests/a.py"], ["tests/a.py::t", "tests/b.py"], ["tests/a.py", "tests/b.py"]),
+        (["tests/a.py::t"], ["tests/a.py::tt"], ["tests/a.py::t", "tests/a.py::tt"]),
+        (["a.py::T::t"], ["./a.py::T"], ["./a.py::T"]),
+        (["a.py"], ["a.py", "./a.py"], ["a.py"]),
+        (["t/a.py"], ["."], ["."]),
+        (["x/a.py"], ["y"], ["x/a.py", "y"]),
+    ],
+)
+def test_no_test_is_named_twice(tmp_path, new, related, want):
+    assert finalcheck._merged(new, related, tmp_path) == want
+
+
+def test_all_tests_on_the_change_share_one_run(ctx, repo, monkeypatch):
+    real, seen = finalcheck._Check._pytest, []
+
+    async def spy(self, targets, cwd, *args, **kwargs):
+        seen.append((list(targets), cwd == self.cwd))
+        return await real(self, targets, cwd, *args, **kwargs)
+
+    monkeypatch.setattr(finalcheck._Check, "_pytest", spy)
+    fix(repo, tests=TESTS.partition("\n\n\ndef test_old")[0] + NEW)
+    out = check(ctx, new_tests=["tests/test_lib.py::test_sub"], related_tests=["tests"])
+    assert "[final_check: passed" in out.content
+    assert sorted(seen, key=str) == [(["tests"], True), (["tests/test_lib.py::test_sub"], False)]
+
+
+def test_new_tests_a_wider_target_leaves_out(ctx, repo):
+    """pytest collects tests/check_*.py only when the file is named."""
+    (repo / "lib.py").write_text(FIXED)
+    (repo / "tests" / "check_sub.py").write_text(NEW.lstrip())
+    out = check(ctx, new_tests=["tests/check_sub.py"], related_tests=["tests"])
+    assert "New tests on your change: 1 passed" in out.content
+    assert "1 fail there" in out.content
 
 
 @pytest.mark.parametrize(
@@ -444,7 +480,7 @@ def test_a_cancel_while_the_tests_are_laid_restores_the_snapshot(ctx, repo, monk
 
 
 def test_a_run_going_on_alone_is_not_stopped_for_memory(ctx, repo, monkeypatch):
-    monkeypatch.setattr(finalcheck, "_room", lambda _now: True)
+    monkeypatch.setattr(finalcheck, "_room", lambda: True)
     monkeypatch.setattr(finalcheck, "SAMPLE_S", 0.05)
     monkeypatch.setattr(finalcheck, "tree_rss_mb", lambda _pid: 1000)
     monkeypatch.setattr(finalcheck.ProcessRun, "active", property(lambda self: False))
@@ -465,3 +501,43 @@ def test_the_memory_limit_of_the_own_group(tmp_path):
         "memory/docker/memory.limit_in_bytes",
         "memory/memory.limit_in_bytes",
     ]
+
+
+def test_a_snapshot_when_only_file_times_changed(ctx, repo, monkeypatch):
+    """`git stash create` refuses in a fresh container until the index is refreshed."""
+    real, calls = baseline._git, []
+
+    def git_(root, *args, **kwargs):
+        calls.append(args[0])
+        done = real(root, *args, **kwargs)
+        if args[0] == "stash" and "status" not in calls:
+            done.returncode = 1
+        return done
+
+    monkeypatch.setattr(baseline, "_git", git_)
+    assert Baseline.snapshot(repo, ctx.session_dir, ctx.shell) is not None
+
+
+def test_the_snapshot_has_files_left_out_of_archives(ctx, repo):
+    (repo / ".gitattributes").write_text("tests export-ignore\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "attributes")
+    ctx.original = Baseline.snapshot(repo, ctx.session_dir, ctx.shell)
+    fix(repo)
+    out = check(ctx, new_tests=["tests/test_lib.py::test_sub"], related_tests=["tests"])
+    assert "1 fail there" in out.content
+    assert "also failed on the original code: tests/test_lib.py::test_old_bug" in out.content
+
+
+@pytest.mark.skipif(os.name == "nt", reason="links need a privilege on Windows")
+def test_the_snapshot_never_writes_through_a_link(ctx, repo):
+    outside = ctx.session_dir.parent / "outside"
+    outside.mkdir()
+    (outside / "test_far.py").write_text("def test_far():\n    pass\n")
+    (repo / "tests" / "far").symlink_to(outside)
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "link")
+    ctx.original = Baseline.snapshot(repo, ctx.session_dir, ctx.shell)
+    (repo / "tests" / "far" / "test_far.py").write_text("def test_far():\n    assert 1\n")
+    check(ctx, new_tests=["tests/far/test_far.py"], related_tests=["tests/test_lib.py"])
+    assert (outside / "test_far.py").read_text() == "def test_far():\n    assert 1\n"
