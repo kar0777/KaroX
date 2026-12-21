@@ -315,6 +315,8 @@ class ShellTool:
                 "Use job_output to read more output or wait for it, job_kill to stop it.]"
                 f"{silence_note(run)}"
             )
+            if ctx.test_clock is not None:
+                marker += ctx.test_clock.background_note(command, run.elapsed_s, cwd)
             if hung is not None:
                 marker += hang_note(hung)
             meta = {"job_id": job.id, "timed_out": True}

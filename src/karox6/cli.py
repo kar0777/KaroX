@@ -467,6 +467,18 @@ def _add_session_args(p: argparse.ArgumentParser, settings: dict[str, Any] | Non
         "wait early when one test hangs (experimental)",
     )
     p.add_argument(
+        "--test-clock",
+        action="store_true",
+        help="time test commands, keep the times per project and say how long slow runs "
+        "take (experimental)",
+    )
+    p.add_argument(
+        "--syntax-check",
+        action="store_true",
+        help="after an edit, say when a Python, JSON or TOML file that parsed no longer "
+        "does (experimental)",
+    )
+    p.add_argument(
         "--copy-notes",
         action="store_true",
         help="after an edit, list other places that still hold the replaced code (experimental)",
@@ -1227,6 +1239,8 @@ def _session_config(
         copy_notes=args.copy_notes,
         baseline_check=args.baseline_check,
         test_watch=args.test_watch,
+        test_clock=args.test_clock,
+        syntax_check=args.syntax_check,
         command_wait_cap_s=_positive(args.command_wait_cap),
         wrap_up_steps=_positive(args.wrap_up_steps),
         deadline_notice_s=_positive(args.deadline_notice),

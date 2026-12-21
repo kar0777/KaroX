@@ -17,6 +17,7 @@ if TYPE_CHECKING:
     from karox6.tools.files import FileTracker
     from karox6.tools.jobs import JobManager
     from karox6.tools.shell import ShellInfo
+    from karox6.tools.testclock import TestClock
     from karox6.tools.testwatch import PytestWatch
 
 
@@ -61,6 +62,8 @@ class ToolContext:
     reported_copies: set[str] = field(default_factory=set)  # places already listed
     baseline: Baseline | None = None  # failing tests re-run on the original code
     test_watch: PytestWatch | None = None  # which test a pytest run is in
+    test_clock: TestClock | None = None  # how long test commands take
+    syntax_check: bool = False  # edits say when they break a file's syntax
 
     def wait_cap_s(self, wanted_s: float) -> float:
         """``wanted_s`` cut to the time left in the run (never longer than asked)."""

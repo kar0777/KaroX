@@ -41,9 +41,13 @@ async def finished_notes(
     """(text to append, whether the baseline check contributed). ``output`` is the whole
     output; ``visible`` the part the model sees in this answer (an error shown there is not
     repeated), the whole output when None."""
-    if run.tests_noted:  # the shell answer and a later job_output: one note
-        return "", False
     notes = ""
+    if ctx.test_clock is not None and not run.clocked and not run.active:
+        run.clocked = True
+        if not run.killed:  # a killed run's time says nothing about the suite
+            notes += ctx.test_clock.finished_note(command, run.run_s, cwd)
+    if run.tests_noted:  # the shell answer and a later job_output: one note
+        return notes, False
     reports: list[RunReport] = []
     watch = run.watch if ctx.test_watch is not None else None
     if ctx.test_watch is not None and watch is not None:

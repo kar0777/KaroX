@@ -235,6 +235,8 @@ def _timing(job: Job, ctx: ToolContext) -> str:
     if ctx.deadline is not None:
         left = max(int(ctx.deadline - time.monotonic()), 0)
         note += f"; {left} s left in this run"
+    if ctx.test_clock is not None:
+        note += ctx.test_clock.running_hint(job.run.command, job.run.cwd)
     return note
 
 

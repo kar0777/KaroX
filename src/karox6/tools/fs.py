@@ -21,6 +21,7 @@ from karox6.core.messages import IMAGE_MAX_BYTES, IMAGE_TYPES
 from karox6.tools.atomic import write_atomic
 from karox6.tools.base import ToolContext, ToolResult
 from karox6.tools.clones import TIME_BUDGET_S, copies_note, find_copies
+from karox6.tools.syntaxcheck import syntax_note
 
 READ_LIMIT = 2000
 READ_MAX_LINE = 2000
@@ -249,6 +250,7 @@ class WriteTool:
         if path.is_dir():
             return ToolResult(f"Error: {shown} is a directory.", is_error=True)
         existed = path.exists()
+        old = b""
         if existed:
             stale = ctx.files.check_fresh(path)
             if stale:
@@ -266,8 +268,13 @@ class WriteTool:
         ctx.files.record_write(path)
         lines = content.count("\n") + (0 if content.endswith("\n") or not content else 1)
         verb = "Updated" if existed else "Created"
+        broke = ""
+        if ctx.syntax_check:
+            before = old.decode("utf-8", "replace") if existed else None
+            broke = syntax_note(path, before, content, shown)
         return ToolResult(
-            f"{verb} {shown} ({lines} lines).{_outside_note(ctx, path)}", meta={"path": str(path)}
+            f"{verb} {shown} ({lines} lines).{_outside_note(ctx, path)}{broke}",
+            meta={"path": str(path)},
         )
 
 
@@ -371,6 +378,8 @@ class EditTool:
             _shown_text(changed_snippet(text, updated.replace("\r\n", "\n"))) if count == 1 else ""
         )
         copies = await _copies_note(ctx, path, old_n, new_n) if ctx.copy_notes else ""
+        if ctx.syntax_check:
+            copies += syntax_note(path, text, updated.replace("\r\n", "\n"), shown)
         meta: dict[str, Any] = {"path": str(path), "match": how}
         if count == 1 and how == "exactly":
             # 1-based line where the replaced text began (the chat numbers its preview)

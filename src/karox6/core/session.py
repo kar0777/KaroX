@@ -101,6 +101,7 @@ from karox6.tools.files import FileTracker, _git_dirty
 from karox6.tools.jobs import JobManager
 from karox6.tools.registry import build_tools, tool_specs
 from karox6.tools.shell import ShellInfo, detect_shell
+from karox6.tools.testclock import TestClock
 from karox6.tools.testwatch import PytestWatch
 
 GENERIC_TOOL_CAP = 60_000
@@ -227,6 +228,7 @@ class Session:
         self._baseline: Baseline | None = None
         self._baseline_taken = False
         self._test_watch: PytestWatch | None = None
+        self._test_clock: TestClock | None = None
         self.guard = LoopGuard(hard_stop=config.loop_hard_stop)
         self.approver = approver
         append = config.system_append
@@ -315,6 +317,7 @@ class Session:
             deadline=self._deadline,
             copy_notes=self.config.copy_notes,
             command_wait_cap_s=self.config.command_wait_cap_s,
+            syntax_check=self.config.syntax_check,
         )
         if self.config.baseline_check and not self._baseline_taken:
             self._baseline_taken = True  # the code as the session found it, once
@@ -325,6 +328,9 @@ class Session:
         if self.config.test_watch and self._test_watch is None:
             self._test_watch = PytestWatch.create(self.store.dir)
         ctx.test_watch = self._test_watch
+        if self.config.test_clock and self._test_clock is None:
+            self._test_clock = TestClock.create(self.config.home, self.workspace)
+        ctx.test_clock = self._test_clock
         emit(
             ev.RunStarted(
                 session_id=self.session_id,

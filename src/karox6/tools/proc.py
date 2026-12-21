@@ -71,7 +71,10 @@ class ProcessRun:
         self.watch: Path | None = None  # test watch file (testwatch.py)
         self.watch_reported: dict[tuple[str, float], float] = {}  # hangs a wait came back for
         self.tests_noted = False  # its finished test run got KaroX's note already
+        self.clocked = False  # its time went to the test clock
         self.started = time.monotonic()
+        self.exit_seen: float | None = None  # monotonic time the exit was observed
+        self.eof_seen: float | None = None  # monotonic time the output pipe closed
         self.total_bytes = 0
         self.last_output: float | None = None  # monotonic time of the latest output byte
         self.head = bytearray()
@@ -110,6 +113,7 @@ class ProcessRun:
             while True:
                 chunk = await stream.read(65536)
                 if not chunk:
+                    self.eof_seen = time.monotonic()
                     break
                 self.total_bytes += len(chunk)
                 self.last_output = time.monotonic()
@@ -137,6 +141,19 @@ class ProcessRun:
     @property
     def elapsed_s(self) -> float:
         return time.monotonic() - self.started
+
+    @property
+    def run_s(self) -> float:
+        """How long the command ran: until both its exit and the end of its output (a
+        `pytest &` child holds the output after the shell exits; `exec >file` closes it
+        before the work ends). An exit nobody watched counts from the latest output."""
+        if self.exit_seen is not None and self.eof_seen is not None:
+            end = max(self.exit_seen, self.eof_seen)
+        elif self.proc.returncode is not None and self.eof_seen is not None:
+            end = max(self.eof_seen, self.last_output or self.eof_seen)
+        else:
+            end = time.monotonic()
+        return end - self.started
 
     @property
     def silent_s(self) -> float:
@@ -185,6 +202,8 @@ class ProcessRun:
         while (code := self.proc.returncode) is None:
             await asyncio.sleep(delay)
             delay = min(delay * 2, 0.05)
+        if self.exit_seen is None:
+            self.exit_seen = time.monotonic()
         return code
 
     def _release(self) -> None:
