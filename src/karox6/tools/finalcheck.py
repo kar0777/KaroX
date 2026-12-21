@@ -24,7 +24,7 @@ from typing import Any
 
 from karox6.context.spill import limit_output
 from karox6.tools.base import ToolContext, ToolResult
-from karox6.tools.baseline import Baseline, _git, _inside, pytest_options
+from karox6.tools.baseline import DROP_OPTIONS, TAKES_VALUE, Baseline, _git, _inside
 from karox6.tools.memuse import available_mb, tree_rss_mb
 from karox6.tools.proc import ProcessRun
 from karox6.tools.shell import shell_env
@@ -47,7 +47,8 @@ _LAUNCHER = (
 PYTHON_CMD = re.compile(rf"(?:{_LAUNCHER})?{_PYTHON}")
 _INTERPRETER_FILE = re.compile(r"(?:python|pypy)[\w.]*", re.I)
 _TEST_FILE = re.compile(r"(?:test_.*|.*_test|tests|conftest)\.py")
-_NOT_FOUND = re.compile(r"^ERROR: (?:not found: |found no collectors for )(.+)$", re.M)
+# the second: the file is there but does not import
+_NOT_FOUND = re.compile(r"^ERROR: (not found:|found no collectors for) (.+)$", re.M)
 _SUMMARY = re.compile(r"^=* ?((?:\d+ [a-z]+(?:, )?)+ in [\d.]+s.*?|no tests ran.*?) ?=*$", re.M)
 _CANNOT_LOAD = re.compile(r"^E\s+(\w*(?:Error|Exception)\b.*)$", re.M)
 _DEF = re.compile(r"^\s*(?:async\s+)?def\s+(\w+)|^class\s+(\w+)", re.M)
@@ -55,20 +56,21 @@ _DEF = re.compile(r"^\s*(?:async\s+)?def\s+(\w+)|^class\s+(\w+)", re.M)
 
 @dataclass(slots=True)
 class Outcome:
-    """One pytest run: ``cases`` maps (classname, name) to ok | bad | skip."""
+    """One pytest run: ``cases`` maps test ids to ok | bad | skip. An id is the path from
+    the repository top level and the test name; of a file that does not load, its path."""
 
     seconds: float = 0.0
     code: int | None = None  # None: stopped at the time limit
     text: str = ""
-    cases: dict[tuple[str, str], str] = field(default_factory=dict)
+    cases: dict[str, str] = field(default_factory=dict)
     peak_mb: int | None = None
     stopped: bool = False  # by KaroX, to free memory: runs again later
 
     @property
-    def bad(self) -> list[tuple[str, str]]:
+    def bad(self) -> list[str]:
         return [k for k, v in self.cases.items() if v == "bad"]
 
-    def of(self, cases: Sequence[tuple[str, str]]) -> str:
+    def of(self, cases: Sequence[str]) -> str:
         kinds = [self.cases[c] for c in cases]
         names = (("ok", "passed"), ("bad", "failed"), ("skip", "skipped"))
         return ", ".join(f"{kinds.count(k)} {name}" for k, name in names if k in kinds)
@@ -150,16 +152,16 @@ class FinalCheckTool:
         related = _targets(args.get("related_tests"))
         if not new and not related:
             return ToolResult("Error: give new_tests, related_tests or both.", is_error=True)
-        python = _interpreter(str(args.get("python") or "python").strip(), ctx)
+        cwd = ctx.resolve(str(args.get("workdir") or "."))
+        if not cwd.is_dir():
+            return ToolResult(f"Error: no such directory: {cwd}", is_error=True)
+        python = _interpreter(str(args.get("python") or "python").strip(), ctx, cwd)
         if python is None:
             return ToolResult(
                 "Error: python must name an interpreter, e.g. `python`, `.venv/bin/python` or "
                 "`uv run python`; run anything else with the shell tool.",
                 is_error=True,
             )
-        cwd = ctx.resolve(str(args.get("workdir") or "."))
-        if not cwd.is_dir():
-            return ToolResult(f"Error: no such directory: {cwd}", is_error=True)
         extra = _all_results(_targets(args.get("pytest_args")))
         budget = ctx.wait_cap_s(float(max(10, int(args.get("timeout") or TIMEOUT_S))))
         check = _Check(ctx, python, extra, cwd, time.monotonic() + budget)
@@ -172,11 +174,11 @@ def _targets(raw: Any) -> list[str]:
     return [t for item in raw or [] if (t := str(item).strip())]
 
 
-def _interpreter(python: str, ctx: ToolContext) -> list[str] | None:
+def _interpreter(python: str, ctx: ToolContext, cwd: Path) -> list[str] | None:
     """The command's words. A relative path becomes absolute: the snapshot has no .venv."""
-    path = ctx.resolve(python)
-    if _INTERPRETER_FILE.fullmatch(path.name) and path.is_file():
-        return [str(path)]
+    for path in (Path(os.path.normpath(cwd / python)), ctx.resolve(python)):
+        if _INTERPRETER_FILE.fullmatch(path.name) and path.is_file():
+            return [str(path)]
     return python.split() if PYTHON_CMD.fullmatch(python) else None
 
 
@@ -197,12 +199,31 @@ def _all_results(options: list[str]) -> list[str]:
 def _from_here(target: str, cwd: Path, ctx: ToolContext) -> str:
     """An absolute target as a relative one: run in the snapshot it must mean its copy."""
     file, sep, rest = target.partition("::")
+    if not Path(file).is_absolute() and not file.startswith(("/", "~")):
+        return target
     path = ctx.resolve(file)
-    if path != Path(file) and not file.startswith("/"):
-        return target  # relative already
     if _inside(path, ctx.workspace) is None and _inside(path, cwd) is None:
         return target
-    return Path(os.path.relpath(path, cwd)).as_posix() + sep + rest
+    return Path(os.path.relpath(path.resolve(), cwd.resolve())).as_posix() + sep + rest
+
+
+def _plain_options(options: list[str]) -> list[str]:
+    """For runs that name their tests: without the options that select or report tests."""
+    out: list[str] = []
+    kept = value = False  # the last option was kept; it waits for its value
+    for option in options:
+        if value or not option.startswith("-"):
+            if kept and (value or not Path(option).exists()):  # `--reactor none`
+                out.append(option)
+            kept = value = False
+            continue
+        name = option.split("=", 1)[0] if option.startswith("--") else option[:2]
+        attached = "=" in option if option.startswith("--") else len(option) > 2
+        kept = name not in DROP_OPTIONS
+        value = name in TAKES_VALUE and not attached
+        if kept:
+            out.append(option)
+    return out
 
 
 @dataclass(slots=True)
@@ -218,7 +239,6 @@ class _Check:
     unknown: bool = False  # failures whose result on the original code is not known
     runs: int = 0
     direct: str | None = None  # the interpreter itself, for runs in the snapshot
-    places: list[Path] = field(default_factory=list)  # where pytest may put its rootdir
 
     @property
     def original(self) -> Baseline | None:
@@ -228,7 +248,6 @@ class _Check:
     async def run(self, new: list[str], related: list[str]) -> ToolResult:
         started = time.monotonic()
         base = self.original
-        self.places = self._target_dirs([*new, *related])
         if new and base is not None and base._extracting is None:  # while the first run goes
             base._extracting = asyncio.ensure_future(asyncio.to_thread(base._extract))
         before: Outcome | None = None
@@ -237,17 +256,23 @@ class _Check:
         else:
             async with base._lock:  # the snapshot holds the new tests meanwhile
                 before, rest = await self._runs(base, new, related)
-        shared = self._new_cases(rest, new) if related else list(rest.cases)
-        if new and rest.cases and not shared:  # pytest leaves them out of a wider target
-            now = await self._pytest(new, self.cwd)
-            if not now.cases and now.code != 0:
-                self._no_result("New tests", now)
-            shared = list(now.cases)
-            self._new_now(now, shared, before)
-        elif shared:
-            self._new_now(rest, shared, before)
-        if related or not shared:
-            await self._related(rest, set(shared))
+        lost = [t for t in new if not self._cases_of(rest, [t])]
+        extra = None
+        if lost and related and rest.code in (0, 1, 5):
+            # pytest leaves some files out of a wider target (python_files, norecursedirs)
+            extra = await self._pytest(lost, self.cwd)
+            if not extra.cases:
+                self._no_result("New tests", extra)
+        now = {t: rest.cases[t] for t in self._cases_of(rest, new)}
+        if extra is not None:
+            now |= extra.cases
+            self._bad_end(extra)
+        if now:
+            self._new_now(now, (extra if extra and extra.bad else rest).text, before)
+        if extra and extra.cases and rest.code == 5:
+            self.lines.append("Related tests: pytest collected none.")
+        else:
+            await self._related(rest, set(now))
         await self._changed_files()
         return self._result(started)
 
@@ -271,7 +296,7 @@ class _Check:
         except BaseException:
             for task in (first, second):
                 task.cancel()
-            await asyncio.gather(first, second, return_exceptions=True)
+            await _finish(asyncio.gather(first, second, return_exceptions=True))
             raise
         if before is not None and before.stopped:
             before = await self._before(base, new)
@@ -284,12 +309,12 @@ class _Check:
         place = await self._snapshot_place(base)
         if place is None:
             return None
-        tree, there, env = place
+        tree = place[0]
         undo: dict[Path, bytes | None] = {}
         laying = asyncio.ensure_future(asyncio.to_thread(self._lay_tests, base, tree, new, undo))
         try:
             await asyncio.shield(laying)
-            return await self._on_original(new, there, env, together)
+            return await self._on_original(new, place, together)
         finally:
             await _finish(self._restore(laying, undo))
 
@@ -301,14 +326,14 @@ class _Check:
     async def _on_original(
         self,
         targets: Sequence[str],
-        there: Path,
-        env: dict[str, str],
+        place: tuple[Path, Path, dict[str, str]],
         together: list[ProcessRun] | None = None,
         options: list[str] | None = None,
     ) -> Outcome:
         """A run in the snapshot. One target pytest cannot find there (its file does not
         import) ends the whole run: go on without it."""
         assert self.direct is not None
+        tree, there, env = place
         left, text, seconds = list(targets), "", 0.0
         while True:
             out = await self._pytest(
@@ -322,8 +347,8 @@ class _Check:
             )
             out.text = text = text + out.text
             out.seconds = seconds = seconds + out.seconds
-            named = [m.strip().replace("\\", "/") for m in _NOT_FOUND.findall(out.text)]
-            keep = [t for t in left if not any(n.endswith(t.removeprefix("./")) for n in named)]
+            gone = _not_found(out.text, tree)
+            keep = [t for t in left if _node_id(t, there, tree) not in gone]
             if out.code != 4 or not keep or len(keep) == len(left):
                 return out
             left = keep
@@ -388,7 +413,8 @@ class _Check:
         out.seconds = time.monotonic() - started
         out.text, _ = run.output_text()
         out.code = None if run.killed else run.returncode
-        out.cases = read_cases(report)
+        for case, state in read_cases(report).items():
+            out.cases[self._id(case, targets)] = state
         with contextlib.suppress(OSError):
             report.unlink()
         return out
@@ -463,65 +489,73 @@ class _Check:
 
     # -- the report -----------------------------------------------------------------
 
-    def _target_dirs(self, targets: list[str]) -> list[Path]:
-        """Directories between the run directory and the targets, from the repository top:
-        a configuration file in one of them moves pytest's rootdir, and the ids, there."""
+    def _id(self, case: tuple[str, str], targets: Sequence[str]) -> str:
+        """JUnit names a case relative to pytest's rootdir, which a configuration file next
+        to the ``targets`` may move: take the file that is one of the targets."""
         base = self.ctx.original
-        out: dict[Path, None] = {}
-        for target in targets if base is not None else ():
-            rel = _inside(self.cwd / target.split("::", 1)[0], base.root) if base else None
-            if rel is not None:
-                out.update(dict.fromkeys([rel, *rel.parents]))
-        return list(out)
+        root = base.root if base is not None else self.cwd
+        here = _inside(self.cwd, root) or Path()
+        wanted = [Path(w.split("::", 1)[0]) for t in targets if (w := _node_id(t, self.cwd, root))]
+        places = [here, *here.parents]
+        for path in wanted:
+            places += [path, *path.parents]
+        dotted, name = case if case[0] else (case[1].replace("/", ".").removesuffix(".py"), "")
+        parts = dotted.split(".")
+        found = ""
+        for k in range(len(parts), 0, -1):
+            for place in dict.fromkeys(places):
+                path = place / ("/".join(parts[:k]) + ".py")
+                if not (root / path).is_file():
+                    continue
+                full = "::".join(p for p in (path.as_posix(), *parts[k:], name) if p)
+                if any(w == path or w in path.parents for w in wanted):
+                    return full
+                found = found or full
+        if not found:  # a file outside the rootdir, named itself: pytest drops its path
+            bare = "::".join(p for p in (case[0].replace(".", "::"), case[1]) if p)
+            nodes = [_node_id(t, self.cwd, root) for t in targets]
+            same = [n for n in nodes if n.partition("::")[2] == bare]
+            found = same[0] if len(same) == 1 else bare
+        return found
 
-    def _id(self, case: tuple[str, str]) -> str:
-        """A repository path and test name; of a file that does not load, its path."""
-        base = self.ctx.original
-        here = _inside(self.cwd, base.root) if base is not None else None
-        if base is not None and here is not None:
-            classname, name = case if case[0] else (case[1].replace("/", "."), "")
-            for place in (here, *self.places):
-                found = base._resolve_case(classname.removesuffix(".py"), name, place)
-                if found:
-                    return found.removesuffix("::")
-        return "::".join(p for p in case if p)
-
-    def _names(self, cases: Sequence[tuple[str, str]]) -> str:
-        ids = [self._id(c) for c in cases[:SHOWN]]
+    def _names(self, cases: Sequence[str]) -> str:
         more = f" (+{len(cases) - SHOWN} more)" if len(cases) > SHOWN else ""
-        return ", ".join(ids) + more
+        return ", ".join(cases[:SHOWN]) + more
 
-    def _new_cases(self, run: Outcome, new: list[str]) -> list[tuple[str, str]]:
-        """The cases of ``run`` that belong to the new tests."""
+    def _cases_of(self, run: Outcome, targets: list[str]) -> list[str]:
+        """The cases of ``run`` that belong to ``targets``."""
         base = self.ctx.original
-        if base is None or not new:
-            return []
-        wanted = []
-        for target in new:
-            file, sep, rest = target.partition("::")
-            rel = _inside(self.cwd / file, base.root)
-            if rel is not None:
-                wanted.append(rel.as_posix() + sep + rest)
-        out = []
-        for case in run.cases:
-            i = self._id(case)
-            # a file that does not load is reported as such, not by its tests
-            if any(i == w or i.startswith((f"{w}::", f"{w}[", f"{w}/")) for w in wanted) or any(
-                w.startswith(f"{i}::") for w in wanted
-            ):
-                out.append(case)
-        return out
+        root = base.root if base is not None else self.cwd
+        wanted = [w for t in targets if (w := _node_id(t, self.cwd, root))]
+        return [
+            i
+            for i in run.cases
+            if any(
+                # a file that does not load is reported as such, not by its tests
+                w in (".", i)
+                or i.startswith((f"{w}::", f"{w}[", f"{w}/"))
+                or w.startswith(f"{i}::")
+                for w in wanted
+            )
+        ]
 
-    def _new_now(self, run: Outcome, cases: list[tuple[str, str]], before: Outcome | None) -> None:
-        if not cases:
-            return
-        self.lines.append(f"New tests on your change: {run.of(cases)}.")
-        if any(run.cases[c] == "bad" for c in cases):
+    def _new_now(self, now: dict[str, str], text: str, before: Outcome | None) -> None:
+        self.lines.append(f"New tests on your change: {Outcome(cases=now).of(list(now))}.")
+        if "bad" in now.values():
             self.failed = True
-            self.tails.append(("tests on your change", run.text))
-        passed = [c for c in cases if run.cases[c] == "ok"]
+            self.tails.append(("tests on your change", text))
+        passed = [i for i, state in now.items() if state == "ok"]
         if passed:
             self._new_before(passed, before)
+
+    def _bad_end(self, run: Outcome) -> None:
+        """pytest itself failed (a coverage limit, a hook, a crash), whatever the tests did."""
+        if run.cases and run.code not in (None, 0, 5) and (run.code != 1 or not run.bad):
+            self.failed = True
+            self.lines.append(
+                f"pytest ended with exit code {run.code}, not because of a failing test."
+            )
+            self.tails.append(("pytest run", run.text))
 
     def _no_result(self, label: str, run: Outcome) -> None:
         self.failed = True
@@ -532,7 +566,7 @@ class _Check:
             self.lines.append(f"{label}: pytest ended with exit code {run.code} {took}.")
         self.tails.append((label.lower(), run.text))
 
-    def _new_before(self, passed: list[tuple[str, str]], before: Outcome | None) -> None:
+    def _new_before(self, passed: list[str], before: Outcome | None) -> None:
         label = "New tests on the original code"
         if before is None:
             self.lines.append(f"{label}: not run (no snapshot of the original code).")
@@ -565,37 +599,41 @@ class _Check:
         elif added := [k for k in same if self._is_added(k)]:
             self.lines.append(f"  added, but pass there too: {self._names(added)}")
 
-    def _is_added(self, case: tuple[str, str]) -> bool:
+    def _is_added(self, case: str) -> bool:
         """A test function that its file did not have when the session started."""
         base = self.original
-        path = self._id(case).split("::", 1)[0]
+        path = case.split("::", 1)[0]
         if base is None or base.tree is None or not path.endswith(".py"):
             return False
         try:
             old = (base.tree / path).read_text("utf-8", "replace")
         except OSError:
             return True
-        return case[1].split("[", 1)[0] not in {n for pair in _DEF.findall(old) for n in pair}
+        return case.split("[", 1)[0].rpartition("::")[2] not in {
+            n for pair in _DEF.findall(old) for n in pair
+        }
 
-    async def _related(self, rest: Outcome, new: set[tuple[str, str]]) -> None:
+    async def _related(self, rest: Outcome, new: set[str]) -> None:
         """``new``: the cases of the new tests in the same run, reported already."""
         if rest.code is None or (not rest.cases and rest.code != 0):
             self._no_result("Tests on your change", rest)
             return
         label = "All tests on your change" if new else "Related tests on your change"
         self.lines.append(f"{label}: {rest.count()} ({rest.seconds:.1f} s).")
-        ids = {self._id(c): c for c in rest.bad if c not in new}
+        self._bad_end(rest)
+        ids = [i for i in rest.bad if i not in new]
         if not ids:
             return
-        nodes = {i: c for i, c in ids.items() if ".py" in i}
-        old = await self._statuses(dict(list(nodes.items())[:MAX_IDS]))
+        old = await self._statuses([i for i in ids if ".py" in i][:MAX_IDS])
         # not known to fail before: two runs may have disturbed each other, ask again alone
         suspects = [i for i in ids if old.get(i) in ("ok", "skip", "absent")]
         if suspects:
             again = await self._pytest(
-                [_rel(i, self) for i in suspects], self.cwd, options=self._plain_options()
+                [_rel(i, self) for i in suspects],
+                self.cwd,
+                options=_plain_options(self.extra),
             )
-            calm = [i for i in suspects if _state(again, ids[i]) == "ok"]
+            calm = [i for i in suspects if _state(again, i) == "ok"]
             suspects = [i for i in suspects if i not in calm]
             self._list("  passed when run again on their own (order or timing)", calm)
         self._list("  also failed on the original code", [i for i in ids if old.get(i) == "bad"])
@@ -614,26 +652,22 @@ class _Check:
         if (suspects or open_) and not self.tails:
             self.tails.append(("tests on your change", rest.text))
 
-    def _plain_options(self) -> list[str]:
-        """For runs that name their tests: without the options that select tests."""
-        return pytest_options("pytest " + shlex.join(self.extra)) or []
-
     def _list(self, label: str, ids: list[str]) -> None:
         if ids:
             more = f" (+{len(ids) - SHOWN} more)" if len(ids) > SHOWN else ""
             self.lines.append(f"{label}: {', '.join(ids[:SHOWN])}{more}")
 
-    async def _statuses(self, nodes: dict[str, tuple[str, str]]) -> dict[str, str]:
-        """ok | bad | skip | absent | unknown on the original code, for ids with their cases."""
+    async def _statuses(self, ids: list[str]) -> dict[str, str]:
+        """ok | bad | skip | absent | unknown on the original code."""
         base = self.original
-        if base is None or not nodes:
+        if base is None or not ids:
             return {}
         key = f"final|{self.cwd}|{self.python}|{shlex.join(self.extra)}"
         async with base._lock:
-            todo = [i for i in nodes if (key, i) not in base.results]
+            todo = [i for i in ids if (key, i) not in base.results]
             place = await self._snapshot_place(base) if todo else None
             if place is not None:
-                tree, there, env = place
+                tree = place[0]
                 here = []
                 for i in todo:
                     file = i.split("::", 1)[0]
@@ -642,17 +676,15 @@ class _Check:
                     elif file not in base.untracked:  # those are not in the snapshot: no claim
                         base.results[(key, i)] = "absent"
                 if here:
-                    options = self._plain_options()
+                    options = _plain_options(self.extra)
                     run = await self._on_original(
-                        [_rel(i, self) for i in here], there, env, options=options
+                        [_rel(i, self) for i in here], place, options=options
                     )
-                    gone = [m.strip().replace("\\", "/") for m in _NOT_FOUND.findall(run.text)]
+                    gone = _not_found(run.text, tree)
                     for i in here if run.code is not None else ():
-                        state = _state(run, nodes[i])
-                        if state == "unknown" and any(g.endswith(i) for g in gone):
-                            state = "absent"
-                        base.results[(key, i)] = state
-        return {i: base.results.get((key, i), "unknown") for i in nodes}
+                        state = _state(run, i)
+                        base.results[(key, i)] = gone.get(i, state) if state == "unknown" else state
+        return {i: base.results.get((key, i), "unknown") for i in ids}
 
     async def _changed_files(self) -> None:
         done = await asyncio.to_thread(_git, self.ctx.workspace, "status", "--short")
@@ -690,14 +722,29 @@ def _rel(node: str, check: _Check) -> str:
     return Path(os.path.relpath(base.root / file, check.cwd)).as_posix() + sep + rest
 
 
-def _state(run: Outcome, case: tuple[str, str]) -> str:
-    """The case's result in ``run``. A file that did not load has no test class: it is
-    well when the run got results without reporting it."""
-    found = run.cases.get(case)
-    if found is None and not case[0]:
-        loaded = any(c[0] == case[1] or c[0].startswith(case[1] + ".") for c in run.cases)
-        return "ok" if loaded else "unknown"
-    return found or "unknown"
+def _state(run: Outcome, i: str) -> str:
+    """The test's result in ``run``. A file that did not load was reported under its path:
+    it is well when the run got results from it."""
+    if i not in run.cases and "::" not in i:
+        return "ok" if any(c.startswith(f"{i}::") for c in run.cases) else "unknown"
+    return run.cases.get(i, "unknown")
+
+
+def _node_id(target: str, cwd: Path, root: Path) -> str:
+    """A pytest target given in ``cwd`` as an id from ``root``; "" when it lies outside."""
+    file, sep, rest = target.partition("::")
+    rel = _inside(cwd / file, root)
+    return "" if rel is None else rel.as_posix() + sep + rest
+
+
+def _not_found(text: str, tree: Path) -> dict[str, str]:
+    """Ids pytest could not collect: absent, or bad where the file does not import."""
+    out = {}
+    for kind, target in _NOT_FOUND.findall(text):
+        found = _node_id(target.strip(), tree, tree)
+        if found:
+            out[found] = "absent" if kind == "not found:" else "bad"
+    return out
 
 
 def _belongs(path: Path, test: Path) -> bool:
@@ -705,12 +752,12 @@ def _belongs(path: Path, test: Path) -> bool:
     Everything under its tests directory is, and test files and conftest.py next to it or
     above; the rest is the change itself (`django/test/client.py`, `pkg/test_helpers.py`)."""
     parts = test.parts if not test.suffix else test.parts[:-1]
-    for name in ("tests", "test", "testing"):
-        if name in parts:
-            top = Path(*parts[: parts.index(name) + 1])
-            if path.is_relative_to(top):
-                return True
-            break
+    # `test` and `testing` inside a package are often code of the project
+    top = parts.index("tests") + 1 if "tests" in parts else 0
+    if not top and parts and parts[0] in ("test", "testing"):
+        top = 1
+    if top and path.is_relative_to(Path(*parts[:top])):
+        return True
     if path.name == "conftest.py":
         return Path(*parts).is_relative_to(path.parent)
     return path.parent == Path(*parts) and _TEST_FILE.fullmatch(path.name) is not None

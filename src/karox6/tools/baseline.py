@@ -684,11 +684,12 @@ class Baseline:
         if python not in self.import_dirs:
             script = self.session_dir / "baseline" / "import_paths.py"
             script.write_text(IMPORT_PATHS, encoding="utf-8")
-            text, code = await self._shell(
-                f"{shlex.quote(python)} {shlex.quote(script.as_posix())}",
+            word = msys_to_windows(python) if os.name == "nt" else python
+            path = env.get("PATH") or os.environ.get("PATH")
+            text, code = await self._start(  # no shell: PowerShell would only print a quoted path
+                [shutil.which(word, path=path) or word, str(script)],
                 self.workspace,
                 env,
-                {},
                 deadline,
             )
             if text is None or code != 0:
@@ -732,17 +733,23 @@ class Baseline:
     async def _shell(
         self, command: str, cwd: Path, env: dict[str, str], extra: dict[str, str], deadline: float
     ) -> tuple[str | None, int | None]:
+        script = self.session_dir / "baseline" / f"run-{time.monotonic_ns()}.sh"
+        argv = self.shell.argv(command, script=script)
+        return await self._start(argv, cwd, {**env, **extra}, deadline, command)
+
+    async def _start(
+        self, argv: list[str], cwd: Path, env: dict[str, str], deadline: float, command: str = ""
+    ) -> tuple[str | None, int | None]:
         budget = deadline - time.monotonic()
         if budget < 3:
             return None, None
-        log = self.session_dir / "baseline" / f"run-{time.monotonic_ns()}.log"
         try:
             run = await ProcessRun.start(
-                self.shell.argv(command, script=log.with_suffix(".sh")),
+                argv,
                 cwd=cwd,
-                env=shell_env({**env, **extra}),
-                log_path=log,
-                command=command,
+                env=shell_env(env),
+                log_path=self.session_dir / "baseline" / f"run-{time.monotonic_ns()}.log",
+                command=command or shlex.join(argv),
             )
         except OSError:
             return None, None

@@ -359,6 +359,8 @@ def test_changed_code_in_a_testing_package_is_not_laid_over_the_original(ctx, re
         ("test_b.py", "test_a.py", True),
         ("lib.py", "test_a.py", False),
         ("tests/x.py", "tests", True),
+        ("pkg/testing/utils.py", "pkg/testing/test_utils.py", False),
+        ("test/data.json", "test/test_a.py", True),
     ],
 )
 def test_what_belongs_to_the_tests(path, test, own):
@@ -541,3 +543,103 @@ def test_the_snapshot_never_writes_through_a_link(ctx, repo):
     (repo / "tests" / "far" / "test_far.py").write_text("def test_far():\n    assert 1\n")
     check(ctx, new_tests=["tests/far/test_far.py"], related_tests=["tests/test_lib.py"])
     assert (outside / "test_far.py").read_text() == "def test_far():\n    assert 1\n"
+
+
+# -- found in the second review -------------------------------------------------------
+
+
+def snapshot(ctx, repo, message="more"):
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", message)
+    ctx.original = Baseline.snapshot(repo, ctx.session_dir, ctx.shell)
+
+
+@pytest.mark.parametrize(
+    ("given", "want"),
+    [
+        (["-c", "pytest.ini"], ["-c", "pytest.ini"]),
+        (["-k", "pytest", "-Wignore"], ["-Wignore"]),
+        (["-W", "error", "-m", "not slow", "-rN", "-n4"], ["-W", "error"]),
+        (["--reactor", "none", "--tb=short", "-o", "x=y"], ["--reactor", "none", "-o", "x=y"]),
+    ],
+)
+def test_options_kept_for_named_tests(given, want):
+    assert finalcheck._plain_options(given) == want
+
+
+def test_runs_with_different_root_directories_are_compared_by_path(ctx, repo):
+    """sub/pytest.ini moves pytest's rootdir only when every target is below sub."""
+    (repo / "sub" / "checks").mkdir(parents=True)
+    (repo / "sub" / "pytest.ini").write_text("[pytest]\n")
+    (repo / "sub" / "checks" / "test_s.py").write_text("def test_s():\n    assert 0\n")
+    snapshot(ctx, repo)
+    (repo / "lib.py").write_text(FIXED)
+    (repo / "sub" / "checks" / "test_n.py").write_text(
+        "import pathlib, sys\n\nsys.path.insert(0, str(pathlib.Path(__file__).parents[2]))\n"
+        + NEW.lstrip()
+    )
+    out = check(
+        ctx, new_tests=["sub/checks/test_n.py::test_sub"], related_tests=["sub/checks", "tests"]
+    )
+    assert "1 fail there, so they show the change" in out.content
+    old = next(row for row in out.content.splitlines() if "also failed on the original" in row)
+    assert "sub/checks/test_s.py::test_s" in old
+    assert "tests/test_lib.py::test_old_bug" in old
+    assert "[final_check: passed" in out.content
+
+
+@pytest.mark.parametrize("others", [["tests/test_lib.py::test_sub"], []])
+def test_every_new_test_runs_even_if_a_wider_target_leaves_it_out(ctx, repo, others):
+    fix(repo)
+    if not others:
+        (repo / "tests" / "test_lib.py").unlink()
+    (repo / "tests" / "check_sub.py").write_text("def test_c():\n    assert 0\n")
+    out = check(ctx, new_tests=[*others, "tests/check_sub.py"], related_tests=["tests"])
+    assert "1 failed" in out.content.splitlines()[0]
+    assert "[final_check: FAILED" in out.content
+
+
+def test_pytest_failing_without_a_failing_test_is_no_pass(ctx, repo):
+    conftest = repo / "tests" / "conftest.py"
+    conftest.write_text(
+        conftest.read_text()
+        + "\n\ndef pytest_sessionfinish(session):\n    session.exitstatus = 1\n"
+    )
+    out = check(ctx, related_tests=["tests/test_lib.py::test_add"])
+    assert "not because of a failing test" in out.content
+    assert "[final_check: FAILED" in out.content
+
+
+def test_targets_above_the_run_directory(ctx, repo):
+    """pytest names a missing id by its absolute path."""
+    (repo / "work").mkdir()
+    (repo / "work" / "x.txt").write_text("")
+    snapshot(ctx, repo)
+    fix(repo, tests=TESTS + "\n\ndef test_wrong():\n    assert add(1, 1) == 3\n")
+    out = check(ctx, workdir="work", related_tests=["../tests"])
+    assert "fail now: tests/test_lib.py::test_wrong" in out.content
+    assert "also failed on the original code: tests/test_lib.py::test_old_bug" in out.content
+
+
+def test_a_target_with_dots_in_an_absolute_path(ctx, repo):
+    fix(repo)
+    target = (repo / "tests").as_posix() + "/../tests/test_lib.py::test_sub"
+    assert "1 fail there" in check(ctx, new_tests=[target]).content
+
+
+def test_an_interpreter_below_the_run_directory(ctx, repo):
+    place = repo / "back" / "bin"
+    place.mkdir(parents=True)
+    (place / "python").write_text("")
+    got = finalcheck._interpreter("bin/python", ctx, repo / "back")
+    assert got == [str(place / "python")]
+
+
+def test_a_related_file_that_did_not_import_before(ctx, repo):
+    (repo / "tests" / "test_dead.py").write_text(
+        "from lib import later\n\n\ndef test_dead():\n    assert later == 2\n"
+    )
+    snapshot(ctx, repo)
+    (repo / "lib.py").write_text(FIXED + "\nlater = 1\n")
+    out = check(ctx, related_tests=["tests/test_dead.py"])
+    assert "also failed on the original code: tests/test_dead.py::test_dead" in out.content
