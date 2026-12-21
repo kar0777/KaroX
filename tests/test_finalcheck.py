@@ -643,3 +643,51 @@ def test_a_related_file_that_did_not_import_before(ctx, repo):
     (repo / "lib.py").write_text(FIXED + "\nlater = 1\n")
     out = check(ctx, related_tests=["tests/test_dead.py"])
     assert "also failed on the original code: tests/test_dead.py::test_dead" in out.content
+
+
+# -- the time limit --------------------------------------------------------------------
+
+
+@pytest.mark.skipif(os.name == "nt", reason="no Ctrl+C for a hidden process group")
+@pytest.mark.parametrize("broken", [False, True])
+def test_what_ran_until_the_time_limit_counts(ctx, repo, monkeypatch, broken):
+    fix(repo, lib=FIXED.replace("a + b", "a + b + 1") if broken else FIXED)
+    (repo / "tests" / "test_slow.py").write_text(
+        "import time\n\n\ndef test_slow():\n    time.sleep(120)\n"
+    )
+    out = check(
+        ctx,
+        new_tests=["tests/test_lib.py::test_sub"],
+        related_tests=["tests/test_lib.py", "tests/test_slow.py"],
+        timeout=10,
+    )
+    text = out.content
+    assert "New tests on your change: 1 passed" in text
+    assert "1 fail there, so they show the change" in text
+    assert "stopped at the time limit: the tests after that did not run" in text
+    assert "also failed on the original code: tests/test_lib.py::test_old_bug" in text
+    if broken:
+        assert "your change broke them: tests/test_lib.py::test_add" in text
+        assert "[final_check: FAILED" in text
+    else:
+        assert "[final_check: passed as far as it ran" in text
+
+
+@pytest.mark.skipif(os.name == "nt", reason="no Ctrl+C for a hidden process group")
+def test_new_tests_after_the_time_limit_still_run(ctx, repo):
+    fix(repo)
+    (repo / "tests" / "test_a_slow.py").write_text(
+        "import time\n\n\ndef test_quick():\n    pass\n\n\ndef test_slow():\n    time.sleep(120)\n"
+    )
+    out = check(ctx, new_tests=["tests/test_lib.py::test_sub"], related_tests=["tests"], timeout=10)
+    assert "New tests on your change: 1 passed" in out.content
+    assert "[final_check: passed as far as it ran" in out.content
+
+
+def test_a_test_interrupted_midway_has_no_result(tmp_path):
+    report = tmp_path / "r.xml"
+    report.write_text(
+        '<testsuites><testsuite><testcase classname="a" name="t" time="1"/>'
+        '<testcase time="0.0"/></testsuite></testsuites>'
+    )
+    assert finalcheck.read_cases(report) == {("a", "t"): "ok"}

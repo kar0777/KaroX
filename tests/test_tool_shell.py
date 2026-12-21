@@ -11,7 +11,7 @@ import pytest
 
 from karox6.tools.jobs import JobKillTool, JobListTool, JobOutputTool
 from karox6.tools.proc import ProcessRun
-from karox6.tools.shell import ShellTool, detect_shell, is_msys_bash
+from karox6.tools.shell import ShellTool, detect_shell, is_msys_bash, shell_env
 
 
 def python(code):
@@ -155,6 +155,15 @@ def test_stdin_closed(ctx):
 def test_environment(ctx, name, value):
     result = shell(ctx, command=python(f"import os; print(os.environ[{name!r}])"))
     assert result.content.startswith(value + "\n")
+
+
+@pytest.mark.parametrize("term", ["xterm-256color", None])
+def test_the_terminal_type_is_the_users(monkeypatch, term):
+    """TERM=dumb made 83 of 120 help tests of a rich-based project fail."""
+    monkeypatch.delenv("TERM", raising=False)
+    if term:
+        monkeypatch.setenv("TERM", term)
+    assert shell_env().get("TERM") == term
 
 
 def test_deny_approval(ctx):

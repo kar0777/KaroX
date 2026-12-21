@@ -35,8 +35,9 @@ INLINE_CHARS = 12_000
 INLINE_HEAD_RATIO = 0.3
 
 ENV_OVERRIDES = {
+    # not TERM=dumb as well: it changes what programs print, not only its colours, and
+    # projects that test their help output (rich) then fail tests that pass for the user
     "NO_COLOR": "1",
-    "TERM": "dumb",
     "PAGER": "cat",
     "GIT_PAGER": "cat",
     "GIT_TERMINAL_PROMPT": "0",

@@ -29,7 +29,9 @@ from karox6.tools.memuse import available_mb, tree_rss_mb
 from karox6.tools.proc import ProcessRun
 from karox6.tools.shell import shell_env
 
-TIMEOUT_S = 600
+TIMEOUT_S = 180  # recorded checks above it were whole suites, often run twice
+AFTER_S = 60  # for the comparisons with the original code once the time is up
+GRACE_S = 15  # for pytest to report what it ran until then
 TOGETHER_MB = 700  # side by side above this: the original-code run stops and waits
 FREE_MB = 2048  # and only with this much memory free
 SAMPLE_S = 0.25
@@ -90,6 +92,8 @@ def read_cases(path: Path) -> dict[tuple[str, str], str]:
         return {}
     out: dict[tuple[str, str], str] = {}
     for case in root.iter("testcase"):
+        if not case.get("name"):
+            continue  # it was running when pytest was interrupted: no result
         kinds = {child.tag for child in case}
         key = (case.get("classname") or "", case.get("name") or "")
         state = "bad" if kinds & {"failure", "error"} else "skip" if "skipped" in kinds else "ok"
@@ -140,7 +144,8 @@ class FinalCheckTool:
             },
             "timeout": {
                 "type": "integer",
-                "description": f"seconds for the whole check (default {TIMEOUT_S})",
+                "description": f"seconds (default {TIMEOUT_S}); tests that did not run until then "
+                "are left out, the others are reported",
             },
         },
         "required": ["new_tests", "related_tests"],
@@ -163,8 +168,10 @@ class FinalCheckTool:
                 is_error=True,
             )
         extra = _all_results(_targets(args.get("pytest_args")))
-        budget = ctx.wait_cap_s(float(max(10, int(args.get("timeout") or TIMEOUT_S))))
-        check = _Check(ctx, python, extra, cwd, time.monotonic() + budget)
+        budget = float(max(10, int(args.get("timeout") or TIMEOUT_S)))
+        left = ctx.wait_cap_s(budget + AFTER_S)
+        check = _Check(ctx, python, extra, cwd, time.monotonic() + min(budget, left))
+        check.latest = time.monotonic() + left
         return await check.run(
             [_from_here(t, cwd, ctx) for t in new], [_from_here(t, cwd, ctx) for t in related]
         )
@@ -236,6 +243,8 @@ class _Check:
     lines: list[str] = field(default_factory=list)
     tails: list[tuple[str, str]] = field(default_factory=list)
     failed: bool = False
+    cut: bool = False  # the time limit left tests out
+    latest: float = 0.0  # no run goes on after it
     unknown: bool = False  # failures whose result on the original code is not known
     runs: int = 0
     direct: str | None = None  # the interpreter itself, for runs in the snapshot
@@ -256,9 +265,14 @@ class _Check:
         else:
             async with base._lock:  # the snapshot holds the new tests meanwhile
                 before, rest = await self._runs(base, new, related)
+        if rest.code is None:  # the comparisons are small: a little time for them
+            self.deadline = max(self.deadline, min(self.latest, time.monotonic() + AFTER_S))
+            if before is not None and before.code is None and base is not None:
+                async with base._lock:
+                    before = await self._before(base, new)
         lost = [t for t in new if not self._cases_of(rest, [t])]
         extra = None
-        if lost and related and rest.code in (0, 1, 5):
+        if lost and related and rest.code in (None, 0, 1, 5):
             # pytest leaves some files out of a wider target (python_files, norecursedirs)
             extra = await self._pytest(lost, self.cwd)
             if not extra.cases:
@@ -393,6 +407,7 @@ class _Check:
         if together is not None:
             together.append(run)
         out = Outcome()
+        late = False
         try:
             while not await run.wait(min(SAMPLE_S, max(0.05, budget))):
                 budget = self.deadline - time.monotonic()
@@ -405,6 +420,9 @@ class _Check:
                         r is not run and r.active for r in together
                     )
                 if out.stopped or budget <= 0:
+                    late = not out.stopped
+                    if late:
+                        await run.interrupt(max(1.0, min(GRACE_S, self.latest - time.monotonic())))
                     await run.kill()
                     break
         except BaseException:
@@ -412,7 +430,7 @@ class _Check:
             raise
         out.seconds = time.monotonic() - started
         out.text, _ = run.output_text()
-        out.code = None if run.killed else run.returncode
+        out.code = None if run.killed or late else run.returncode
         for case, state in read_cases(report).items():
             out.cases[self._id(case, targets)] = state
         with contextlib.suppress(OSError):
@@ -615,11 +633,15 @@ class _Check:
 
     async def _related(self, rest: Outcome, new: set[str]) -> None:
         """``new``: the cases of the new tests in the same run, reported already."""
-        if rest.code is None or (not rest.cases and rest.code != 0):
+        if not rest.cases and rest.code != 0:
             self._no_result("Tests on your change", rest)
             return
         label = "All tests on your change" if new else "Related tests on your change"
-        self.lines.append(f"{label}: {rest.count()} ({rest.seconds:.1f} s).")
+        until = ", stopped at the time limit: the tests after that did not run"
+        self.cut = rest.code is None
+        self.lines.append(
+            f"{label}: {rest.count()} ({rest.seconds:.1f} s{until if self.cut else ''})."
+        )
         self._bad_end(rest)
         ids = [i for i in rest.bad if i not in new]
         if not ids:
@@ -707,6 +729,8 @@ class _Check:
             text += f"\n\nOutput of the {label}:\n{shown}"
         took = time.monotonic() - started
         verdict = "FAILED" if self.failed else "passed"
+        if self.cut and not self.failed:
+            verdict = "passed as far as it ran"
         if self.unknown and not self.failed:
             verdict = "incomplete: see the failures with an unknown original result"
         text += f"\n[final_check: {verdict}, {took:.1f} s]"

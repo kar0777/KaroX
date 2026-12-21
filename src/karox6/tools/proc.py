@@ -249,6 +249,15 @@ class ProcessRun:
         if interrupted:
             raise asyncio.CancelledError
 
+    async def interrupt(self, grace_s: float) -> bool:
+        """Ctrl+C for the command, so that it can still write its report; True when it
+        ended within ``grace_s``. Windows has no such signal for a hidden process group."""
+        if sys.platform == "win32" or self.proc.returncode is not None:
+            return self.proc.returncode is not None
+        with contextlib.suppress(ProcessLookupError, PermissionError):
+            os.killpg(self.proc.pid, signal.SIGINT)
+        return await self.wait(grace_s)
+
     async def kill(self) -> None:
         # A child the command left behind (`server &`) may still hold the output pipe
         # after the shell itself exited. On POSIX its process group outlives the shell and
