@@ -1003,3 +1003,23 @@ def test_only_the_newest_pictures_are_resent(tmp_path):
     notes = [m.content for m in session._request().messages if "not resent" in m.content]
     assert notes  # the model is told an older picture was left out
     assert sum(len(m.images) for m in session.messages) == session_mod.MAX_LIVE_PICTURES + 2
+
+
+@pytest.mark.parametrize(
+    ("name", "offered"),
+    [
+        ("index.js", False),
+        ("pyproject.toml", True),
+        ("sdk/python/pkg/sums_test.py", True),  # tests deep in a project of many languages
+        ("tools/build.py", False),
+    ],
+)
+def test_final_check_is_offered_only_where_pytest_is(tmp_path, name, offered):
+    ws = tmp_path / "ws"
+    (ws / name).parent.mkdir(parents=True)
+    (ws / name).write_text("")
+    for args in (["init", "-q"], ["add", "."]):
+        subprocess.run(["git", *args], cwd=ws, check=True, capture_output=True)
+    session = Session(config(ws, final_check=True), ScriptedProvider([]))
+    assert ("final_check" in {t.name for t in session.tools}) is offered
+    assert ("call final_check once" in session.system_prompt) is offered

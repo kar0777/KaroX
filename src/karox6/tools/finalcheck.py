@@ -1033,6 +1033,15 @@ def _forget_compiled(path: Path) -> None:
                 file.unlink()
 
 
+def has_pytest(workspace: Path) -> bool:
+    """Is there anything to run final_check on? Elsewhere the tool would only cost tokens."""
+    marks = ("pyproject.toml", "setup.py", "setup.cfg", "pytest.ini", "tox.ini", "conftest.py")
+    if any((workspace / name).is_file() for name in marks):
+        return True
+    done = _git(workspace, "ls-files", "--", "*test_*.py", "*_test.py", "*conftest.py", timeout=5)
+    return done is not None and done.returncode == 0 and bool(done.stdout)
+
+
 def changed_paths(base: Baseline) -> list[str]:
     """Files that differ from the session's start: tracked ones and new untracked ones."""
     out: list[str] = []

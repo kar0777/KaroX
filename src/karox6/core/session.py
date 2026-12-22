@@ -196,9 +196,10 @@ class Session:
 
             self.tools.append(RunCodeTool(lambda: self._tool_map))
         if config.final_check and tools is None:
-            from karox6.tools.finalcheck import FinalCheckTool
+            from karox6.tools.finalcheck import FinalCheckTool, has_pytest
 
-            self.tools.append(FinalCheckTool())
+            if has_pytest(self.workspace):
+                self.tools.append(FinalCheckTool())
         self.skills: list[Any] = []
         if config.skills and tools is None:
             from karox6.core.prompt import _git_root
@@ -328,7 +329,8 @@ class Session:
             command_wait_cap_s=self.config.command_wait_cap_s,
             syntax_check=self.config.syntax_check,
         )
-        if (self.config.baseline_check or self.config.final_check) and not self._baseline_taken:
+        check = "final_check" in self._tool_map
+        if (self.config.baseline_check or check) and not self._baseline_taken:
             self._baseline_taken = True  # the code as the session found it, once
             self._baseline = await asyncio.to_thread(
                 Baseline.snapshot, self.workspace, self.store.dir, self.shell
@@ -679,7 +681,7 @@ class Session:
                 await self.jobs.shutdown()
             if self._baseline is not None:
                 self._baseline.cleanup()
-                if self.config.final_check:
+                if "final_check" in self._tool_map:
                     self._baseline.drop_tree()
             if self._test_watch is not None:
                 self._test_watch.cleanup()
