@@ -19,7 +19,7 @@ import shlex
 import shutil
 import time
 import xml.etree.ElementTree as ET
-from collections.abc import Iterator, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -190,8 +190,10 @@ def _targets(raw: Any) -> list[str]:
 def _interpreter(python: str, ctx: ToolContext, cwd: Path) -> list[str] | None:
     """The command's words. A relative path becomes absolute: the snapshot has no .venv."""
     for path in (Path(os.path.normpath(cwd / python)), ctx.resolve(python)):
-        if _INTERPRETER_FILE.fullmatch(path.name) and path.is_file():
-            return [str(path)]
+        names = [path, path.with_name(f"{path.name}.exe")] if os.name == "nt" else [path]
+        for file in names:
+            if _INTERPRETER_FILE.fullmatch(file.name) and file.is_file():
+                return [str(file)]
     return python.split() if PYTHON_CMD.fullmatch(python) else None
 
 
@@ -230,7 +232,8 @@ def _plain_options(options: list[str]) -> list[str]:
     kept = value = False  # the last option was kept; it waits for its value
     for option in options:
         if value or not option.startswith("-"):
-            if kept and (value or not Path(option).exists()):  # `--reactor none`
+            tests = "test" in option.lower() and Path(option).exists()
+            if kept and (value or not tests):  # `--reactor none`
                 out.append(option)
             kept = value = False
             continue
@@ -298,13 +301,19 @@ class _Check:
             self.failed = True
         lost = [t for t in new if t not in none and not self._cases_of(rest, [t])]
         extra = None
-        if lost and related and rest.code in (None, 0, 1, 5):
+        if lost and (related or rest.cases) and rest.code in (None, 0, 1, 5):
             # pytest leaves some files out of a wider target (python_files, norecursedirs)
             extra = await self._on_change(lost)
-            if extra.code == 5 and len(lost) < len(new):  # a changed base class or helper
-                self.lines.append(f"No tests in: {', '.join(lost)}")
+            still = [t for t in lost if not self._cases_of(extra, [t])]
+            meant = any("::" in t for t in still) or " deselected" in extra.text
+            if extra.code in (0, 1, 5) and len(still) < len(new) and not meant:
+                if still:  # a changed base class or helper
+                    self.lines.append(f"No tests in: {', '.join(still)}")
             elif not extra.cases:
                 self._no_result("New tests", extra)
+            elif still and extra.code is not None:
+                self.failed = True
+                self.lines.append(f"New tests that did not run: {', '.join(still)}")
         now = {t: rest.cases[t] for t in self._cases_of(rest, new)}
         if extra is not None:
             now |= extra.cases
@@ -887,7 +896,7 @@ def _state(run: Outcome, i: str) -> str:
 
 def _changed_tests(base: Baseline, cases: list[str]) -> set[str]:
     """The ``cases`` whose test function the session's start did not have, or not like this."""
-    sources: dict[str, tuple[dict[str, str], ...] | None] = {}
+    sources: dict[str, tuple[_Source, _Source] | None] = {}
     out = set()
     for case in cases:
         path, _, rest = case.partition("::")
@@ -895,9 +904,9 @@ def _changed_tests(base: Baseline, cases: list[str]) -> set[str]:
             sources[path] = None
             done = _git(base.root, "show", f"{base.rev}:{path}")
             if done is not None and done.returncode == 0:
-                with contextlib.suppress(OSError):
+                with contextlib.suppress(OSError, SyntaxError, ValueError):
                     now = (base.root / path).read_bytes()
-                    sources[path] = _definitions(done.stdout, now)
+                    sources[path] = _Source(done.stdout), _Source(now)
         both = sources[path]
         if both is None:  # a new file, or one that did not parse
             out.add(case)
@@ -905,35 +914,69 @@ def _changed_tests(base: Baseline, cases: list[str]) -> set[str]:
         old, new = both
         name = rest.split("[", 1)[0]
         owner, _, test = name.rpartition("::")
-        if name in new or owner not in new:
-            same = old.get(name) == new.get(name)
-        else:  # inherited: from the classes of this file that have it
-            mine, before = (
-                {k: v for k, v in names.items() if k.endswith(f"::{test}")} for names in (new, old)
-            )
-            same = owner in old and all(before.get(k) == v for k, v in mine.items())
+        if name in new.functions or owner not in new.classes:
+            same = old.functions.get(name) == new.functions.get(name)
+        else:  # inherited: what its classes in this file say, or the files they come from
+            same = name not in old.functions
+            above = new.above(owner)
+            same = same and all(old.frames.get(c) == new.frames[c] for c in above)
+            names = [n for c in above if (n := f"{c}::{test}") in new.functions]
+            same = same and all(old.functions.get(n) == new.functions[n] for n in names)
+            same = same and (bool(names) or not _defined_in_a_change(base, test, path))
         if not same:
             out.add(case)
     return out
 
 
-def _definitions(*sources: bytes) -> tuple[dict[str, str], ...] | None:
-    """For each source: its functions and classes by name (``Class::test``) and what they
-    say, without comments and layout. None when one of them does not parse."""
-    try:
-        return tuple(dict(_named(ast.parse(source), "")) for source in sources)
-    except (SyntaxError, ValueError):
-        return None
+def _defined_in_a_change(base: Baseline, test: str, but: str) -> bool:
+    """Does another file the change touched define ``test``?"""
+    pattern = re.compile(rf"^\s+(?:async\s+)?def\s+{re.escape(test)}\b", re.M)
+    for name in changed_paths(base):
+        if name.endswith(".py") and name != but:
+            with contextlib.suppress(OSError):
+                if pattern.search((base.root / name).read_text("utf-8", "replace")):
+                    return True
+    return False
 
 
-def _named(node: ast.AST, inside: str) -> Iterator[tuple[str, str]]:
-    for child in ast.iter_child_nodes(node):
-        if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
-            yield inside + child.name, ast.dump(child)
-        if isinstance(child, ast.ClassDef):
-            yield from _named(child, f"{inside}{child.name}::")
-        elif isinstance(child, ast.If | ast.Try | ast.With):
-            yield from _named(child, inside)
+def _no_frame(node: ast.stmt) -> bool:
+    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+        return node.name.startswith("test")
+    # a docstring, or the `pass` of a class that had no tests yet
+    return isinstance(node, ast.Pass) or (
+        isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)
+    )
+
+
+class _Source:
+    """The functions and classes of a file by name (``Class::test``) and what they say,
+    without comments and layout. A class without its tests is its frame."""
+
+    def __init__(self, source: bytes) -> None:
+        self.functions: dict[str, str] = {}
+        self.frames: dict[str, str] = {}
+        self.classes: dict[str, list[str]] = {}  # and the names of their bases
+        self._read(ast.parse(source), "")
+
+    def _read(self, node: ast.AST, inside: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef):
+                self.functions[inside + child.name] = ast.dump(child)
+            elif isinstance(child, ast.ClassDef):
+                name = inside + child.name
+                self.classes[name] = [b.id for b in child.bases if isinstance(b, ast.Name)]
+                self._read(child, f"{name}::")
+                child.body = [c for c in child.body if not _no_frame(c)]
+                self.frames[name] = ast.dump(child)
+            elif isinstance(child, ast.If | ast.Try | ast.With):
+                self._read(child, inside)
+
+    def above(self, name: str) -> list[str]:
+        """The class and those it inherits from in this file."""
+        out = [name]
+        for one in out:
+            out += [b for b in self.classes.get(one, []) if b in self.classes and b not in out]
+        return out
 
 
 def _node_id(target: str, cwd: Path, root: Path) -> str:

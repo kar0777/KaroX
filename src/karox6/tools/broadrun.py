@@ -68,18 +68,25 @@ class BroadRuns:
         found = parse(command)
         if found is None:
             return None
+        places = [cwd]
         for step in found.moved:
             cwd = Path(ctx.resolve(step)) if step.startswith("/") else cwd / step
+            places.append(cwd)
         if not cwd.is_dir() or not _changed_code(ctx):
             return None
-        python = found.python.split()[-1]
-        if "/" in python and not any(p.is_file() for p in (cwd / python, ctx.resolve(python))):
-            return None  # `source .venv/bin/activate` that failed, then the usual interpreter
+        python = found.python
+        if "/" in python.split()[-1]:
+            place = places[-1 if found.entered is None else found.entered]
+            if not (place / python.split()[-1]).is_file():
+                return None  # `source .venv/bin/activate` that failed, then another interpreter
+            if place != cwd:
+                python = (place / python).as_posix()
         targets: list[str] = []
         for target in found.targets:
             many = re.search(r"[*?\[]", target) and "::" not in target
             names = sorted(glob.glob(target, root_dir=cwd)) if many else [target]
-            if not names or len(names) > 100:
+            there = many or (cwd / target.partition("::")[0]).exists()
+            if not names or len(names) > 100 or "**" in target or not there:
                 return None
             targets += [n.replace("\\", "/") for n in names]
         if not targets and not found.listed:
@@ -87,8 +94,8 @@ class BroadRuns:
         args: dict[str, object] = {"related_tests": targets}
         if found.options:
             args["pytest_args"] = found.options
-        if found.python != "python":
-            args["python"] = found.python
+        if python != "python":
+            args["python"] = python
         if cwd.resolve() != ctx.workspace.resolve():
             args["workdir"] = cwd.as_posix()
         if not self._first(found.key):
@@ -119,6 +126,7 @@ class Broad:
     options: list[str]
     python: str
     moved: list[str]  # directories entered before the tests
+    entered: int | None  # after how many of them ``python``'s environment was activated
 
 
 def parse(command: str) -> Broad | None:
@@ -130,6 +138,7 @@ def parse(command: str) -> Broad | None:
     runs: list[tuple[list[str], list[str], str]] = []
     moved: list[str] = []
     venv = ""
+    entered = None
     stash = 0  # 1: stashed, 2: and restored
     depth = 0  # of subshells
     for piece, piped in _pieces(plain):
@@ -161,7 +170,7 @@ def parse(command: str) -> Broad | None:
             match = re.fullmatch(r"(.+)/bin/activate", words[-1])
             if runs or len(words) != 2 or match is None or "$" in words[1]:
                 return None
-            venv = match[1]
+            venv, entered = match[1], len(moved)
         elif words[:2] == ["git", "stash"]:
             what = words[2] if len(words) > 2 and not words[2].startswith("-") else "push"
             if what in ("push", "save") and stash in (0, 2):
@@ -179,7 +188,10 @@ def parse(command: str) -> Broad | None:
     if not stash and not any(_wide(r[0]) for r in runs):
         return None
     key = " ".join(["stash" if stash else "run", *sorted(targets), *runs[0][1]])
-    return Broad(key, known, len(known) < len(targets), runs[0][1], runs[0][2], moved)
+    python = runs[0][2]
+    if not venv or not python.startswith(f"{venv}/"):
+        entered = None
+    return Broad(key, known, len(known) < len(targets), runs[0][1], python, moved, entered)
 
 
 def _wide(targets: list[str]) -> bool:
@@ -196,6 +208,8 @@ def _checked_words(piece: str) -> list[str] | None:
     outside = _QUOTED.sub("?", piece)  # which no redirection to /tmp may contain
     if re.search(r"[(){}`]|<", outside.replace("${", "").replace("}", "")):
         return None
+    if re.search(r"\\\w", outside):
+        return None  # a Windows path: what it means depends on the shell
     for target in _REDIRECT.findall(outside):
         if not re.fullmatch(r"&\d|/dev/null|/tmp/[\w./-]+", target) or ".." in target:
             return None

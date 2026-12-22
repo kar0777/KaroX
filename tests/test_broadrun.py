@@ -3,6 +3,7 @@
 import asyncio
 import json
 import re
+from pathlib import Path
 
 import pytest
 from tests.test_finalcheck import FIXED, LIB, NEW, PY, TESTS, fix, git, repo  # noqa: F401
@@ -175,6 +176,7 @@ def test_broad_runs_are_recognised(command, targets, more):
         "source .venv/bin/activate && python3.12 -m pytest tests",
         "(echo hi && cd pkg && pytest tests) && pytest other",
         "(source .venv/bin/activate; pytest tests)",
+        "pytest tests\\unit",
     ],
 )
 def test_everything_else_runs(command):
@@ -265,10 +267,25 @@ def test_without_final_check_nothing_is_answered(ctx, repo):  # noqa: F811
     "command",
     [
         "pytest tests/no_match_*",
+        "pytest tests/**/test_*.py",  # what it means depends on the shell's settings
+        "pytest not_there",
+        "source .venv/bin/activate; cd tests; pytest ../tests",  # .venv only in tests/
         "source .venv/bin/activate 2>/dev/null; pytest tests",  # there is none
     ],
 )
 def test_no_answer_when_the_call_would_not_work(ctx, repo, gate, command):  # noqa: F811
     fix(repo)
+    (repo / "tests" / ".venv" / "bin").mkdir(parents=True)
+    (repo / "tests" / ".venv" / "bin" / "python").write_text("")
     assert gate.answer(command, ctx, repo) is None
     assert gate.answer("pytest tests", ctx, repo) is not None
+
+
+def test_the_environment_is_the_one_of_the_place_it_was_entered(ctx, repo, gate):  # noqa: F811
+    fix(repo)
+    (repo / ".venv" / "bin").mkdir(parents=True)
+    (repo / ".venv" / "bin" / "python").write_text("")
+    said = gate.answer("source .venv/bin/activate && cd tests && pytest .", ctx, repo)
+    args = json.loads(re.search(r"\{.*?\}", said)[0])
+    assert Path(args["python"]) == repo / ".venv" / "bin" / "python"
+    assert Path(args["workdir"]) == repo / "tests"

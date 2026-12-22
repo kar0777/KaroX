@@ -1343,3 +1343,94 @@ def test_a_file_that_never_loaded_is_named_apart(ctx, repo):
     assert "cannot be loaded, neither on the original code: tests/test_dead.py\n" in text
     assert "also failed on the original code: tests/test_lib.py::test_old_bug\n" in text
     assert "[final_check: passed" in text
+
+
+# -- review of dev25 -----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("related", [["tests/conftest.py", "tests/test_other.py"], []])
+@pytest.mark.parametrize("whole", [False, True])
+def test_a_new_test_that_was_deselected_is_not_verified(ctx, repo, related, whole):
+    (repo / "tests" / "test_other.py").write_text("def test_o():\n    pass\n")
+    (repo / "pytest.ini").write_text('[pytest]\naddopts = -m "not slow"\nmarkers =\n    slow: x\n')
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "ini")
+    ctx.original = Baseline.snapshot(repo, ctx.session_dir, ctx.shell)
+    fix(repo)
+    (repo / "tests" / "test_slow.py").write_text(
+        "import pytest\n\n\n@pytest.mark.slow\ndef test_s():\n    assert False\n"
+    )
+    slow = "tests/test_slow.py" + ("" if whole else "::test_s")
+    text = check(
+        ctx, new_tests=["tests/test_lib.py::test_sub", slow], related_tests=related
+    ).content
+    assert finalcheck.VERIFIED not in text
+    assert "[final_check: FAILED" in text
+
+
+def test_a_changed_helper_beside_a_new_test_is_no_failure(ctx, repo):
+    fix(repo)
+    (repo / "tests" / "helper.py").write_text("X = 1\n")
+    text = check(ctx, new_tests=["tests/test_lib.py::test_sub", "tests/helper.py"]).content
+    assert "No tests in: tests/helper.py" in text
+    assert "[final_check: passed" in text
+
+
+INHERITED = (
+    "class Base:\n    def test_x(self):\n        assert {base}\n\n\n"
+    "class TestC(Base):\n    limit = {limit}\n\n\n"
+    "class TestD:\n    def test_x(self):\n        assert {other}\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("change", "verdict"),
+    [
+        ({"other": "2 > 1"}, "passed"),  # another class
+        ({"limit": "2"}, "FAILED"),  # what the inherited test runs with
+        ({"base": "1 > 3"}, "FAILED"),
+    ],
+)
+def test_only_the_own_classes_decide_about_an_inherited_test(ctx, repo, change, verdict):
+    old = {"base": "1 > 2", "limit": "1", "other": "1 > 0"}
+    (repo / "tests" / "test_c.py").write_text(INHERITED.format(**old))
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "classes")
+    ctx.original = Baseline.snapshot(repo, ctx.session_dir, ctx.shell)
+    (repo / "tests" / "test_c.py").write_text(INHERITED.format(**{**old, **change}))
+    text = check(ctx, new_tests=["tests/test_c.py"]).content
+    assert f"[final_check: {verdict}" in text
+
+
+def test_an_inherited_test_edited_in_another_file_is_new(ctx, repo):
+    base = "class Base:\n    def test_x(self):\n        assert {}\n"
+    (repo / "tests" / "shared.py").write_text(base.format("1 > 2"))
+    (repo / "tests" / "test_c.py").write_text(
+        "from shared import Base\n\n\nclass TestC(Base):\n    pass\n"
+    )
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "classes")
+    ctx.original = Baseline.snapshot(repo, ctx.session_dir, ctx.shell)
+    fix(repo)
+    text = check(ctx, new_tests=["tests/test_c.py"]).content
+    assert "[final_check: passed" in text  # an old failure
+    (repo / "tests" / "shared.py").write_text(base.format("1 > 3"))
+    text = check(ctx, new_tests=["tests/test_c.py"]).content
+    assert "[final_check: FAILED" in text
+
+
+@pytest.mark.skipif(os.name != "nt", reason="the .exe of Windows")
+def test_an_interpreter_named_without_exe(ctx, repo):
+    scripts = repo / ".venv" / "Scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "python.exe").write_bytes(b"")
+    found = finalcheck._interpreter(".venv/Scripts/python", ctx, repo)
+    assert found == [str(scripts / "python.exe")]
+
+
+def test_the_value_of_an_unknown_option_may_be_a_path(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".env").write_text("")
+    (tmp_path / "tests").mkdir()
+    assert finalcheck._plain_options(["--envfile", ".env"]) == ["--envfile", ".env"]
+    assert finalcheck._plain_options(["--runslow", "tests"]) == ["--runslow"]
