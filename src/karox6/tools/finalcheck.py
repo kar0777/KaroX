@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import glob
 import os
 import re
 import shlex
@@ -214,9 +215,13 @@ def _from_here(target: str, cwd: Path, ctx: ToolContext) -> str:
     if not Path(file).is_absolute() and not file.startswith(("/", "~")):
         return target
     path = ctx.resolve(file)
-    if _inside(path, ctx.workspace) is None and _inside(path, cwd) is None:
+    homes = [ctx.workspace, cwd, *([ctx.original.root] if ctx.original is not None else [])]
+    if all(_inside(path, home) is None for home in homes):
         return target
-    return Path(os.path.relpath(path.resolve(), cwd.resolve())).as_posix() + sep + rest
+    try:
+        return Path(os.path.relpath(path.resolve(), cwd.resolve())).as_posix() + sep + rest
+    except ValueError:  # another drive
+        return target
 
 
 def _plain_options(options: list[str]) -> list[str]:
@@ -253,6 +258,7 @@ class _Check:
     related: bool = False  # other tests passed as well
     latest: float = 0.0  # no run goes on after it
     unknown: bool = False  # failures whose result on the original code is not known
+    absent: set[str] = field(default_factory=set)  # targets that name no test
     runs: int = 0
     direct: str | None = None  # the interpreter itself, for runs in the snapshot
 
@@ -280,10 +286,14 @@ class _Check:
                 before, rest = await self._runs(base, new, related)
         if rest.code is None:  # the comparisons are small: a little time for them
             self.deadline = max(self.deadline, min(self.latest, time.monotonic() + AFTER_S))
-            if before is not None and before.code is None and base is not None:
+            never = before is None or (before.code is None and not before.seconds)
+            if new and never and base is not None:  # not one that used up its time
                 async with base._lock:
                     before = await self._before(base, new)
-        lost = [t for t in new if not self._cases_of(rest, [t])]
+        none = [t for t in (*new, *related) if self._node(t) in self.absent]
+        if any(t in none for t in new) or (related and all(t in none for t in related)):
+            self.failed = True
+        lost = [t for t in new if t not in none and not self._cases_of(rest, [t])]
         extra = None
         if lost and related and rest.code in (None, 0, 1, 5):
             # pytest leaves some files out of a wider target (python_files, norecursedirs)
@@ -293,9 +303,15 @@ class _Check:
             elif not extra.cases:
                 self._no_result("New tests", extra)
         now = {t: rest.cases[t] for t in self._cases_of(rest, new)}
+        if base is not None:  # older tests in a file given as a whole: judged as related ones
+            named = self._cases_of(rest, [t for t in new if "::" in t])
+            for i in [i for i in now if now[i] == "bad" and "::" in i and i not in named]:
+                if not self._is_added(i):
+                    del now[i]
         if extra is not None:
             now |= extra.cases
             self._bad_end(extra)
+            self.cut = extra.code is None
         if now:
             self._new_now(now, (extra if extra and extra.bad else rest).text, before)
         if extra and extra.cases and rest.code == 5:
@@ -325,7 +341,8 @@ class _Check:
             return None, await self._on_change(targets)
         if not _room():
             rest = await self._on_change(targets)
-            return await self._before(base, new), rest
+            # out of time: ``run`` asks later, with a little time added
+            return (None if rest.code is None else await self._before(base, new)), rest
         together: list[ProcessRun] = []
         first = asyncio.ensure_future(self._before(base, new, together))
         second = asyncio.ensure_future(self._on_change(targets, together))
@@ -399,6 +416,7 @@ class _Check:
         absent = [i for i, state in gone.items() if state == "absent"]
         if absent:
             self._list("No such test, left out", absent)
+            self.absent.update(absent)
             self.failed = self.failed or not out.cases
         return out
 
@@ -438,6 +456,7 @@ class _Check:
         argv = [*(python or self.python), "-m", "pytest"]
         argv += self.extra if options is None else options
         argv += ["-q", "-rfE", "-p", "no:cacheprovider", "--continue-on-collection-errors"]
+        argv.append("--maxfail=0")  # the project's own configuration may say -x
         argv += ["--junit-prefix=", f"--junitxml={report.as_posix()}", *targets]
         full = shell_env({**self.ctx.env, **(env or {})})
         argv[0] = shutil.which(argv[0], path=full.get("PATH")) or argv[0]
@@ -479,6 +498,8 @@ class _Check:
         out.seconds = time.monotonic() - started
         out.text, _ = run.output_text()
         out.code = None if run.killed or late else run.returncode
+        if run.active:  # a process a test left behind
+            await run.kill()
         for case, state in read_cases(report).items():
             out.cases[self._id(case, targets)] = state
         with contextlib.suppress(OSError):
@@ -552,6 +573,7 @@ class _Check:
                 undo[dest] = dest.read_bytes() if dest.is_file() else None
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 dest.write_bytes(source.read_bytes())
+                _forget_compiled(dest)
 
     # -- the report -----------------------------------------------------------------
 
@@ -588,11 +610,13 @@ class _Check:
         more = f" (+{len(cases) - SHOWN} more)" if len(cases) > SHOWN else ""
         return ", ".join(cases[:SHOWN]) + more
 
+    def _node(self, target: str) -> str:
+        base = self.ctx.original
+        return _node_id(target, self.cwd, base.root if base is not None else self.cwd)
+
     def _cases_of(self, run: Outcome, targets: list[str]) -> list[str]:
         """The cases of ``run`` that belong to ``targets``."""
-        base = self.ctx.original
-        root = base.root if base is not None else self.cwd
-        wanted = [w for t in targets if (w := _node_id(t, self.cwd, root))]
+        wanted = [w for t in targets if (w := self._node(t))]
         return [
             i
             for i in run.cases
@@ -606,7 +630,8 @@ class _Check:
         ]
 
     def _new_now(self, now: dict[str, str], text: str, before: Outcome | None) -> None:
-        self.lines.append(f"New tests on your change: {Outcome(cases=now).of(list(now))}.")
+        until = ", stopped at the time limit: some did not run" if self.cut else ""
+        self.lines.append(f"New tests on your change: {Outcome(cases=now).of(list(now))}{until}.")
         if "bad" in now.values():
             self.failed = True
             self.tails.append(("tests on your change", text))
@@ -646,17 +671,28 @@ class _Check:
         missing = [k for k in passed if there[k] == "missing"]
         skipped = [k for k in passed if there[k] == "skip"]
         same = [k for k in passed if there[k] == "ok"]
-        self.shown = bool(caught or missing)
+        why = _CANNOT_LOAD.findall(before.text)
+        # a file that does not load, or a conftest.py: not a pytest that never started
+        broken = {i.partition("::")[0] for i in before.bad if "::" not in i}
+        broken |= {
+            t.strip().partition("::")[0]
+            for k, t in _NOT_FOUND.findall(before.text)
+            if k != "not found:"
+        }
+        unloaded = bool(missing) and bool(why) and (bool(broken) or not before.cases)
+        self.shown = bool(caught) or unloaded
         if caught:
             self.lines.append(
                 f"{label}: {len(caught)} fail there, so they show the change {took}: "
                 f"{self._names(caught)}"
             )
-        if missing:
-            why = _CANNOT_LOAD.findall(before.text)
-            reason = f" ({why[-1][:200]})" if why else ""
-            what = "they" if len(missing) == len(passed) else f"{len(missing)}"
+        what = "they" if len(missing) == len(passed) else f"{len(missing)}"
+        if unloaded:
+            reason = f" ({why[-1][:200]})"
             self.lines.append(f"{label}: {what} cannot be loaded or run there{reason} {took}.")
+        elif missing:
+            end = f", pytest ended with exit code {before.code}" if not before.cases else ""
+            self.lines.append(f"{label}: {what} gave no result there{end} {took}.")
         if skipped:
             self.lines.append(f"{label}: skipped there: {self._names(skipped)}")
         if same and len(same) == len(passed):
@@ -688,9 +724,9 @@ class _Check:
         self.related = any(v == "ok" and i not in new for i, v in rest.cases.items())
         label = "All tests on your change" if new else "Related tests on your change"
         until = ", stopped at the time limit: the tests after that did not run"
-        self.cut = rest.code is None
+        self.cut = self.cut or rest.code is None
         self.lines.append(
-            f"{label}: {rest.count()} ({rest.seconds:.1f} s{until if self.cut else ''})."
+            f"{label}: {rest.count()} ({rest.seconds:.1f} s{until if rest.code is None else ''})."
         )
         self._bad_end(rest)
         ids = [i for i in rest.bad if i not in new]
@@ -705,6 +741,13 @@ class _Check:
                 self.cwd,
                 options=_plain_options(self.extra),
             )
+            files = [i for i in suspects if "::" not in i and _state(again, i) == "ok"]
+            inner = [i for i in again.bad if "::" in i and i.partition("::")[0] in files]
+            if inner:  # the file loads on its own, but tests in it fail
+                more = await self._statuses(inner[:MAX_IDS])
+                old |= {i: more.get(i, "unknown") for i in inner}
+                ids += inner
+                suspects += [i for i in inner if old[i] in ("ok", "skip", "absent")]
             calm = [i for i in suspects if _state(again, i) == "ok"]
             suspects = [i for i in suspects if i not in calm]
             self._list("  passed when run again on their own (order or timing)", calm)
@@ -890,6 +933,16 @@ def _put_back(undo: dict[Path, bytes | None]) -> None:
                 path.unlink()
             else:
                 path.write_bytes(old)
+        _forget_compiled(path)
+
+
+def _forget_compiled(path: Path) -> None:
+    """Python tells versions of a file by size and full second: both may be the same."""
+    cache = path.parent / "__pycache__"
+    if path.suffix == ".py" and cache.is_dir():
+        for file in cache.glob(f"{glob.escape(path.stem)}.*.pyc"):
+            with contextlib.suppress(OSError):
+                file.unlink()
 
 
 def changed_paths(base: Baseline) -> list[str]:

@@ -536,3 +536,11 @@ def test_spill_keeps_more_tail_and_names_long_lines(ctx):
     assert "longer than 2000 chars" in result.content
     tail = result.content.split("[...]")[1]
     assert "t" * 3000 in tail
+
+
+def test_links_in_the_output_do_not_swallow_the_text_between_them():
+    from karox6.tools.proc import clean_text
+
+    link = "\x1b]8;;file:///a.py\x1b\\a.py\x1b]8;;\x1b\\"
+    assert clean_text(f"{link} FAILED\n{link} ok\x1b(B\n".encode()) == "a.py FAILED\na.py ok\n"
+    assert clean_text(b"\x1b]0;title\x07text") == "text"

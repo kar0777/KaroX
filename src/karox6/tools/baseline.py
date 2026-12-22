@@ -263,6 +263,7 @@ class Baseline:
     import_dirs: dict[str, list[str]] = field(default_factory=dict)  # python -> project dirs
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _extracting: asyncio.Future[Path | None] | None = None
+    _dropped: bool = False
     configs: dict[str, str] = field(default_factory=dict)  # run dir -> pytest config text
     untracked: frozenset[str] = frozenset()  # untracked files at the start: not in the snapshot
 
@@ -519,6 +520,7 @@ class Baseline:
 
     def drop_tree(self) -> None:
         """Free the disk space of the extracted code; a later use extracts it again."""
+        self._dropped = True  # a thread still writing it removes it at its end
         if self._extracting is not None and self._extracting.done() and not self.broken:
             shutil.rmtree(self.session_dir / "baseline" / "tree", ignore_errors=True)
             self.tree = None
@@ -773,6 +775,7 @@ class Baseline:
         version files) that a test run needs."""
         if self.tree is not None or self.broken:
             return self.tree
+        self._dropped = False
         tree = self.session_dir / "baseline" / "tree"
         index = tree.parent / "index"
         try:
@@ -805,6 +808,9 @@ class Baseline:
         finally:
             with contextlib.suppress(OSError):
                 index.unlink()
+        if self._dropped:
+            shutil.rmtree(tree, ignore_errors=True)
+            return None
         self.tree = tree
         return tree
 

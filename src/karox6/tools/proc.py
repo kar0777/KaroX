@@ -18,7 +18,7 @@ from karox6.tools.testwatch import describe, read_progress
 
 HEAD_CAP = 64 * 1024
 TAIL_CAP = 64 * 1024
-_ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*(?:\x07|\x1b\\)")
+_ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][A-Z0-9]")
 
 
 SILENT_NOTE_S = 120

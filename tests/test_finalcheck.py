@@ -787,3 +787,219 @@ def test_a_failed_check_is_never_called_verified(ctx, repo):
     text = check(ctx, **new).content
     assert "[final_check: FAILED" in text
     assert finalcheck.VERIFIED not in text
+
+
+# -- third review: verdicts that claimed too much or too little ----------------------
+
+
+def test_a_file_that_loads_only_alone_is_judged_by_its_tests(ctx, repo):
+    # two test files of one name without __init__.py: together the second does not load
+    for d in ("a", "b"):
+        (repo / d).mkdir()
+    (repo / "a" / "test_same.py").write_text("def test_a():\n    assert True\n")
+    (repo / "b" / "test_same.py").write_text(
+        "import pathlib, sys\nsys.path.insert(0, str(pathlib.Path(__file__).parents[1]))\n"
+        "from lib import add\n\n\ndef test_reg():\n    assert add(1, 2) == 3\n"
+    )
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "two")
+    ctx.original = Baseline.snapshot(repo, ctx.session_dir, ctx.shell)
+    assert "[final_check: passed" in check(ctx, related_tests=["a", "b"]).content
+    (repo / "lib.py").write_text(FIXED.replace("a + b", "a + b + 1"))
+    text = check(ctx, related_tests=["a", "b"]).content
+    assert "[final_check: FAILED" in text
+    assert "b/test_same.py::test_reg" in text
+
+
+@pytest.mark.parametrize("where", ["ini", "env"])
+def test_a_project_that_stops_at_the_first_failure_is_run_to_the_end(ctx, repo, monkeypatch, where):
+    if where == "ini":
+        (repo / "pytest.ini").write_text("[pytest]\naddopts = -x\n")
+    else:
+        ctx.env = {**ctx.env, "PYTEST_ADDOPTS": "--maxfail=1"}
+    late = "\n\ndef test_zz_late():\n    from lib import sub\n\n    assert sub(1, 3) == 2\n"
+    (repo / "tests" / "test_lib.py").write_text(TESTS + late)
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "late")
+    ctx.original = Baseline.snapshot(repo, ctx.session_dir, ctx.shell)
+    fix(repo, tests=TESTS + late)
+    text = check(ctx, related_tests=["tests"]).content
+    assert "test_zz_late" in text
+    assert "[final_check: FAILED" in text
+
+
+def test_the_snapshot_forgets_the_compiled_new_test(ctx, repo):
+    """Same size and same second: Python would take the byte code of the other version."""
+    base = ctx.original
+    tree = base._extract()
+    test = tree / "tests" / "test_lib.py"
+    cache = test.parent / "__pycache__"
+    cache.mkdir()
+    old = cache / "test_lib.cpython-312-pytest-9.pyc"
+    other = cache / "test_library.cpython-312.pyc"
+    one = finalcheck._Check(ctx, [PY], [], repo, 1e12)
+    undo = {}
+    old.write_bytes(b"x")
+    other.write_bytes(b"x")
+    fix(repo)
+    one._lay_tests(base, tree, ["tests/test_lib.py"], undo)
+    assert not old.exists()
+    old.write_bytes(b"x")
+    finalcheck._put_back(undo)
+    assert not old.exists()
+    assert other.exists()
+
+
+def test_an_original_run_that_never_started_shows_nothing(ctx, repo):
+    fix(repo, tests=TESTS + "\n\ndef test_idle():\n    assert True\n")
+    # an untracked configuration file: pytest finds it on the change only
+    (repo / "local.ini").write_text("[pytest]\n")
+    text = check(
+        ctx,
+        new_tests=["tests/test_lib.py::test_idle"],
+        related_tests=["tests"],
+        pytest_args=["-c", "local.ini"],
+    ).content
+    assert finalcheck.VERIFIED not in text
+    assert "cannot be loaded" not in text
+
+
+def test_new_tests_cut_by_the_time_limit_are_said_to_be_cut(ctx, repo, monkeypatch):
+    fix(repo)
+    (repo / "tests" / "check_slow.py").write_text(
+        "import time\n\n\ndef test_fast():\n    from lib import sub\n\n"
+        "    assert sub(3, 1) == 2\n\n\ndef test_slow():\n    time.sleep(60)\n"
+    )
+    monkeypatch.setattr(finalcheck, "GRACE_S", 3)
+    text = check(
+        ctx, new_tests=["tests/check_slow.py"], related_tests=["tests"], timeout=12
+    ).content
+    assert "[final_check: passed," not in text
+    assert "time limit" in text
+    assert finalcheck.VERIFIED not in text
+
+
+def test_an_old_failure_in_the_file_of_the_new_test_is_old(ctx, repo):
+    fix(repo)
+    text = check(ctx, new_tests=["tests/test_lib.py"], related_tests=["tests"]).content
+    assert "also failed on the original code: tests/test_lib.py::test_old_bug" in text
+    assert "[final_check: passed" in text
+
+
+def test_a_named_test_that_fails_is_never_an_old_failure(ctx, repo):
+    fix(repo)
+    text = check(
+        ctx, new_tests=["tests/test_lib.py::test_old_bug"], related_tests=["tests"]
+    ).content
+    assert "[final_check: FAILED" in text
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"new_tests": ["tests/test_lib.py::test_sub", "tests/test_lib.py::test_typo"]},
+        {
+            "new_tests": ["tests/test_lib.py::test_sub"],
+            "related_tests": ["tests/test_lib.py::test_typo"],
+        },
+    ],
+)
+def test_a_test_name_that_matches_nothing_is_not_passed_over(ctx, repo, args):
+    fix(repo)
+    text = check(ctx, **args).content
+    assert text.count("No such test, left out") == 1
+    assert "[final_check: FAILED" in text
+
+
+def test_many_tests_of_a_file_that_does_not_load_take_two_runs(ctx, repo, monkeypatch):
+    many = "".join(f"\n\ndef test_n{i}():\n    assert twice(1) == 3\n" for i in range(12))
+    (repo / "tests" / "test_twice.py").write_text("from lib import twice\n" + many)
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "broken")
+    ctx.original = Baseline.snapshot(repo, ctx.session_dir, ctx.shell)
+    fix(repo, lib=FIXED + "\n\ndef twice(a):\n    return 2 * a\n")
+    runs = []
+    real = finalcheck._Check._pytest
+
+    async def counted(self, targets, *a, **k):
+        runs.append(len(targets))
+        return await real(self, targets, *a, **k)
+
+    monkeypatch.setattr(finalcheck._Check, "_pytest", counted)
+    text = check(ctx, related_tests=["tests/test_twice.py"]).content
+    assert "also failed on the original code" in text
+    assert len(runs) <= 3
+
+
+def test_without_room_a_slow_check_still_compares_the_new_test(ctx, repo, monkeypatch):
+    monkeypatch.setattr(finalcheck, "_room", lambda: False)
+    monkeypatch.setattr(finalcheck, "GRACE_S", 3)
+    fix(repo)
+    (repo / "tests" / "test_zslow.py").write_text(
+        "import time\n\n\ndef test_slow():\n    time.sleep(60)\n"
+    )
+    text = check(
+        ctx,
+        new_tests=["tests/test_lib.py::test_sub"],
+        related_tests=["tests/test_lib.py", "tests/test_zslow.py"],
+        timeout=12,
+    ).content
+    assert "no snapshot" not in text
+    assert "1 fail there, so they show the change" in text
+
+
+def test_a_new_test_that_hangs_on_the_original_code_hangs_once(ctx, repo, monkeypatch):
+    monkeypatch.setattr(finalcheck, "_room", lambda: True)
+    monkeypatch.setattr(finalcheck, "GRACE_S", 3)
+    runs = []
+    real = finalcheck._Check._before
+
+    async def counted(self, *a, **k):
+        runs.append(1)
+        return await real(self, *a, **k)
+
+    monkeypatch.setattr(finalcheck._Check, "_before", counted)
+    hang = "\n\ndef test_hang():\n    import time\n\n    time.sleep(60)\n"
+    fix(repo, tests=TESTS + hang)
+    check(ctx, new_tests=["tests/test_lib.py::test_hang"], related_tests=["tests"], timeout=12)
+    assert len(runs) == 1
+
+
+def test_an_absolute_path_outside_the_workspace_means_the_snapshot_too(ctx, repo):
+    (repo / "pkg").mkdir()
+    ctx.workspace = repo / "pkg"
+    target = f"{repo.as_posix()}/tests/test_lib.py::test_sub"
+    assert finalcheck._from_here(target, repo / "pkg", ctx) == "../tests/test_lib.py::test_sub"
+
+
+def test_a_snapshot_still_being_written_is_removed_too(ctx, repo, monkeypatch):
+    base = ctx.original
+    real = Baseline._copy_ignored
+
+    def late(self, tree):
+        real(self, tree)
+        self.drop_tree()  # the session ended meanwhile
+
+    monkeypatch.setattr(Baseline, "_copy_ignored", late)
+
+    async def go():
+        base._extracting = asyncio.ensure_future(asyncio.to_thread(base._extract))
+        return await base._extracting
+
+    assert asyncio.run(go()) is None
+    assert not (ctx.session_dir / "baseline" / "tree").exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="uses a detached sleep")
+def test_nothing_a_test_started_outlives_the_check(ctx, repo):
+    fix(repo)
+    (repo / "tests" / "test_child.py").write_text(
+        "import pathlib, subprocess\n\n\ndef test_child():\n"
+        "    p = subprocess.Popen(['sleep', '300'])\n"
+        "    pathlib.Path('child.pid').write_text(str(p.pid))\n"
+    )
+    out = check(ctx, related_tests=["tests/test_child.py"], pytest_args=["-s"])
+    assert "[final_check: passed" in out.content
+    pid = int((repo / "child.pid").read_text())
+    stat = Path(f"/proc/{pid}/stat")
+    assert not stat.exists() or stat.read_text().split()[2] == "Z"
