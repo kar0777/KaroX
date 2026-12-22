@@ -303,18 +303,18 @@ class _Check:
             elif not extra.cases:
                 self._no_result("New tests", extra)
         now = {t: rest.cases[t] for t in self._cases_of(rest, new)}
-        if base is not None:  # older tests in a file given as a whole: judged as related ones
-            named = self._cases_of(rest, [t for t in new if "::" in t])
-            for i in [i for i in now if now[i] == "bad" and "::" in i and i not in named]:
-                if not self._is_added(i):
-                    del now[i]
         if extra is not None:
             now |= extra.cases
             self._bad_end(extra)
             self.cut = extra.code is None
+        if base is not None:  # older tests in a file given as a whole: judged as related ones
+            named = self._cases_of(Outcome(cases=now), [t for t in new if "::" in t])
+            for i in [i for i in now if now[i] == "bad" and "::" in i and i not in named]:
+                if not self._is_added(i):
+                    rest.cases[i] = now.pop(i)
         if now:
             self._new_now(now, (extra if extra and extra.bad else rest).text, before)
-        if extra and extra.cases and rest.code == 5:
+        if extra and extra.cases and rest.code == 5 and not rest.cases:
             self.lines.append("Related tests: pytest collected none.")
         else:
             await self._related(rest, set(now))
@@ -750,14 +750,22 @@ class _Check:
                 suspects += [i for i in inner if old[i] in ("ok", "skip", "absent")]
             calm = [i for i in suspects if _state(again, i) == "ok"]
             quiet = [i for i in suspects if _state(again, i) == "skip" == old.get(i)]
-            suspects = [i for i in suspects if i not in calm and i not in quiet]
+            late = [i for i in suspects if again.code is None and _state(again, i) == "unknown"]
+            suspects = [i for i in suspects if i not in (*calm, *quiet, *late)]
             self._list("  passed when run again on their own (order or timing)", calm)
             self._list(
                 "  fail only together with other tests (skipped alone, as on the original code), "
                 "original result unknown",
                 quiet,
             )
-            self.unknown = bool(quiet)
+            self._list(
+                "  passed on the original code, no time to run them again on your change (flaky, "
+                "or your change broke them)",
+                [i for i in late if old[i] == "ok"],
+            )
+            open_ = [i for i in late if old[i] != "ok"]
+            self._list("  fail, new or skipped on the original code, no time to run again", open_)
+            self.unknown = bool(quiet or late)
         self._list("  also failed on the original code", [i for i in ids if old.get(i) == "bad"])
         self._list(
             "  passed on the original code, so your change broke them",

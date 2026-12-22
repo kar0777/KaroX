@@ -1057,3 +1057,50 @@ def test_a_comparison_cut_short_keeps_what_it_learned(ctx, repo, monkeypatch):
     assert "original result unknown: tests/test_lib.py::test_old_bug" in text
     known = {i: s for (_, i), s in ctx.original.results.items()}
     assert known == {"tests/test_lib.py::test_add": "ok"}  # the other may be asked again
+
+
+def test_old_failures_of_a_new_test_file_run_on_its_own_are_old_too(ctx, repo):
+    # pytest leaves check_more.py out of `tests`, so it gets a run of its own
+    (repo / "tests" / "check_more.py").write_text(TESTS)
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "more")
+    ctx.original = Baseline.snapshot(repo, ctx.session_dir, ctx.shell)
+    fix(repo, tests=TESTS)
+    (repo / "tests" / "check_more.py").write_text(TESTS + NEW)
+    text = check(ctx, new_tests=["tests/check_more.py"], related_tests=["tests"]).content
+    assert "New tests on your change: 2 passed." in text
+    assert "tests/check_more.py::test_old_bug" in text
+    assert "[final_check: passed" in text
+
+
+def test_no_time_to_run_a_failure_again_is_no_proof(ctx, repo, monkeypatch):
+    fix(repo, lib=FIXED.replace("a + b", "a + b + 1"))
+    real = finalcheck._Check._pytest
+    runs = []
+
+    async def cut(self, targets, cwd, *a, **k):
+        runs.append(1)
+        if len(runs) == 3:  # change, original, change again
+            assert cwd == repo
+            return finalcheck.Outcome()
+        return await real(self, targets, cwd, *a, **k)
+
+    monkeypatch.setattr(finalcheck._Check, "_pytest", cut)
+    text = check(ctx, related_tests=["tests"]).content
+    assert len(runs) == 3
+    assert "so your change broke them" not in text
+    assert "passed on the original code, no time to run them again" in text
+    assert "[final_check: incomplete" in text
+
+
+def test_an_old_failure_is_named_when_nothing_related_was_collected(ctx, repo):
+    (repo / "tests" / "check_more.py").write_text(TESTS)
+    (repo / "empty").mkdir()
+    (repo / "empty" / "test_none.py").write_text("X = 1\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "more")
+    ctx.original = Baseline.snapshot(repo, ctx.session_dir, ctx.shell)
+    fix(repo, tests=TESTS)
+    (repo / "tests" / "check_more.py").write_text(TESTS + NEW)
+    text = check(ctx, new_tests=["tests/check_more.py"], related_tests=["empty"]).content
+    assert "test_old_bug" in text
