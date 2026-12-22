@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 import time
+import zlib
 from pathlib import Path
 
 import pytest
@@ -201,3 +202,79 @@ def test_a_script_may_import_and_the_page_bytes_stay_as_they_are(monkeypatch, tm
     script = "import { x } from './mod.js'; console.log('x=' + x);"
     result = asyncio.run(tool.run({"target": "p.html", "script": script}, _ctx(tmp_path)))
     assert "x=7" in result.content, result.content
+
+
+def test_the_page_gets_the_whole_picture_and_can_run_past_it(monkeypatch, tmp_path):
+    """The page's viewport is the picture's size from the start: a canvas sized once at
+    load covers the last row and column, and page time passes for animations."""
+    monkeypatch.delenv("KAROX_BROWSER", raising=False)
+    found = browser.find_browser()
+    if found is None:
+        pytest.skip("no Chromium-family browser installed")
+    (tmp_path / "c.html").write_text(
+        "<body style='margin:0;overflow:hidden;background:#000'><canvas></canvas><script>"
+        "const c = document.querySelector('canvas'), g = c.getContext('2d');"
+        "c.width = innerWidth; c.height = innerHeight; c.style.display = 'block';"
+        "g.fillStyle = '#0f0'; g.fillRect(0, 0, c.width, c.height);"
+        "onresize = () => console.log('resized');"
+        "let n = 0, t0 = performance.now(); (function f() { n++; requestAnimationFrame(f); })();"
+        "setTimeout(() => console.log('size', innerWidth, innerHeight, 'moved', n > 5), 900);"
+        "</script></body>",
+        encoding="utf-8",
+    )
+    tool = browser.PageScreenshotTool(found)
+    args = {"target": "c.html", "width": 640, "height": 480, "wait_ms": 1000}
+    result = asyncio.run(tool.run(args, _ctx(tmp_path)))
+    assert not result.is_error, result.content
+    assert "size 640 480 moved true" in result.content
+    assert "resized" not in result.content
+    png = result.meta["image_png"]
+    assert (int.from_bytes(png[16:20], "big"), int.from_bytes(png[20:24], "big")) == (640, 480)
+    channels = {2: 3, 6: 4}[png[25]]
+    data, at = b"", 8
+    while at < len(png):
+        length = int.from_bytes(png[at : at + 4], "big")
+        if png[at + 4 : at + 8] == b"IDAT":
+            data += png[at + 8 : at + 8 + length]
+        at += length + 12
+    raw, stride = zlib.decompress(data), 640 * channels
+    rows, previous = [], bytes(stride)
+    for y in range(480):
+        kind, line = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1 :][:stride])
+        for i in range(stride):
+            left = line[i - channels] if i >= channels else 0
+            up, corner = previous[i], previous[i - channels] if i >= channels else 0
+            guess = left + up - corner
+            paeth = min((left, up, corner), key=lambda v: abs(guess - v))
+            line[i] = (line[i] + (0, left, up, (left + up) // 2, paeth)[kind]) & 255
+        previous = bytes(line)
+        rows.append(previous)
+    assert rows[-1][:3] == rows[0][:3] == rows[-1][-channels:][:3] == b"\x00\xff\x00"
+
+
+def test_a_page_that_never_stops_loading_ends_at_the_limit(monkeypatch, tmp_path):
+    monkeypatch.delenv("KAROX_BROWSER", raising=False)
+    found = browser.find_browser()
+    if found is None:
+        pytest.skip("no Chromium-family browser installed")
+    monkeypatch.setattr(browser, "TIME_LIMIT_S", 6.0)
+    (tmp_path / "busy.html").write_text("<script>while (true) {}</script>", encoding="utf-8")
+    before = _leftovers()
+    tool = browser.PageScreenshotTool(found)
+    began = time.monotonic()
+    result = asyncio.run(tool.run({"target": "busy.html", "wait_ms": 200}, _ctx(tmp_path)))
+    assert result.is_error
+    assert "did not finish" in result.content
+    assert time.monotonic() - began < 40
+    assert _leftovers() <= before
+
+
+def test_a_page_that_cannot_be_opened_says_why(monkeypatch, tmp_path):
+    monkeypatch.delenv("KAROX_BROWSER", raising=False)
+    found = browser.find_browser()
+    if found is None:
+        pytest.skip("no Chromium-family browser installed")
+    tool = browser.PageScreenshotTool(found)
+    result = asyncio.run(tool.run({"target": "http://127.0.0.1:9/x"}, _ctx(tmp_path)))
+    assert result.is_error
+    assert "cannot open the page: net::ERR_" in result.content

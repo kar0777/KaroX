@@ -12,6 +12,7 @@ hundreds of steps on pixel statistics instead of looking.
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import os
 import re
@@ -20,14 +21,18 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
+from karox6.browser.cdp import CDP, CDPError
+from karox6.browser.ws import ConnectionClosed
 from karox6.lifetime import join_karox_job
 from karox6.tools.base import ToolContext, ToolResult
 from karox6.tools.proc import kill_tree
 
 TIME_LIMIT_S = 90.0
+LOAD_LIMIT_S = 40.0  # a page that has not loaded by then is shown as it is
 DEFAULT_WAIT_MS = 2500
 MAX_WAIT_MS = 20_000
 MAX_SIDE = 2560
@@ -115,8 +120,8 @@ class PageScreenshotTool:
         "PNG screenshot and the page's console messages and uncaught errors. Use it to check "
         "what you build for the browser (layout, canvas, WebGL/Three.js scenes, animations) "
         "instead of guessing from code or pixel numbers; take several with different "
-        "`wait_ms` to see motion. The page runs `wait_ms` of page time before the shot "
-        "(timers and requestAnimationFrame advance). One call takes a few seconds. "
+        "`wait_ms` to see motion. The page runs for `wait_ms` after it has loaded "
+        "(timers and requestAnimationFrame run in real time). One call takes a few seconds. "
         "`script` runs your JavaScript in the page after its own scripts (move the camera, "
         "hide objects, console.log values: the output comes back), so prefer this tool to "
         "writing Playwright or Puppeteer scripts; the page must expose what you touch, e.g. "
@@ -136,8 +141,8 @@ class PageScreenshotTool:
             "height": {"type": "integer", "description": "Viewport height in px (default 800)."},
             "wait_ms": {
                 "type": "integer",
-                "description": f"Page time before the shot (default {DEFAULT_WAIT_MS}, max "
-                f"{MAX_WAIT_MS}).",
+                "description": f"Time between the load and the shot (default {DEFAULT_WAIT_MS}, "
+                f"max {MAX_WAIT_MS}).",
             },
             "script": {
                 "type": "string",
@@ -235,18 +240,21 @@ class PageScreenshotTool:
                 "--enable-logging=stderr",
                 "--v=0",
                 f"--window-size={width},{height}",
-                f"--virtual-time-budget={wait}",
-                f"--screenshot={png}",
+                "--remote-debugging-port=0",
             ]
             if url.startswith("file:"):
                 argv.append("--allow-file-access-from-files")  # its own local ES modules
-            argv.append(url)
-            code, log = await _run(argv, folder)
+            argv.append("about:blank")
+
+            async def drive() -> None:
+                await _capture(folder, url, (width, height), wait)
+
+            code, log = await _run(argv, folder, drive)
             if code is None:
                 return ToolResult(
                     f"Error: the browser did not finish within {TIME_LIMIT_S:.0f}s (stopped). "
-                    "A page that never goes idle (endless network requests) cannot be "
-                    "captured; try a smaller wait_ms.",
+                    "A script that never returns, or a scene too heavy for this machine, "
+                    "keeps it from being captured.",
                     is_error=True,
                 )
             messages = console_lines(log)
@@ -259,7 +267,7 @@ class PageScreenshotTool:
                 )
         finally:
             await asyncio.to_thread(_remove, folder)
-        lines = [f"Screenshot of {shown} ({width}x{height}, after {wait} ms of page time)."]
+        lines = [f"Screenshot of {shown} ({width}x{height}, {wait} ms after it loaded)."]
         if messages:
             lines.append(f"Console ({len(messages)} message(s)):")
             lines += [f"- {m}" for m in messages[:MAX_CONSOLE_LINES]]
@@ -299,8 +307,63 @@ def _clamp(value: Any, default: int, low: int, high: int) -> int:
     return max(low, min(high, int(value)))
 
 
-async def _run(argv: list[str], cwd: Path) -> tuple[int | None, str]:
+async def _capture(folder: Path, url: str, size: tuple[int, int], wait: int) -> None:
+    """Open ``url`` in a viewport of exactly the asked size, let it run ``wait`` ms after
+    it has loaded and save the picture.
+
+    Chromium's own ``--screenshot`` gives the page a viewport smaller by the window's
+    frame (1264x705 for 1280x800) and stretches it right before the shot, too late for a
+    canvas to be drawn again: the picture had an empty strip the page did not cause. Its
+    ``--virtual-time-budget`` fires timers but gave requestAnimationFrame 2 frames in
+    2.5 s, so animations stood still; the wait is real time now."""
+    port_file = folder / "profile" / "DevToolsActivePort"
+    lines: list[str] = []
+    while len(lines) < 2:  # ended by _run's time limit, or when the browser exits
+        with contextlib.suppress(OSError):
+            lines = port_file.read_text(encoding="utf-8").split()
+        await asyncio.sleep(0.02)
+    cdp = await CDP.connect(f"ws://127.0.0.1:{int(lines[0])}{lines[1]}")
+    try:
+        loaded = asyncio.Event()
+
+        def on_event(method: str, _params: dict[str, Any], _session: str | None) -> None:
+            if method == "Page.loadEventFired":
+                loaded.set()
+
+        cdp.listeners.append(on_event)
+        targets = (await cdp.send("Target.getTargets"))["targetInfos"]
+        page = next((t["targetId"] for t in targets if t["type"] == "page"), None)
+        if page is None:
+            raise CDPError("the browser opened no page")
+        attach = {"targetId": page, "flatten": True}
+        tab = (await cdp.send("Target.attachToTarget", attach))["sessionId"]
+
+        async def send(method: str, **params: Any) -> dict[str, Any]:
+            return await cdp.send(method, params, session=tab, timeout=TIME_LIMIT_S)
+
+        await send("Page.enable")
+        view = {"width": size[0], "height": size[1], "deviceScaleFactor": 1, "mobile": False}
+        await send("Emulation.setDeviceMetricsOverride", **view)
+        loaded.clear()
+        opened = await send("Page.navigate", url=url)
+        if opened.get("errorText"):
+            raise CDPError(f"cannot open the page: {opened['errorText']}")
+        with contextlib.suppress(TimeoutError):  # still loading: show what there is
+            await asyncio.wait_for(loaded.wait(), LOAD_LIMIT_S)
+        await asyncio.sleep(wait / 1000)
+        shot = await send("Page.captureScreenshot", format="png")
+        (folder / "shot.png").write_bytes(base64.b64decode(shot["data"]))
+        with contextlib.suppress(CDPError):
+            await cdp.send("Browser.close", timeout=5.0)
+    finally:
+        await cdp.close()
+
+
+async def _run(
+    argv: list[str], cwd: Path, drive: Callable[[], Awaitable[None]] | None = None
+) -> tuple[int | None, str]:
     """Run the browser; (exit code or None after the time limit, the tail of its stderr).
+    ``drive`` steers it meanwhile; when that ends (or fails) the browser is done.
 
     Everything it starts dies with it: on Windows a job object that kills the whole tree
     when closed (and caps its memory), elsewhere its own process group."""
@@ -328,6 +391,8 @@ async def _run(argv: list[str], cwd: Path) -> tuple[int | None, str]:
     tail = _Tail()
     reader = asyncio.ensure_future(tail.pump(proc.stderr))
     try:
+        if drive is not None:
+            return await _driven(proc, drive, reader, tail)
         try:
             await asyncio.wait_for(_exited(proc), TIME_LIMIT_S)
         except TimeoutError:
@@ -338,6 +403,36 @@ async def _run(argv: list[str], cwd: Path) -> tuple[int | None, str]:
         return proc.returncode, tail.text()
     finally:
         await _settle(_stop(proc, job, reader))
+
+
+async def _driven(
+    proc: asyncio.subprocess.Process,
+    drive: Callable[[], Awaitable[None]],
+    reader: asyncio.Future[Any],
+    tail: _Tail,
+) -> tuple[int | None, str]:
+    work = asyncio.ensure_future(drive())
+    ended = asyncio.ensure_future(_exited(proc))
+    try:
+        done, _ = await asyncio.wait(
+            {work, ended}, timeout=TIME_LIMIT_S, return_when=asyncio.FIRST_COMPLETED
+        )
+        if not done:
+            return None, ""
+        problem = ""
+        if work in done:
+            try:
+                work.result()
+            except (CDPError, ConnectionClosed, OSError, ValueError, LookupError) as exc:
+                problem = f"\n{type(exc).__name__}: {exc}"
+        with contextlib.suppress(TimeoutError):  # its log is complete when it is gone
+            await asyncio.wait_for(asyncio.shield(reader), 5.0)
+        return proc.returncode or 0, tail.text() + problem
+    finally:
+        for task in (work, ended):
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await task
 
 
 async def _settle(cleanup: Any) -> None:

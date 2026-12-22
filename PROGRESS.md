@@ -2708,3 +2708,11 @@ dependencies; the lock was stale since prompt_toolkit became a core dependency
 - Idle chat window, clean config, Windows (working set): KaroX 45 MB (70 MB on the very first start), Codex 114 MB, Claude
   Code 134-139 MB (those two on their first-run screens).
 - Running: A/B on GLM, 24 tasks x 2 arms (run 50963438284). Not adopted, not shipped until its rule and a paid check agree.
+
+## 2026-12-22: page_screenshot shows the page as a browser does (dev27, branch finalcheck)
+- Found while preparing the owner's aquarium benchmark. Chromium's `--screenshot` with `--virtual-time-budget` gave the page a
+  viewport smaller than the picture (1264x705 for 1280x800; the stretched part stayed empty) and 2 animation frames in 2.5 s:
+  a moving scene looked frozen and a full-window canvas looked cut off, so a model could "fix" working code.
+- Now the same one-shot browser is steered over its DevTools port: exact viewport from the start, `wait_ms` in real time after
+  the load (131 frames in 2.4 s), a clear error when the page cannot be opened, a page still loading after 40 s is shown as it is.
+  A shot costs the wait in real time (default 2.5 s) on a GPU; without one it is faster (glass scene on a CI machine 4.7 s, was 10.5 s).
