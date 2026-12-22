@@ -13,6 +13,7 @@ import ast
 import asyncio
 import contextlib
 import glob
+import hashlib
 import os
 import re
 import shlex
@@ -60,7 +61,6 @@ _TEST_FILE = re.compile(r"(?:test_.*|.*_test|tests|conftest)\.py")
 _NOT_FOUND = re.compile(r"^ERROR: (not found:|found no collectors for) (.+)$", re.M)
 _SUMMARY = re.compile(r"^=* ?((?:\d+ [a-z]+(?:, )?)+ in [\d.]+s.*?|no tests ran.*?) ?=*$", re.M)
 _CANNOT_LOAD = re.compile(r"^E\s+(\w*(?:Error|Exception)\b.*)$", re.M)
-_DEF = re.compile(r"^\s*(?:async\s+)?def\s+(\w+)|^class\s+(\w+)", re.M)
 
 
 @dataclass(slots=True)
@@ -272,8 +272,11 @@ class _Check:
     async def run(self, new: list[str], related: list[str]) -> ToolResult:
         started = time.monotonic()
         base = self.original
-        if self.ctx.broad_runs is not None:
-            self.ctx.broad_runs.done = True
+        broad, code = self.ctx.broad_runs, None
+        if broad is not None:
+            broad.done, broad.verified = True, None
+            if base is not None:
+                code = await asyncio.to_thread(code_state, base)
         new, related = (
             await self._existing(new, "new_tests"),
             await self._existing(related, "related_tests"),
@@ -326,6 +329,8 @@ class _Check:
         else:
             await self._related(rest, set(now))
         await self._changed_files()
+        if broad is not None:
+            broad.verified = code if self._verified() else None
         return self._result(started)
 
     async def _existing(self, targets: list[str], what: str) -> list[str]:
@@ -741,9 +746,16 @@ class _Check:
                 old |= {i: more.get(i, "unknown") for i in inner}
                 ids += inner
                 suspects += [i for i in inner if old[i] in ("ok", "skip", "absent")]
-            calm = [i for i in suspects if _state(again, i) == "ok"]
-            quiet = [i for i in suspects if _state(again, i) == "skip" == old.get(i)]
-            late = [i for i in suspects if again.code is None and _state(again, i) == "unknown"]
+            # of a file some tests may not have run
+            late = [
+                i
+                for i in suspects
+                if again.code is None
+                and _state(again, i) in (("unknown",) if "::" in i else ("unknown", "ok", "skip"))
+            ]
+            sure = [i for i in suspects if i not in late]
+            calm = [i for i in sure if _state(again, i) == "ok"]
+            quiet = [i for i in sure if _state(again, i) == "skip" == old.get(i)]
             suspects = [i for i in suspects if i not in (*calm, *quiet, *late)]
             self._list("  passed when run again on their own (order or timing)", calm)
             self._list(
@@ -759,7 +771,12 @@ class _Check:
             open_ = [i for i in late if old[i] != "ok"]
             self._list("  fail, new or skipped on the original code, no time to run again", open_)
             self.unknown = bool(quiet or late)
-        self._list("  also failed on the original code", [i for i in ids if old.get(i) == "bad"])
+        known = [i for i in ids if old.get(i) == "bad"]
+        # the "1 error" of the counts: without its name models ran the tests again to find it
+        self._list(
+            "  cannot be loaded, neither on the original code", [i for i in known if "::" not in i]
+        )
+        self._list("  also failed on the original code", [i for i in known if "::" in i])
         self._list(
             "  passed on a copy of the original code, so your change probably broke them",
             [i for i in suspects if old[i] == "ok"],
@@ -812,7 +829,8 @@ class _Check:
                     for i in here:
                         state = _state(run, i)
                         state = gone.get(i, state) if state == "unknown" else state
-                        if whole and state == "unknown" and run.code in (0, 1):
+                        complete = run.code in (0, 1) and " deselected" not in run.text
+                        if whole and state == "unknown" and complete:
                             file = i.partition("::")[0]
                             loaded = gone.get(file) or _state(run, file)
                             state = {"ok": "absent", "skip": "absent"}.get(loaded, loaded)
@@ -828,6 +846,10 @@ class _Check:
         rows = done.stdout.decode("utf-8", "replace").rstrip().splitlines()
         more = f"\n(+{len(rows) - 40} more)" if len(rows) > 40 else ""
         self.lines.append("Changed files (git status --short):\n" + "\n".join(rows[:40]) + more)
+
+    def _verified(self) -> bool:
+        clean = not (self.failed or self.cut or self.unknown)
+        return clean and self.shown and self.related
 
     def _result(self, started: float) -> ToolResult:
         text = "\n".join(self.lines)
@@ -847,7 +869,7 @@ class _Check:
         if self.unknown and not self.failed:
             verdict = "incomplete: see the failures with an unknown original result"
         text += f"\n[final_check: {verdict}, {took:.1f} s"
-        text += f". {VERIFIED}]" if verdict == "passed" and self.shown and self.related else "]"
+        text += f". {VERIFIED}]" if self._verified() else "]"
         good = not self.failed and not self.unknown
         return ToolResult(text, meta={"final_check": good, "seconds": round(took, 1)})
 
@@ -871,7 +893,7 @@ def _state(run: Outcome, i: str) -> str:
 
 def _changed_tests(base: Baseline, cases: list[str]) -> set[str]:
     """The ``cases`` whose test function the session's start did not have, or not like this."""
-    sources: dict[str, tuple[dict[str, str], dict[str, str]] | None] = {}
+    sources: dict[str, tuple[dict[str, str], ...] | None] = {}
     out = set()
     for case in cases:
         path, _, rest = case.partition("::")
@@ -883,27 +905,31 @@ def _changed_tests(base: Baseline, cases: list[str]) -> set[str]:
                     now = (base.root / path).read_bytes()
                     sources[path] = _definitions(done.stdout, now)
         both = sources[path]
-        if both is None:  # a new file
+        if both is None:  # a new file, or one that did not parse
             out.add(case)
             continue
         old, new = both
         name = rest.split("[", 1)[0]
-        while name not in new and "::" in name:  # inherited: its class decides
-            name = name.rpartition("::")[0]
-        if old.get(name) != new.get(name):
+        owner, _, test = name.rpartition("::")
+        if name in new or owner not in new:
+            same = old.get(name) == new.get(name)
+        else:  # inherited: from the classes of this file that have it
+            mine, before = (
+                {k: v for k, v in names.items() if k.endswith(f"::{test}")} for names in (new, old)
+            )
+            same = owner in old and all(before.get(k) == v for k, v in mine.items())
+        if not same:
             out.add(case)
     return out
 
 
-def _definitions(*sources: bytes) -> Any:
+def _definitions(*sources: bytes) -> tuple[dict[str, str], ...] | None:
     """For each source: its functions and classes by name (``Class::test``) and what they
-    say, without comments and layout. Only the names when one of them does not parse."""
+    say, without comments and layout. None when one of them does not parse."""
     try:
-        trees = [ast.parse(source) for source in sources]
+        return tuple(dict(_named(ast.parse(source), "")) for source in sources)
     except (SyntaxError, ValueError):
-        texts = [source.decode("utf-8", "replace") for source in sources]
-        return tuple({n: "" for pair in _DEF.findall(t) for n in pair if n} for t in texts)
-    return tuple(dict(_named(tree, "")) for tree in trees)
+        return None
 
 
 def _named(node: ast.AST, inside: str) -> Iterator[tuple[str, str]]:
@@ -1024,3 +1050,13 @@ def changed_paths(base: Baseline) -> list[str]:
         if done is not None and done.returncode == 0:
             out += [raw.decode("utf-8", "replace") for raw in done.stdout.split(b"\0") if raw]
     return [p for p in dict.fromkeys(out) if p not in base.untracked]
+
+
+def code_state(base: Baseline) -> str:
+    """Stands for the code as it is now: equal as long as only documents change."""
+    state = hashlib.sha256()
+    for name in sorted(changed_paths(base)):
+        if not name.endswith((".md", ".rst", ".txt")):
+            with contextlib.suppress(OSError):
+                state.update(f"{name}\0".encode() + (base.root / name).read_bytes() + b"\0")
+    return state.hexdigest()

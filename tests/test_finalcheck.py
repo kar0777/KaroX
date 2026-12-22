@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 import pytest
@@ -975,18 +976,20 @@ def test_an_absolute_path_outside_the_workspace_means_the_snapshot_too(ctx, repo
 def test_a_snapshot_still_being_written_is_removed_too(ctx, repo, monkeypatch):
     base = ctx.original
     real = Baseline._copy_ignored
+    drops = []
 
     def late(self, tree):
         real(self, tree)
+        drops.append(1)
         self.drop_tree()  # the session ended meanwhile
 
     monkeypatch.setattr(Baseline, "_copy_ignored", late)
 
     async def go():
-        base._extracting = asyncio.ensure_future(asyncio.to_thread(base._extract))
-        return await base._extracting
+        return await base.extract()
 
     assert asyncio.run(go()) is None
+    assert drops
     assert not (ctx.session_dir / "baseline" / "tree").exists()
 
 
@@ -1203,9 +1206,9 @@ def test_a_snapshot_dropped_before_its_thread_started_is_not_written(ctx, repo):
     base = ctx.original
 
     async def go():
-        base.extract()
+        first = base.extract()
         base.drop_tree()  # the worker may not have started yet
-        return await base._extracting
+        return await first
 
     assert asyncio.run(go()) is None
     assert not (ctx.session_dir / "baseline" / "tree").exists()
@@ -1228,3 +1231,115 @@ def test_new_tests_cut_in_the_common_run_are_said_to_be_cut(ctx, repo, monkeypat
     text = check(ctx, new_tests=["tests/test_slow.py"], timeout=12).content
     row = next(r for r in text.splitlines() if r.startswith("New tests on your change"))
     assert "time limit" in row
+
+
+def test_an_extraction_after_a_drop_does_not_wait_for_the_dropped_one(ctx, repo, monkeypatch):
+    base = ctx.original
+    real = Baseline._copy_ignored
+    go_on = threading.Event()
+
+    def slow_first(self, tree):
+        real(self, tree)
+        if tree.name == "tree":
+            go_on.wait(20)
+
+    monkeypatch.setattr(Baseline, "_copy_ignored", slow_first)
+
+    async def go():
+        first = base.extract()
+        await asyncio.sleep(0.2)
+        base.drop_tree()
+        second = await base.extract()
+        go_on.set()
+        return await first, second
+
+    first, second = asyncio.run(go())
+    assert first is None
+    assert second is not None
+    assert (second / "lib.py").is_file()
+    assert base.tree == second
+    assert [p.name for p in second.parent.glob("tree*")] == [second.name]
+
+
+BASE = "class Base:\n    def test_x(self):\n        assert {}\n\n\nclass TestC(Base):\n    {}\n"
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "verdict"),
+    [
+        (("1 == 2", "pass"), ("1 == 3", "pass"), "FAILED"),  # the inherited test was edited
+        (("1 == 2", "pass"), ("1 == 2", "def test_new(self):\n        pass"), "passed"),
+    ],
+)
+def test_an_inherited_test_is_judged_by_its_own_source(ctx, repo, before, after, verdict):
+    (repo / "tests" / "test_c.py").write_text(BASE.format(*before))
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "classes")
+    ctx.original = Baseline.snapshot(repo, ctx.session_dir, ctx.shell)
+    (repo / "tests" / "test_c.py").write_text(BASE.format(*after))
+    text = check(ctx, new_tests=["tests/test_c.py"]).content
+    assert f"[final_check: {verdict}" in text
+
+
+def test_a_failing_test_in_a_file_that_did_not_parse_before(ctx, repo):
+    (repo / "tests" / "test_c.py").write_text("class TestC:\n    def test_a(self:\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "broken")
+    ctx.original = Baseline.snapshot(repo, ctx.session_dir, ctx.shell)
+    (repo / "tests" / "test_c.py").write_text(
+        "class TestC:\n    def test_a(self):\n        assert False\n"
+    )
+    text = check(ctx, new_tests=["tests/test_c.py"]).content
+    assert "[final_check: FAILED" in text
+
+
+def test_a_file_cut_when_run_again_did_not_pass(ctx, repo, monkeypatch):
+    """The common run could not load it, alone it was stopped after its first test."""
+    fix(repo)
+    real = finalcheck._Check._pytest
+    runs = []
+
+    async def played(self, targets, cwd, *a, **k):
+        runs.append(1)
+        out = await real(self, targets, cwd, *a, **k)
+        if len(runs) == 1:
+            out.cases = {"tests/test_lib.py": "bad"}
+            out.code = 1
+        if len(runs) == 3:
+            out.cases = {"tests/test_lib.py::test_add": "ok"}
+            out.code = None
+        return out
+
+    monkeypatch.setattr(finalcheck._Check, "_pytest", played)
+    text = check(ctx, related_tests=["tests"]).content
+    assert len(runs) == 3
+    assert "no time to run them again" in text
+    assert "[final_check: incomplete" in text
+
+
+def test_deselected_failures_are_not_new_ones(ctx, repo, monkeypatch):
+    monkeypatch.setattr(finalcheck, "MAX_IDS", 2)
+    slow = "".join(f"\n\n@pytest.mark.slow\ndef test_n{i}():\n    assert 0\n" for i in range(4))
+    (repo / "tests" / "test_s.py").write_text(
+        f"import pytest\n\n\ndef test_quick():\n    pass\n{slow}"
+    )
+    (repo / "pytest.ini").write_text('[pytest]\naddopts = -m "not slow"\nmarkers =\n    slow: x\n')
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "slow")
+    ctx.original = Baseline.snapshot(repo, ctx.session_dir, ctx.shell)
+    fix(repo)
+    text = check(ctx, related_tests=["tests/test_s.py"], pytest_args=["-m", "slow"]).content
+    assert "original result unknown" in text
+    assert "[final_check: FAILED" not in text
+
+
+def test_a_file_that_never_loaded_is_named_apart(ctx, repo):
+    (repo / "tests" / "test_dead.py").write_text("import not_there\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "dead")
+    ctx.original = Baseline.snapshot(repo, ctx.session_dir, ctx.shell)
+    fix(repo)
+    text = check(ctx, related_tests=["tests"]).content
+    assert "cannot be loaded, neither on the original code: tests/test_dead.py\n" in text
+    assert "also failed on the original code: tests/test_lib.py::test_old_bug\n" in text
+    assert "[final_check: passed" in text

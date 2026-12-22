@@ -5,7 +5,7 @@ import json
 import re
 
 import pytest
-from tests.test_finalcheck import FIXED, NEW, PY, TESTS, fix, git, repo  # noqa: F401
+from tests.test_finalcheck import FIXED, LIB, NEW, PY, TESTS, fix, git, repo  # noqa: F401
 
 from karox6.tools.broadrun import BroadRuns, parse
 from karox6.tools.finalcheck import FinalCheckTool
@@ -62,6 +62,8 @@ T = ["tests"]
         ("pytest tests; pytest other", ["tests", "other"], {}),
         ("pytest tests | tail -1; rm -f /tmp/a.txt", T, {}),
         ("cd pkg && pytest", [], {"moved": ["pkg"]}),
+        ("cd pkg && (pytest tests | tail -1; date +%s)", T, {"moved": ["pkg"]}),
+        ("pytest tests --junitxml=/tmp/r.xml | sed 's/ - .*//' | sort | uniq -c", T, {}),
         # the comparison final_check makes, whatever its size
         (
             "pytest tests/test_a.py -q | tail -2; git stash -q; pytest tests/test_a.py -q; "
@@ -144,6 +146,7 @@ def test_broad_runs_are_recognised(command, targets, more):
         "export PYTHONPATH=src; pytest tests",
         "PYTHONPATH=src; pytest tests",
         "pytest --cov mypkg tests/test_a.py",
+        "pytest tests --cov=mypkg --cov-report=term-missing",
         "pytest --ds proj.settings tests",
         "py -3.12 -m pytest tests",
         "(cd pkg && pytest tests); pytest other",
@@ -151,6 +154,27 @@ def test_broad_runs_are_recognised(command, targets, more):
         "cd - && pytest tests",
         "pytest -m slow tests; pytest -m fast tests",
         "pytest tests 'unclosed",
+        # found by the fifth review
+        "sed -e 1p -e 'w src/out.py' a.py && pytest tests",
+        "sed 's/a/b/w src/out.py;s///' a.py && pytest tests",
+        "sed 's/a/b/e;s///' a.py && pytest tests",
+        "echo x > /tmp/'../workspace/config.py' && pytest tests",
+        'echo x > /tmp/"../config.py" && pytest tests',
+        "uniq in.txt out.txt && pytest tests",
+        "ruff check --add-noqa src && pytest tests",
+        "ruff check -o report.txt src && pytest tests",
+        "mypy --junit-xml out.xml src && pytest tests",
+        "pytest tests --junitxml=report.xml",
+        "pytest tests --junitxml report.xml",
+        "rg --pre ./run x; pytest tests",
+        "date -s 12:00; pytest tests",
+        "git stash; pytest tests/test_a.py; git stash apply",
+        "git stash; pytest tests/test_a.py; git stash pop stash@{1}",
+        "PATH=.venv/bin:$PATH; pytest tests",
+        "TZ=UTC; pytest tests",
+        "source .venv/bin/activate && python3.12 -m pytest tests",
+        "(echo hi && cd pkg && pytest tests) && pytest other",
+        "(source .venv/bin/activate; pytest tests)",
     ],
 )
 def test_everything_else_runs(command):
@@ -235,3 +259,47 @@ def test_without_final_check_nothing_is_answered(ctx, repo):  # noqa: F811
     fix(repo)
     assert ctx.broad_runs is None
     assert "passed" in shell(ctx, f'"{PY}" -m pytest tests -q -p no:cacheprovider')
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "pytest tests/no_match_*",
+        "source .venv/bin/activate 2>/dev/null; pytest tests",  # there is none
+    ],
+)
+def test_no_answer_when_the_call_would_not_work(ctx, repo, gate, command):  # noqa: F811
+    fix(repo)
+    assert gate.answer(command, ctx, repo) is None
+    assert gate.answer("pytest tests", ctx, repo) is not None
+
+
+def test_a_broad_run_of_verified_code_is_answered_once(ctx, repo, gate):  # noqa: F811
+    fix(repo, tests=TESTS.partition("\n\n\ndef test_old")[0] + NEW)
+    args = {"new_tests": ["tests/test_lib.py::test_sub"], "related_tests": ["tests"]}
+    text = asyncio.run(FinalCheckTool().run({**args, "python": PY}, ctx)).content
+    assert "The change is verified" in text
+    (repo / "CHANGES.md").write_text("- sub\n")  # no code
+    said = gate.answer("pytest tests", ctx, repo)
+    assert "has verified exactly this code" in said
+    assert gate.answer("pytest tests", ctx, repo) is None
+    assert gate.answer("pytest -q", ctx, repo) is not None
+    assert gate.answer("pytest .", ctx, repo) is None  # two a session
+
+
+@pytest.mark.parametrize("name", ["lib.py", "tests/data.json"])
+def test_a_broad_run_of_code_changed_since_runs(ctx, repo, gate, name):  # noqa: F811
+    fix(repo, tests=TESTS.partition("\n\n\ndef test_old")[0] + NEW)
+    args = {"new_tests": ["tests/test_lib.py::test_sub"], "related_tests": ["tests"]}
+    asyncio.run(FinalCheckTool().run({**args, "python": PY}, ctx))
+    assert gate.verified
+    with (repo / name).open("a") as file:
+        file.write("\n")
+    assert gate.answer("pytest tests", ctx, repo) is None
+
+
+def test_a_failed_check_answers_nothing(ctx, repo, gate):  # noqa: F811
+    fix(repo, lib=LIB)
+    args = {"new_tests": ["tests/test_lib.py::test_sub"], "related_tests": ["tests"]}
+    asyncio.run(FinalCheckTool().run({**args, "python": PY}, ctx))
+    assert gate.answer("pytest tests", ctx, repo) is None

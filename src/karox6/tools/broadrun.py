@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import glob
 import json
+import os
 import re
 import shlex
 import threading
@@ -30,17 +31,21 @@ _TEST_PATH = re.compile(
     r"(?:^|/)(?:tests?|testing)/|(?:^|/)(?:test_[^/]*|[^/]*_test|conftest)\.py$"
 )
 # what may stand beside the tests: commands that change no file, whatever their arguments
-_READERS = {"echo", "true", "date", "pwd", "sleep", "mypy", "ls", "cat", "head", "tail", "grep"}
-_READERS |= {"rg", "wc", "uniq", "diff", "comm", "cut", "tr"}
+_READERS = {"echo", "true", "pwd", "sleep", "ls", "cat", "head", "tail", "grep"}
+_READERS |= {"wc", "diff", "comm", "cut", "tr"}
 # `sed` scripts that print or substitute; `w` and `e` write files and run commands
-_SED = re.compile(r"[\d,$]+[pdq]|/[^/]*/[pd]|s([/|#,]).*\1.*\1[gpI\d]*")
+_SED = re.compile(
+    r"[\d,$]+[pdq]|/[^/]*/[pd]|s([/|#,])(?:\\.|(?!\1)[^\\\n])*\1(?:\\.|(?!\1)[^\\\n])*\1[gpI\d]*"
+)
+# variables other programs read: setting one changes what the tests run with
+_KNOWN_VARIABLES = re.compile(r"(?:PY\w*|PATH|HOME|LANG|LC_\w+|TZ|TMPDIR|VIRTUAL_ENV|CI)=")
 _QUOTED = re.compile(r"'[^']*'|\"(?:[^\"\\]|\\.)*\"")
 _REDIRECT = re.compile(r"(?:\d|&)?>[>|]?\s*([^\s;|&]*(?:&\d)?)")
 _SUBSTITUTION = re.compile(r"\$\(([^()]*)\)")
 _PYTHON = re.compile(r"(?:^|/)(?:python|pypy)[\d.]*(?:\.exe)?$", re.I)
 _WRAPPERS = {"timeout", "time", "nice", "stdbuf", "exec"}
 # pytest options. Reports: final_check has its own. Flags and values are passed on.
-_REPORT = {"--tb", "--durations", "--color", "--maxfail", "--junitxml", "--junit-xml"}
+_REPORT = {"--tb", "--durations", "--color", "--maxfail"}
 _REPORT_FLAGS = {"--no-header", "--no-summary", "--verbose", "--quiet", "--exitfirst"}
 _REPORT_FLAGS |= {"--showlocals", "--disable-warnings", "--continue-on-collection-errors"}
 _FLAGS = {"--no-cov", "--forked", "--strict-markers", "--runslow", "--run-slow"}
@@ -54,23 +59,31 @@ class BroadRuns:
 
     answered: set[str] = field(default_factory=set)
     done: bool = False  # final_check has run: the model knows the way
+    verified: str | None = None  # the code (``code_state``) it passed without reservation
     lock: threading.Lock = field(default_factory=threading.Lock)  # calls may run side by side
 
     def answer(self, command: str, ctx: ToolContext, cwd: Path) -> str | None:
         """What to say instead of running ``command``, or None to run it."""
-        if self.done or len(self.answered) >= ANSWERS:
+        if len(self.answered) >= ANSWERS or (self.done and self.verified is None):
             return None
         found = parse(command)
         if found is None:
             return None
+        if self.done:
+            return self._already(found.key, ctx)
         for step in found.moved:
             cwd = Path(ctx.resolve(step)) if step.startswith("/") else cwd / step
         if not cwd.is_dir() or not _changed_code(ctx):
             return None
+        python = found.python.split()[-1]
+        if "/" in python and not any(p.is_file() for p in (cwd / python, ctx.resolve(python))):
+            return None  # `source .venv/bin/activate` that failed, then the usual interpreter
         targets: list[str] = []
         for target in found.targets:
             many = re.search(r"[*?\[]", target) and "::" not in target
-            names = sorted(glob.glob(target, root_dir=cwd))[:100] if many else [target]
+            names = sorted(glob.glob(target, root_dir=cwd)) if many else [target]
+            if not names or len(names) > 100:
+                return None
             targets += [n.replace("\\", "/") for n in names]
         if not targets and not found.listed:
             targets = [d for d in ("tests", "test") if (cwd / d).is_dir()] or ["."]
@@ -81,10 +94,8 @@ class BroadRuns:
             args["python"] = found.python
         if cwd.resolve() != ctx.workspace.resolve():
             args["workdir"] = cwd.as_posix()
-        with self.lock:
-            if found.key in self.answered or len(self.answered) >= ANSWERS:
-                return None
-            self.answered.add(found.key)
+        if not self._first(found.key):
+            return None
         listed = " (add the test files your command would have listed)" if found.listed else ""
         return (
             "[not run, nothing of this command] Broad test runs and comparisons with the original "
@@ -94,6 +105,27 @@ class BroadRuns:
             "are still working, run only the test file nearest to the change. To run this command "
             "anyway, send it again."
         )
+
+    def _already(self, key: str, ctx: ToolContext) -> str | None:
+        """Nothing changed since final_check passed: a wider run belongs to CI."""
+        from karox6.tools.finalcheck import code_state
+
+        if ctx.original is None or code_state(ctx.original) != self.verified:
+            return None
+        if not self._first(key):
+            return None
+        return (
+            "[not run, nothing of this command] final_check has verified exactly this code; "
+            "nothing changed since. The whole suite is CI's job. If nothing else is left, finish "
+            "with your summary. To run this command anyway, send it again."
+        )
+
+    def _first(self, key: str) -> bool:
+        with self.lock:
+            if key in self.answered or len(self.answered) >= ANSWERS:
+                return False
+            self.answered.add(key)
+            return True
 
 
 @dataclass(slots=True)
@@ -116,15 +148,16 @@ def parse(command: str) -> Broad | None:
     moved: list[str] = []
     venv = ""
     stash = 0  # 1: stashed, 2: and restored
+    depth = 0  # of subshells
     for piece, piped in _pieces(plain):
         bare = piece.strip()
-        if bare.startswith("(") or bare.endswith(")"):
-            bare = bare.strip("() \t")
-            if bare.startswith("cd "):
-                return None  # it holds for the subshell only
+        inner = bare.lstrip("( \t")
+        depth += bare[: len(bare) - len(inner)].count("(")
+        bare = inner.rstrip(") \t")
         words = _checked_words(bare)
-        if words is None:
-            return None
+        if words is None or (depth and words[:1] in (["cd"], ["source"], ["."])):
+            return None  # what holds for a subshell only
+        depth -= inner[len(bare) :].count(")")
         if not words:
             continue
         found = _segment(words)
@@ -150,7 +183,7 @@ def parse(command: str) -> Broad | None:
             what = words[2] if len(words) > 2 and not words[2].startswith("-") else "push"
             if what in ("push", "save") and stash in (0, 2):
                 stash = 1
-            elif what in ("pop", "apply") and stash == 1:
+            elif words[2:] in (["pop"], ["pop", "-q"], ["pop", "--quiet"]) and stash == 1:
                 stash = 2
             elif what not in ("list", "show"):
                 return None
@@ -177,7 +210,7 @@ def _wide(targets: list[str]) -> bool:
 def _checked_words(piece: str) -> list[str] | None:
     """The words of a simple command without its redirections. None when it cannot be read
     or writes a file outside /tmp."""
-    outside = _QUOTED.sub("Q", piece)
+    outside = _QUOTED.sub("?", piece)  # which no redirection to /tmp may contain
     if re.search(r"[(){}`]|<", outside.replace("${", "").replace("}", "")):
         return None
     for target in _REDIRECT.findall(outside):
@@ -195,15 +228,24 @@ def _only_reads(words: list[str], piped: bool) -> bool:
         words = words[2:]
     head = words[0]
     if re.fullmatch(r"\w+=.*", head, re.S):  # T="..." for a later command, not its environment
-        return len(words) == 1 and not head.startswith(("PYTEST_", "PYTHON"))
+        name = head.partition("=")[0]
+        return len(words) == 1 and not _KNOWN_VARIABLES.match(head) and name not in os.environ
     if head == "git":
         safe = words[1:2] in (["diff"], ["status"], ["log"], ["show"])
         return safe and not any(w.startswith(("--output", "--ext-diff")) for w in words)
     if head == "ruff":
-        return words[1:2] == ["check"] and not any("fix" in w for w in words)
+        return words[1:2] == ["check"] and not any(
+            re.match(r"-o|--output|.*fix|--add-noqa", w) for w in words[2:]
+        )
+    if head == "mypy":
+        return not any(re.match(r"--\S*(?:report|junit|install)", w) for w in words[1:])
+    if head == "date":
+        return all(w.startswith("+") for w in words[1:])
+    if head == "uniq":  # its second file is written
+        return all(w.startswith("-") for w in words[1:])
     if head == "sed":
         scripts = [w for w in words[1:] if not w.startswith("-")]
-        plain = all(w in ("-n", "-E", "-r", "-e", "-nE") for w in words[1:] if w.startswith("-"))
+        plain = all(w in ("-n", "-E", "-r", "-nE") for w in words[1:] if w.startswith("-"))
         return plain and bool(scripts) and _SED.fullmatch(scripts[0]) is not None
     if head == "sort":
         return not any(w.startswith(("-o", "--output")) for w in words)
@@ -269,11 +311,13 @@ def _options(words: list[str]) -> tuple[list[str], list[str]] | None:
             targets.append(word.removeprefix("./").rstrip("/") or ".")
         elif name in _REPORT:
             i += not eq
-        elif name in _REPORT_FLAGS or re.fullmatch(r"-(?:[qvsxl]+|r\w+)", word):
+        elif (
+            name in _REPORT_FLAGS
+            or re.fullmatch(r"-(?:[qvsxl]+|r\w+)", word)
+            or (re.match(r"--junit-?xml=/tmp/[\w./-]+$", word) and ".." not in word)
+        ):
             continue
-        elif name in _FLAGS or name.startswith("--cov"):
-            if not eq and name.startswith("--cov"):
-                return None  # its value may be the next word
+        elif name in _FLAGS:
             kept.append(word)
         elif name in _VALUES or (not word.startswith("--") and word[:2] in _VALUES):
             pair = [word]
@@ -318,6 +362,8 @@ def _python(words: list[str], venv: str) -> str | None:
             lead = [*lead, "python"]
         if venv and lead in (["python"], ["python3"]):
             lead = [f"{venv}/bin/python"]
+        elif venv and len(lead) == 1 and "/" not in lead[0]:
+            return None  # python3.12: of the environment only if it is there
         text = " ".join(lead)
         return text if PYTHON_CMD.fullmatch(text) else None
     return None

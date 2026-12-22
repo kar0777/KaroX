@@ -21,6 +21,7 @@ import re
 import shlex
 import shutil
 import subprocess
+import threading
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
@@ -263,7 +264,8 @@ class Baseline:
     import_dirs: dict[str, list[str]] = field(default_factory=dict)  # python -> project dirs
     _lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     _extracting: asyncio.Future[Path | None] | None = None
-    _dropped: bool = False
+    _round: int = 0  # raised by ``drop_tree``: an extraction from before it does not count
+    _tree_lock: threading.Lock = field(default_factory=threading.Lock)
     configs: dict[str, str] = field(default_factory=dict)  # run dir -> pytest config text
     untracked: frozenset[str] = frozenset()  # untracked files at the start: not in the snapshot
 
@@ -520,11 +522,11 @@ class Baseline:
 
     def drop_tree(self) -> None:
         """Free the disk space of the extracted code; a later use extracts it again."""
-        self._dropped = True  # a thread still writing it removes it at its end
-        if self._extracting is not None and self._extracting.done() and not self.broken:
-            shutil.rmtree(self.session_dir / "baseline" / "tree", ignore_errors=True)
-            self.tree = None
-            self._extracting = None
+        with self._tree_lock:
+            self._round += 1  # a thread still writing its copy removes it at its end
+            tree, self.tree, self._extracting = self.tree, None, None
+        if tree is not None:
+            shutil.rmtree(tree, ignore_errors=True)
 
     def _resolve(self, node: str, run_dir: Path, root: Path | None = None) -> str:
         """A summary id, relative to the directory pytest took as its rootdir (the run
@@ -562,13 +564,10 @@ class Baseline:
 
     def extract(self) -> asyncio.Future[Path | None]:
         """Start writing the snapshot, unless it is there or being written."""
-        going = self._extracting
-        # one that was dropped while it was written has ended without a tree
-        lost = going is not None and going.done() and self.tree is None and not self.broken
-        if going is None or lost:
-            self._dropped = False
-            going = self._extracting = asyncio.ensure_future(asyncio.to_thread(self._extract))
-        return going
+        if self._extracting is None:
+            work = asyncio.to_thread(self._extract, self._round)
+            self._extracting = asyncio.ensure_future(work)
+        return self._extracting
 
     async def _prepare(
         self, python: str, env: dict[str, str], deadline: float
@@ -777,16 +776,15 @@ class Baseline:
         text, _ = run.output_text()
         return text, run.returncode
 
-    def _extract(self) -> Path | None:
+    def _extract(self, number: int = 0) -> Path | None:
         """The original code under the session directory: tracked files from the snapshot,
         plus ignored build products from the work tree (compiled extensions, generated
         version files) that a test run needs."""
         if self.tree is not None or self.broken:
             return self.tree
-        if self._dropped:
-            return None
-        tree = self.session_dir / "baseline" / "tree"
-        index = tree.parent / "index"
+        # a directory of its own: one from before ``drop_tree`` may still be going
+        tree = self.session_dir / "baseline" / (f"tree-{number}" if number else "tree")
+        index = tree.with_name(f"index-{number}")
         try:
             if tree.exists():
                 shutil.rmtree(tree)
@@ -810,18 +808,19 @@ class Baseline:
                     raise OSError(f"git {args[0]} failed")
             self._copy_ignored(tree)
         except (OSError, subprocess.TimeoutExpired):
-            self.broken = True
+            self.broken = number == self._round
             with contextlib.suppress(OSError):
                 shutil.rmtree(tree)
             return None
         finally:
             with contextlib.suppress(OSError):
                 index.unlink()
-        if self._dropped:
-            shutil.rmtree(tree, ignore_errors=True)
-            return None
-        self.tree = tree
-        return tree
+        with self._tree_lock:
+            if number == self._round:
+                self.tree = tree
+                return tree
+        shutil.rmtree(tree, ignore_errors=True)
+        return None
 
     def _copy_ignored(self, tree: Path) -> None:
         listed = _git(self.root, "ls-files", "-z", "-o", "-i", "--exclude-standard", timeout=60)
