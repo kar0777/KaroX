@@ -2688,7 +2688,7 @@ dependencies; the lock was stale since prompt_toolkit became a core dependency
   are closed. Chat completion follows `skills = false` (it only looked at KAROX_SKILLS).
   page_screenshot console messages that contain `", source:` themselves parse right.
 
-## 2026-12-22: --final-check (dev10-dev24, branch finalcheck, off by default)
+## 2026-12-22: --final-check (dev10-dev26, branch finalcheck, off by default)
 - Why: against Claude Code on Haiku KaroX ties on solves and needs 1.41-1.45x the time; the gap comes after the last source
   edit, mostly from repeated broad test runs and `git stash` comparisons (~14 of 243 tasks make ~90% of it).
 - `final_check` (tools/finalcheck.py): new and related tests on the change in one pytest, the new tests on the session's
@@ -2697,12 +2697,12 @@ dependencies; the lock was stale since prompt_toolkit became a core dependency
   final_check call; sent again it runs; two a session. Only commands that provably read and test: 5,529 of 79,951 recorded
   commands would be answered, none of them writes outside /tmp.
 - Measured for $0 (bench data/prereg/verify2.md, fc1.md): same verdicts as the serial runs (verify2-4, 6, 7 GO; verify5 NO-GO,
-  namespace packages, fixed), simulated wall 0.69 at full use; false alarms: verify8 missed its target, verify9 and verify10
+  namespace packages, fixed), simulated wall 0.69 at full use; false alarms: verify8 missed its target, verify9 to verify11
   met it. Smoke run on GLM: 4 of 5 answers led to final_check or a narrow run, 5 of 6 solved.
 - Tried and rejected: a sentence in the system prompt (replay 2), an answer to broad runs of verified code (replay 4: the
   model ran them anyway in 7 of 20).
-- Five Gemini reviews; the last two found that a loose parser could hold back commands that write files, and that an edited test
-  that still fails was called an old failure.
+- Six Gemini reviews; the last three found, among others, that a loose parser could hold back commands that write files, and that an edited test
+  that still fails was called an old failure; a new test left out by a marker is no longer "verified" (dev26).
 - Also in the branch, independent of the flag: commands no longer get TERM=dumb (it broke rich-based help tests), OSC and
   charset escape sequences are stripped correctly.
 - Idle chat window, clean config, Windows (working set): KaroX 45 MB (70 MB on the very first start), Codex 114 MB, Claude
