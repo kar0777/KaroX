@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
-from karox6.tools.testclock import _segment, _unredirected, _words, broad, signature
+from karox6.tools.testclock import _NOT_A_RUN, _VALUE_OPTS, _segment, _unredirected, _words
 
 if TYPE_CHECKING:
     from karox6.tools.base import ToolContext
@@ -24,9 +24,10 @@ ANSWERS = 2  # per session; a model that insists has its reasons
 _TEST_PATH = re.compile(
     r"(?:^|/)(?:tests?|testing)/|(?:^|/)(?:test_[^/]*|[^/]*_test|conftest)\.py$"
 )
-# what may stand beside the test run in a command that does nothing else
-_HARMLESS = {"cd", "echo", "true", "export", "set", "date", "pwd"}
-_FILTERS = {"tail", "head", "grep", "tee", "cat", "sort", "uniq", "wc", "sed", "cut"}
+# what may stand beside the tests: commands that change no file of the project
+_READERS = {"echo", "true", "export", "set", "date", "pwd", "source", ".", "sleep", "mypy"}
+_READERS |= {"ls", "cat", "head", "tail", "grep", "rg", "wc", "sort", "uniq", "diff", "comm", "cut"}
+_FILTERS = {"tee", "awk", "tr", "xargs"}
 _PYTHON = re.compile(r"(?:^|/)(?:python|pypy)[\d.]*(?:\.exe)?$", re.I)
 _LAUNCHERS = {"uv", "poetry", "pdm", "hatch", "pipenv"}
 
@@ -56,52 +57,107 @@ class BroadRuns:
             args["related_tests"] = [d for d in ("tests", "test") if (cwd / d).is_dir()] or ["."]
         self.answered.add(sig)
         return (
-            "[not run] A broad test run belongs to the final check. If the change and its test "
-            f"are written, call final_check with your new tests and {json.dumps(args)}: it runs "
-            "them once, together with your new tests, and compares failures with the original "
-            "code. If you are still working, run only the test file nearest to the change. To "
-            "run this command anyway, send it again."
+            "[not run, nothing of this command] Broad test runs and comparisons with the original "
+            "code belong to the final check. If the change and its test are written, call "
+            f"final_check with your new tests and {json.dumps(args)}: it runs them once, together "
+            "with your new tests, and compares failures with the original code. If you are still "
+            "working, run only the test file nearest to the change. To run this command anyway, "
+            "send it again."
         )
 
 
 def parse(command: str) -> tuple[str, dict[str, object], list[str]] | None:
-    """(signature, final_check arguments, directories entered) of a command that is one
-    broad pytest run and nothing else; None for every other command."""
-    if "<<" in command or "$(" in command or "`" in command:
+    """(signature, final_check arguments, directories entered) of a command that runs tests
+    broadly, or compares them with the original code (`git stash`), and otherwise only reads.
+    None for every other command: what changes files must run."""
+    plain = _without_substitutions(command)
+    if plain is None or "<<" in plain:
         return None
     runs: list[tuple[list[str], list[str]]] = []
     moved: list[str] = []
-    for piece, piped in _pieces(command):
-        words = _unredirected(_words(piece))
+    stash = False
+    for piece, piped in _pieces(plain):
+        words = _unredirected(_words(piece.strip().strip("(){} \t")))
         if not words:
             continue
         found = _segment(words)
         if found is not None:
             if found[0] not in ("pytest", "py.test"):
                 return None
-            runs.append((words, found[1]))
-        elif piped and words[0] in _FILTERS:
-            continue
-        elif words[0] == "cd" and len(words) == 2 and not runs:
-            moved.append(words[1])
-        elif words[0] not in _HARMLESS:
+            if "-V" not in found[1] and not any(w in _NOT_A_RUN for w in found[1]):
+                runs.append((words, found[1]))
+        elif words[0] == "cd" and len(words) == 2:
+            if not runs:
+                moved.append(words[1])
+        elif words[0] == "git" and words[1:2] == ["stash"]:
+            stash = True
+        elif not _only_reads(words, piped):
             return None
-    sig = signature(command)
-    if len(runs) != 1 or sig is None:
+    if not runs:
         return None
-    words, options = runs[0]
-    targets, markers = _targets(options)
-    if any("::" in t for t in targets) or any(w.startswith("-k") for w in options):
+    targets: list[str] = []
+    markers: list[str] = []
+    wide = False
+    for _, options in runs:
+        found_targets, marker = _targets(options)
+        targets += found_targets
+        markers = markers or marker
+        named = [t for t in found_targets if "::" in t]
+        files = {t for t in found_targets if t.endswith(".py")}
+        chosen = any(w.startswith("-k") for w in options) or bool(named)
+        wide = wide or (not chosen and (len(files) >= FILES or len(files) < len(found_targets)))
+        wide = wide or (not chosen and not found_targets)
+    if not wide and not stash:
         return None
-    if not broad(sig) and len({t for t in targets if t.endswith(".py")}) < FILES:
-        return None
-    args: dict[str, object] = {"related_tests": targets}
+    known = [t for t in dict.fromkeys(targets) if "$" not in t]
+    args: dict[str, object] = {"related_tests": known}
+    if len(known) < len(set(targets)):
+        args = {"related_tests": [*known, "..."]}  # a list the shell would have made
     if markers:
         args["pytest_args"] = markers
-    python = _python(words)
+    python = _python(runs[0][0])
     if python:
         args["python"] = python
-    return sig, args, moved
+    return " ".join(["stash" if stash else "run", *sorted(set(targets))]), args, moved
+
+
+def _only_reads(words: list[str], piped: bool) -> bool:
+    head = PurePosixPath(words[0]).name
+    if _PYTHON.search(words[0]) and words[1:2] == ["-m"]:
+        words = words[2:]
+        head = words[0] if words else ""
+    if "=" in words[0] and not words[0].startswith("-"):  # T="..." for a later command
+        return len(words) == 1
+    if head == "git":
+        return words[1:2] in (["diff"], ["status"], ["log"], ["show"])
+    if head == "ruff":
+        return words[1:2] == ["check"] and "--fix" not in words
+    if head == "sed":
+        return not any(w.startswith(("-i", "--in-place")) for w in words)
+    if head == "rm":
+        paths = [w for w in words[1:] if not w.startswith("-")]
+        return bool(paths) and all(w.startswith("/tmp/") and ".." not in w for w in paths)
+    return head in _READERS or (piped and head in _FILTERS)
+
+
+def _without_substitutions(command: str) -> str | None:
+    """``command`` with `$_` for every `$( )`; None when one of them does more than read."""
+    while (start := command.find("$(")) >= 0:
+        depth, end = 0, start + 1
+        while end < len(command):
+            depth += {"(": 1, ")": -1}.get(command[end], 0)
+            if depth == 0:
+                break
+            end += 1
+        inner = _without_substitutions(command[start + 2 : end])
+        if depth or inner is None:
+            return None
+        for piece, piped in _pieces(inner):
+            words = _unredirected(_words(piece))
+            if words and not _only_reads(words, piped):
+                return None
+        command = f"{command[:start]}$_{command[end + 1 :]}"
+    return None if "`" in command else command
 
 
 def _pieces(command: str) -> list[tuple[str, bool]]:
@@ -133,8 +189,6 @@ def _pieces(command: str) -> list[tuple[str, bool]]:
 
 def _targets(options: list[str]) -> tuple[list[str], list[str]]:
     """The files and directories of a pytest command line, and its marker selection."""
-    from karox6.tools.testclock import _VALUE_OPTS
-
     targets: list[str] = []
     markers: list[str] = []
     skip = ""
