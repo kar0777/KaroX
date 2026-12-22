@@ -11,82 +11,146 @@ from karox6.tools.broadrun import BroadRuns, parse
 from karox6.tools.finalcheck import FinalCheckTool
 from karox6.tools.shell import ShellTool
 
+T = ["tests"]
+
 
 @pytest.mark.parametrize(
-    ("command", "args"),
+    ("command", "targets", "more"),
     [
-        ("pytest", {"related_tests": []}),
-        ("python -m pytest tests -q 2>&1 | tail -8", {"related_tests": ["tests"]}),
-        ('pytest tests/ -q &> out.txt; echo "exit: $?"', {"related_tests": ["tests"]}),
+        ("pytest", [], {}),
+        ("python -m pytest tests -q 2>&1 | tail -8", T, {}),
+        ('pytest tests/ -q &> /tmp/out.txt; echo "exit: $?"', T, {}),
         (
             "timeout 900 pytest pkg/tests other -q | grep -E 'FAILED|passed' | head",
-            {"related_tests": ["pkg/tests", "other"]},
+            ["pkg/tests", "other"],
+            {},
         ),
-        ("pytest a/test_a.py b/test_b.py c/test_c.py", {"related_tests": 3}),
+        (
+            "pytest a/test_a.py b/test_b.py c/test_c.py",
+            ["a/test_a.py", "b/test_b.py", "c/test_c.py"],
+            {},
+        ),
         (
             'python3 -m pytest -m "not slow" tests',
-            {"related_tests": ["tests"], "pytest_args": ["-m", "not slow"], "python": "python3"},
+            T,
+            {"options": ["-m", "not slow"], "python": "python3"},
         ),
-        ("uv run pytest tests", {"related_tests": ["tests"], "python": "uv run python"}),
+        ("pytest -munit tests", T, {"options": ["-munit"]}),
+        ("uv run pytest tests", T, {"python": "uv run python"}),
+        ("uv run --extra=dev pytest tests", T, {"python": "uv run --extra=dev python"}),
+        (".venv/bin/pytest tests", T, {"python": ".venv/bin/python"}),
+        ("source .venv/bin/activate && pytest tests", T, {"python": ".venv/bin/python"}),
         (
-            ".venv/bin/python -m pytest -n 4 --tb short tests",
-            {"related_tests": ["tests"], "python": ".venv/bin/python"},
-        ),
-        ("PYTHONPATH=src pytest --tb=short tests -x", {"related_tests": ["tests"]}),
-        (
-            "pytest tests -q 2>&1 | tail -4; git diff --stat; ruff check src",
-            {"related_tests": ["tests"]},
+            ".venv/bin/python -m pytest -n 4 --tb short -x -p no:cacheprovider tests",
+            T,
+            {"options": ["-n", "4"], "python": ".venv/bin/python"},
         ),
         (
-            "(timeout 900 python -m pytest tests -q | tail -8); mypy src",
-            {"related_tests": ["tests"]},
+            "pytest tests --ignore=tests/slow --deselect tests/test_a.py::test_x -rf",
+            T,
+            {"options": ["--ignore=tests/slow", "--deselect", "tests/test_a.py::test_x"]},
         ),
-        ('T="a.py b.py"; pytest $T other', {"related_tests": ["other", "..."]}),
-        ("pytest $(grep -l 'x|y' tests/*.py | tr '\\n' ' ') -q", {"related_tests": ["..."]}),
-        ("pytest tests; pytest other", {"related_tests": ["tests", "other"]}),
-        ("pytest tests | tail -1; rm -f /tmp/a.txt", {"related_tests": ["tests"]}),
+        ("pytest tests -q 2>&1 | tail -4; git diff --stat; ruff check src", T, {}),
+        ("(timeout 900 python -m pytest tests -q | tail -8); mypy src", T, {}),
+        (
+            "pytest tests | grep '^FAILED' | sed 's/ - .*//' | sort > /tmp/a.txt; wc -l /tmp/a.txt",
+            T,
+            {},
+        ),
+        ('T="a.py b.py"; pytest $T other', ["other"], {"listed": True}),
+        ("pytest $(grep -l 'x|y' tests/*.py | tr '\\n' ' ') -q", [], {"listed": True}),
+        ("pytest tests; pytest other", ["tests", "other"], {}),
+        ("pytest tests | tail -1; rm -f /tmp/a.txt", T, {}),
+        ("cd pkg && pytest", [], {"moved": ["pkg"]}),
         # the comparison final_check makes, whatever its size
         (
             "pytest tests/test_a.py -q | tail -2; git stash -q; pytest tests/test_a.py -q; "
             "git stash pop -q && git status --short",
-            {"related_tests": ["tests/test_a.py"]},
+            ["tests/test_a.py"],
+            {},
+        ),
+        (
+            "git stash push -q -- lib.py && pytest tests/test_a.py::test_x; git stash pop",
+            ["tests/test_a.py::test_x"],
+            {},
         ),
     ],
 )
-def test_broad_runs_are_recognised(command, args):
+def test_broad_runs_are_recognised(command, targets, more):
     found = parse(command)
     assert found is not None
-    if args["related_tests"] == 3:
-        assert len(found[1]["related_tests"]) == 3
-    else:
-        assert found[1] == args
+    assert found.targets == targets
+    want = {"options": [], "python": "python", "listed": False, "moved": [], **more}
+    assert {k: getattr(found, k) for k in want} == want
 
 
 @pytest.mark.parametrize(
     "command",
     [
+        # narrow, or no run at all
         "pytest tests/test_a.py",
         "pytest tests/test_a.py tests/test_b.py -q",
         "pytest tests/test_a.py::test_x",
         "pytest tests -k name",
+        "pytest --lf",
         "pytest --version",
         "pytest tests --collect-only -q",
         "ls tests | head",
         "grep -rn pytest pyproject.toml",
         "python -m unittest discover tests",
         "tox -e py312",
-        "git stash; git stash pop",
+        "",
+        # it changes something
+        "echo 'FIX = True' > src/config.py && pytest tests",
+        "echo x>src/config.py; pytest tests",
+        "> src/lib.py && pytest tests",
+        "cat a.py b.py >> src/out.py; pytest tests",
+        "pytest tests > report.txt",
+        "pytest tests > /tmp/../testbed/report.txt",
+        "echo x | tee src/lib.py && pytest tests",
+        "ls *.bak | xargs rm -f && pytest tests",
+        "echo | awk '{print 1 > \"src/lib.py\"}' && pytest tests",
+        "source scripts/setup.sh && pytest tests",
         "sed -i s/a/b/ lib.py && pytest tests",
+        "sed -Ei s/a/b/ lib.py && pytest tests",
+        "sed -n 'w src/lib.py' a.py && pytest tests",
+        "sed 's/a/b/w lib.py' a.py && pytest tests",
+        "sort -o lib.py a.txt; pytest tests",
+        "git diff --output=x.patch; pytest tests",
         "ruff check --fix src; pytest tests",
+        "ruff format src; pytest tests",
         "git checkout lib.py; pytest tests",
+        "pytest tests && git commit -am x",
         "rm -rf build && pytest tests",
         "rm -rf /tmp/../testbed; pytest tests",
+        "python setup.py build && pytest tests",
+        "echo () { rm -rf build; }; echo hi; pytest tests",
+        "cat <<'EOF' > x.py\npytest tests\nEOF",
+        "cat <<< x; pytest tests",
+        "diff <(python generate.py) a.txt && pytest tests",
         "pytest $(touch x; ls tests) tests",
         "pytest `ls tests`",
-        "pytest tests && git commit -am x",
-        "python setup.py build && pytest tests",
-        "cat <<'EOF' > x.py\npytest tests\nEOF",
-        "",
+        "echo \"$(echo ')'; rm -rf build)\" && pytest tests",
+        'pytest $(grep ")" a.txt; pip install -e .) tests',
+        # stash work that is no comparison
+        "git stash; git stash pop",
+        "git stash; pytest tests",
+        "git stash pop && pytest tests/test_a.py",
+        "git stash pop && pytest tests",
+        "git stash drop && pytest tests",
+        "git stash apply; pytest tests",
+        # final_check would test something else
+        "PYTHONPATH=src pytest tests",
+        "export PYTHONPATH=src; pytest tests",
+        "PYTHONPATH=src; pytest tests",
+        "pytest --cov mypkg tests/test_a.py",
+        "pytest --ds proj.settings tests",
+        "py -3.12 -m pytest tests",
+        "(cd pkg && pytest tests); pytest other",
+        "cd pkg && pytest tests && cd ../other && pytest suite",
+        "cd - && pytest tests",
+        "pytest -m slow tests; pytest -m fast tests",
+        "pytest tests 'unclosed",
     ],
 )
 def test_everything_else_runs(command):
@@ -149,6 +213,22 @@ def test_another_directory_is_named(ctx, repo, gate):  # noqa: F811
     args = json.loads(re.search(r"\{.*?\}", said)[0])
     assert args["related_tests"] == ["tests"]
     assert args["workdir"].endswith("/pkg")
+
+
+def test_a_glob_becomes_the_files_it_means(ctx, repo, gate):  # noqa: F811
+    fix(repo)
+    said = shell(ctx, "pytest tests/test_*")
+    args = json.loads(re.search(r"\{.*?\}", said)[0])
+    assert args["related_tests"] == ["tests/test_lib.py"]
+
+
+def test_calls_side_by_side_answer_a_command_once(ctx, repo, gate):  # noqa: F811
+    from concurrent.futures import ThreadPoolExecutor
+
+    fix(repo)
+    with ThreadPoolExecutor(8) as pool:
+        said = list(pool.map(lambda _: gate.answer("pytest tests", ctx, repo), range(8)))
+    assert sum(s is not None for s in said) == 1
 
 
 def test_without_final_check_nothing_is_answered(ctx, repo):  # noqa: F811

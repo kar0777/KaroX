@@ -9,6 +9,7 @@ touched, and independent runs go side by side when they are small and the machin
 
 from __future__ import annotations
 
+import ast
 import asyncio
 import contextlib
 import glob
@@ -18,7 +19,7 @@ import shlex
 import shutil
 import time
 import xml.etree.ElementTree as ET
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -259,6 +260,7 @@ class _Check:
     latest: float = 0.0  # no run goes on after it
     unknown: bool = False  # failures whose result on the original code is not known
     absent: set[str] = field(default_factory=set)  # targets that name no test
+    changed: set[str] = field(default_factory=set)  # new tests the change added or edited
     runs: int = 0
     direct: str | None = None  # the interpreter itself, for runs in the snapshot
 
@@ -278,8 +280,8 @@ class _Check:
         )
         if not new and not related:
             return self._result(started)
-        if new and base is not None and base._extracting is None:  # while the first run goes
-            base._extracting = asyncio.ensure_future(asyncio.to_thread(base._extract))
+        if new and base is not None:
+            base.extract()  # while the first run goes
         before: Outcome | None = None
         if base is None:
             rest = await self._on_change(_merged(new, related, self.cwd))
@@ -311,11 +313,14 @@ class _Check:
             self.cut = extra.code is None
         if base is not None:  # older tests in a file given as a whole: judged as related ones
             named = self._cases_of(Outcome(cases=now), [t for t in new if "::" in t])
-            for i in [i for i in now if now[i] == "bad" and "::" in i and i not in named]:
-                if not self._is_added(i):
+            asked = [i for i in now if now[i] != "skip" and "::" in i]
+            self.changed = await asyncio.to_thread(_changed_tests, base, asked)
+            for i in asked:
+                if now[i] == "bad" and i not in named and i not in self.changed:
                     rest.cases[i] = now.pop(i)
+        cut = rest.code is None if extra is None else extra.code is None
         if now:
-            self._new_now(now, (extra if extra and extra.bad else rest).text, before)
+            self._new_now(now, (extra if extra and extra.bad else rest).text, before, cut)
         if extra and extra.cases and rest.code == 5 and not rest.cases:
             self.lines.append("Related tests: pytest collected none.")
         else:
@@ -631,8 +636,8 @@ class _Check:
             )
         ]
 
-    def _new_now(self, now: dict[str, str], text: str, before: Outcome | None) -> None:
-        until = ", stopped at the time limit: some did not run" if self.cut else ""
+    def _new_now(self, now: dict[str, str], text: str, before: Outcome | None, cut: bool) -> None:
+        until = ", stopped at the time limit: some may not have run" if cut else ""
         self.lines.append(f"New tests on your change: {Outcome(cases=now).of(list(now))}{until}.")
         if "bad" in now.values():
             self.failed = True
@@ -701,22 +706,8 @@ class _Check:
             self.lines.append(
                 f"{label}: all pass there too, so none of them shows the change {took}."
             )
-        elif added := [k for k in same if self._is_added(k)]:
-            self.lines.append(f"  added, but pass there too: {self._names(added)}")
-
-    def _is_added(self, case: str) -> bool:
-        """A test function that its file did not have when the session started."""
-        base = self.original
-        path = case.split("::", 1)[0]
-        if base is None or base.tree is None or not path.endswith(".py"):
-            return False
-        try:
-            old = (base.tree / path).read_text("utf-8", "replace")
-        except OSError:
-            return True
-        return case.split("[", 1)[0].rpartition("::")[2] not in {
-            n for pair in _DEF.findall(old) for n in pair
-        }
+        elif added := [k for k in same if k in self.changed]:
+            self.lines.append(f"  added or changed, but pass there too: {self._names(added)}")
 
     async def _related(self, rest: Outcome, new: set[str]) -> None:
         """``new``: the cases of the new tests in the same run, reported already."""
@@ -810,8 +801,10 @@ class _Check:
                 if here:
                     options = _plain_options(self.extra)
                     asked = here
-                    if len(here) > MAX_IDS:  # too many to name: their files
+                    whole = len(here) > MAX_IDS  # too many to name: their files
+                    if whole:
                         asked = list(dict.fromkeys(i.partition("::")[0] for i in here))[:MAX_IDS]
+                        here = [i for i in here if i.partition("::")[0] in asked]
                     run = await self._on_original(
                         [_rel(i, self) for i in asked], place, options=options
                     )
@@ -819,6 +812,10 @@ class _Check:
                     for i in here:
                         state = _state(run, i)
                         state = gone.get(i, state) if state == "unknown" else state
+                        if whole and state == "unknown" and run.code in (0, 1):
+                            file = i.partition("::")[0]
+                            loaded = gone.get(file) or _state(run, file)
+                            state = {"ok": "absent", "skip": "absent"}.get(loaded, loaded)
                         # nothing to remember when the time limit came first: it may be asked again
                         if state != "unknown" or run.code is not None:
                             base.results[(key, i)] = state
@@ -867,8 +864,56 @@ def _state(run: Outcome, i: str) -> str:
     """The test's result in ``run``. A file that did not load was reported under its path:
     it is well when the run got results from it."""
     if i not in run.cases and "::" not in i:
-        return "ok" if any(c.startswith(f"{i}::") for c in run.cases) else "unknown"
+        kinds = {v for c, v in run.cases.items() if c.startswith(f"{i}::")}
+        return "unknown" if not kinds else "skip" if kinds == {"skip"} else "ok"
     return run.cases.get(i, "unknown")
+
+
+def _changed_tests(base: Baseline, cases: list[str]) -> set[str]:
+    """The ``cases`` whose test function the session's start did not have, or not like this."""
+    sources: dict[str, tuple[dict[str, str], dict[str, str]] | None] = {}
+    out = set()
+    for case in cases:
+        path, _, rest = case.partition("::")
+        if path not in sources:
+            sources[path] = None
+            done = _git(base.root, "show", f"{base.rev}:{path}")
+            if done is not None and done.returncode == 0:
+                with contextlib.suppress(OSError):
+                    now = (base.root / path).read_bytes()
+                    sources[path] = _definitions(done.stdout, now)
+        both = sources[path]
+        if both is None:  # a new file
+            out.add(case)
+            continue
+        old, new = both
+        name = rest.split("[", 1)[0]
+        while name not in new and "::" in name:  # inherited: its class decides
+            name = name.rpartition("::")[0]
+        if old.get(name) != new.get(name):
+            out.add(case)
+    return out
+
+
+def _definitions(*sources: bytes) -> Any:
+    """For each source: its functions and classes by name (``Class::test``) and what they
+    say, without comments and layout. Only the names when one of them does not parse."""
+    try:
+        trees = [ast.parse(source) for source in sources]
+    except (SyntaxError, ValueError):
+        texts = [source.decode("utf-8", "replace") for source in sources]
+        return tuple({n: "" for pair in _DEF.findall(t) for n in pair if n} for t in texts)
+    return tuple(dict(_named(tree, "")) for tree in trees)
+
+
+def _named(node: ast.AST, inside: str) -> Iterator[tuple[str, str]]:
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            yield inside + child.name, ast.dump(child)
+        if isinstance(child, ast.ClassDef):
+            yield from _named(child, f"{inside}{child.name}::")
+        elif isinstance(child, ast.If | ast.Try | ast.With):
+            yield from _named(child, inside)
 
 
 def _node_id(target: str, cwd: Path, root: Path) -> str:

@@ -109,7 +109,7 @@ def test_a_new_test_that_passes_without_the_change_is_named(ctx, repo):
     fix(repo, tests=TESTS.partition("\n\n\ndef test_old")[0] + NEW + weak)
     out = check(ctx, new_tests=["tests/test_lib.py"])
     assert "1 fail there" in out.content
-    assert "added, but pass there too: tests/test_lib.py::test_weak" in out.content
+    assert "added or changed, but pass there too: tests/test_lib.py::test_weak" in out.content
     assert "test_add" not in out.content  # it was there before
 
 
@@ -1104,3 +1104,127 @@ def test_an_old_failure_is_named_when_nothing_related_was_collected(ctx, repo):
     (repo / "tests" / "check_more.py").write_text(TESTS + NEW)
     text = check(ctx, new_tests=["tests/check_more.py"], related_tests=["empty"]).content
     assert "test_old_bug" in text
+
+
+# -- review of dev21 -----------------------------------------------------------------
+
+
+def test_a_changed_test_that_still_fails_is_not_an_old_failure(ctx, repo):
+    fix(repo, tests=TESTS.replace("== 0.3\n", "== 0.4\n"))
+    text = check(ctx, new_tests=["tests/test_lib.py"], related_tests=["tests"]).content
+    assert "New tests on your change: 1 passed, 1 failed" in text
+    assert "[final_check: FAILED" in text
+
+
+def test_moving_an_old_failure_does_not_make_it_new(ctx, repo):
+    fix(repo, tests="# a comment\n\n" + TESTS.replace("  # fails before any change", "") + NEW)
+    text = check(ctx, new_tests=["tests/test_lib.py"], related_tests=["tests"]).content
+    assert "also failed on the original code: tests/test_lib.py::test_old_bug" in text
+    assert "[final_check: passed" in text
+
+
+def test_same_names_in_two_classes_are_two_tests(ctx, repo):
+    one = "\n\nclass TestA:\n    def test_x(self):\n        assert False\n"
+    (repo / "tests" / "test_c.py").write_text(one.lstrip())
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "classes")
+    ctx.original = Baseline.snapshot(repo, ctx.session_dir, ctx.shell)
+    (repo / "tests" / "test_c.py").write_text((one + one.replace("TestA", "TestB")).lstrip())
+    text = check(ctx, new_tests=["tests/test_c.py"]).content
+    assert "New tests on your change: 1 failed" in text
+    assert "also failed on the original code: tests/test_c.py::TestA::test_x" in text
+    assert "[final_check: FAILED" in text
+
+
+def test_a_new_file_that_fails_without_a_snapshot_place(ctx, repo, monkeypatch):
+    async def nowhere(self, base):
+        return None
+
+    monkeypatch.setattr(finalcheck._Check, "_snapshot_place", nowhere)
+    (repo / "tests" / "test_new.py").write_text("def test_new():\n    assert False\n")
+    text = check(ctx, new_tests=["tests/test_new.py"], related_tests=["tests/test_lib.py"]).content
+    assert "New tests on your change: 1 failed" in text
+    assert "[final_check: FAILED" in text
+
+
+def test_files_not_asked_for_may_be_asked_again(ctx, repo, monkeypatch):
+    monkeypatch.setattr(finalcheck, "MAX_IDS", 2)
+    for name in "abc":
+        (repo / "tests" / f"test_{name}.py").write_text("def test_n():\n    assert False\n")
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "three")
+    ctx.original = Baseline.snapshot(repo, ctx.session_dir, ctx.shell)
+    files = [f"tests/test_{name}.py" for name in "abc"]
+    text = check(ctx, related_tests=files).content
+    assert "original result unknown: tests/test_c.py::test_n" in text
+    text = check(ctx, related_tests=files[2:]).content
+    assert "also failed on the original code: tests/test_c.py::test_n" in text
+
+
+def test_files_compared_as_a_whole_tell_new_tests_and_broken_files(ctx, repo, monkeypatch):
+    monkeypatch.setattr(finalcheck, "MAX_IDS", 1)
+    broken = "from lib import mul\n\n\ndef test_m():\n    assert mul(1, 2) == 3\n"
+    (repo / "tests" / "test_m.py").write_text(broken)
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "broken")
+    ctx.original = Baseline.snapshot(repo, ctx.session_dir, ctx.shell)
+    lib = FIXED + "\n\ndef mul(a, b):\n    return a * b\n"
+    fix(repo, lib=lib, tests=TESTS + "\n\ndef test_late():\n    assert False\n")
+    monkeypatch.setattr(finalcheck, "MAX_IDS", 2)
+    text = check(ctx, related_tests=["tests"]).content
+    assert "unknown" not in text
+    assert "fail now: tests/test_lib.py::test_late" in text
+    old = next(row for row in text.splitlines() if "also failed on the original" in row)
+    assert "tests/test_m.py::test_m" in old
+    assert "tests/test_lib.py::test_old_bug" in old
+
+
+def test_a_dropped_snapshot_is_extracted_again(ctx, repo, monkeypatch):
+    base = ctx.original
+    real = Baseline._copy_ignored
+    drops = []
+
+    def late(self, tree):
+        real(self, tree)
+        if not drops:
+            drops.append(1)
+            self.drop_tree()
+
+    monkeypatch.setattr(Baseline, "_copy_ignored", late)
+    fix(repo)
+    args = {"new_tests": ["tests/test_lib.py::test_sub"], "related_tests": ["tests"]}
+    check(ctx, **args)
+    assert drops
+    assert "1 fail there, so they show the change" in check(ctx, **args).content
+    assert base.tree is not None
+
+
+def test_a_snapshot_dropped_before_its_thread_started_is_not_written(ctx, repo):
+    base = ctx.original
+
+    async def go():
+        base.extract()
+        base.drop_tree()  # the worker may not have started yet
+        return await base._extracting
+
+    assert asyncio.run(go()) is None
+    assert not (ctx.session_dir / "baseline" / "tree").exists()
+
+
+def test_a_file_whose_tests_all_skip_did_not_pass():
+    run = finalcheck.Outcome(cases={"t.py::a": "skip", "u.py::a": "skip", "u.py::b": "bad"})
+    assert finalcheck._state(run, "t.py") == "skip"
+    assert finalcheck._state(run, "u.py") == "ok"  # it loads
+    assert finalcheck._state(run, "v.py") == "unknown"
+
+
+@pytest.mark.skipif(os.name == "nt", reason="no Ctrl+C for a hidden process group")
+def test_new_tests_cut_in_the_common_run_are_said_to_be_cut(ctx, repo, monkeypatch):
+    fix(repo)
+    (repo / "tests" / "test_slow.py").write_text(
+        "import time\n\n\ndef test_fast():\n    pass\n\n\ndef test_slow():\n    time.sleep(60)\n"
+    )
+    monkeypatch.setattr(finalcheck, "GRACE_S", 3)
+    text = check(ctx, new_tests=["tests/test_slow.py"], timeout=12).content
+    row = next(r for r in text.splitlines() if r.startswith("New tests on your change"))
+    assert "time limit" in row

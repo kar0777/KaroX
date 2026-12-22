@@ -560,13 +560,21 @@ class Baseline:
             here = target if target.is_absolute() else here / target
         return _inside(here, self.root)
 
+    def extract(self) -> asyncio.Future[Path | None]:
+        """Start writing the snapshot, unless it is there or being written."""
+        going = self._extracting
+        # one that was dropped while it was written has ended without a tree
+        lost = going is not None and going.done() and self.tree is None and not self.broken
+        if going is None or lost:
+            self._dropped = False
+            going = self._extracting = asyncio.ensure_future(asyncio.to_thread(self._extract))
+        return going
+
     async def _prepare(
         self, python: str, env: dict[str, str], deadline: float
     ) -> tuple[Path, list[str]] | None:
         """The extracted snapshot and the import paths into it."""
-        if self._extracting is None:
-            self._extracting = asyncio.ensure_future(asyncio.to_thread(self._extract))
-        tree = await asyncio.shield(self._extracting)  # a cancel never races a second extract
+        tree = await asyncio.shield(self.extract())  # a cancel never races a second extract
         if tree is None:
             return None
         paths = await self._import_paths(python, env, tree, deadline)
@@ -775,7 +783,8 @@ class Baseline:
         version files) that a test run needs."""
         if self.tree is not None or self.broken:
             return self.tree
-        self._dropped = False
+        if self._dropped:
+            return None
         tree = self.session_dir / "baseline" / "tree"
         index = tree.parent / "index"
         try:
