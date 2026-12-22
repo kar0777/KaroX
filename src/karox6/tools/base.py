@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 if TYPE_CHECKING:
     from karox6.core.events import Event
     from karox6.tools.baseline import Baseline
+    from karox6.tools.broadrun import BroadRuns
     from karox6.tools.files import FileTracker
     from karox6.tools.jobs import JobManager
     from karox6.tools.shell import ShellInfo
@@ -62,6 +63,7 @@ class ToolContext:
     reported_copies: set[str] = field(default_factory=set)  # places already listed
     baseline: Baseline | None = None  # failing tests re-run on the original code
     original: Baseline | None = None  # the code as the session found it (final_check)
+    broad_runs: BroadRuns | None = None  # answers broad test runs with final_check
     test_watch: PytestWatch | None = None  # which test a pytest run is in
     test_clock: TestClock | None = None  # how long test commands take
     syntax_check: bool = False  # edits say when they break a file's syntax

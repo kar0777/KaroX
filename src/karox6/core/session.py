@@ -97,6 +97,7 @@ from karox6.tools.base import (
     parse_arguments,
 )
 from karox6.tools.baseline import Baseline
+from karox6.tools.broadrun import BroadRuns
 from karox6.tools.files import FileTracker, _git_dirty
 from karox6.tools.jobs import JobManager
 from karox6.tools.registry import build_tools, tool_specs
@@ -231,6 +232,7 @@ class Session:
         self.jobs = JobManager()
         self._baseline: Baseline | None = None
         self._baseline_taken = False
+        self._broad_runs: BroadRuns | None = None
         self._test_watch: PytestWatch | None = None
         self._test_clock: TestClock | None = None
         self.guard = LoopGuard(hard_stop=config.loop_hard_stop)
@@ -333,6 +335,9 @@ class Session:
             )
         ctx.baseline = self._baseline if self.config.baseline_check else None
         ctx.original = self._baseline
+        if "final_check" in self._tool_map:
+            self._broad_runs = self._broad_runs or BroadRuns()
+            ctx.broad_runs = self._broad_runs
         if self.config.test_watch and self._test_watch is None:
             self._test_watch = PytestWatch.create(self.store.dir)
         ctx.test_watch = self._test_watch

@@ -9,6 +9,7 @@ Tool contract follows DSH's bash/pwsh tools (MIT, see THIRD_PARTY_NOTICES.md).
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 import shutil
@@ -240,6 +241,11 @@ class ShellTool:
                     is_error=True,
                     meta={"blocked_rule": danger.rule},
                 )
+
+        if ctx.broad_runs is not None:
+            said = await asyncio.to_thread(ctx.broad_runs.answer, command, ctx, cwd)
+            if said is not None:
+                return ToolResult(said, meta={"not_run": "broad test run"})
 
         log_dir = ctx.session_dir / "shell"
         index = len(list(log_dir.glob("*.log"))) + 1 if log_dir.exists() else 1

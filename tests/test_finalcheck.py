@@ -98,7 +98,7 @@ def test_a_regression_is_told_from_an_old_failure(ctx, repo):
     fix(repo, lib=FIXED.replace("return a + b", "return a + b + 1"))
     out = check(ctx, new_tests=["tests/test_lib.py::test_sub"], related_tests=["tests"])
     text = out.content
-    assert "your change broke them: tests/test_lib.py::test_add" in text
+    assert "your change probably broke them: tests/test_lib.py::test_add" in text
     assert "also failed on the original code: tests/test_lib.py::test_old_bug" in text
     assert "[final_check: FAILED" in text
     assert "Output of the tests on your change" in text
@@ -404,7 +404,7 @@ def test_every_broken_test_is_named_even_with_stop_options(ctx, repo, stop):
     ctx.original = Baseline.snapshot(repo, ctx.session_dir, ctx.shell)
     (repo / "lib.py").write_text(LIB.replace("a + b", "a + b + 1"))
     out = check(ctx, related_tests=["tests"], pytest_args=stop)
-    line = next(row for row in out.content.splitlines() if "your change broke them" in row)
+    line = next(row for row in out.content.splitlines() if "your change probably broke them" in row)
     assert "test_add" in line
     assert "test_two" in line
 
@@ -423,7 +423,7 @@ def test_parameters_with_spaces_and_strict_xfail(ctx, repo):
     ctx.original = Baseline.snapshot(repo, ctx.session_dir, ctx.shell)
     (repo / "lib.py").write_text(LIB.replace("b - a", "a - b if a - b else 9"))
     out = check(ctx, related_tests=["tests/test_more.py"], pytest_args=["-rN"])
-    broke = next(row for row in out.content.splitlines() if "your change broke them" in row)
+    broke = next(row for row in out.content.splitlines() if "probably broke them" in row)
     assert "test_word[a b]" in broke
     assert "test_word[it's, @x]" in broke
     assert "expected to fail there), fail now: tests/test_more.py::test_known" in out.content
@@ -445,7 +445,7 @@ def test_a_configuration_file_below_the_run_directory(ctx, repo):
 def test_a_test_file_the_change_broke(ctx, repo):
     (repo / "lib.py").write_text(FIXED.replace("def add", "def plus"))
     out = check(ctx, related_tests=["tests"])
-    assert "your change broke them: tests/test_lib.py" in out.content
+    assert "your change probably broke them: tests/test_lib.py" in out.content
     assert "[final_check: FAILED" in out.content
 
 
@@ -667,7 +667,7 @@ def test_what_ran_until_the_time_limit_counts(ctx, repo, monkeypatch, broken):
     assert "stopped at the time limit: the tests after that did not run" in text
     assert "also failed on the original code: tests/test_lib.py::test_old_bug" in text
     if broken:
-        assert "your change broke them: tests/test_lib.py::test_add" in text
+        assert "your change probably broke them: tests/test_lib.py::test_add" in text
         assert "[final_check: FAILED" in text
     else:
         assert "[final_check: passed as far as it ran" in text
@@ -725,7 +725,7 @@ def test_a_named_test_whose_file_does_not_import_has_failed(ctx, repo):
     out = check(
         ctx, related_tests=["tests/test_lib.py::test_add", "tests/test_lib.py::test_old_bug"]
     )
-    assert "your change broke them: tests/test_lib.py" in out.content
+    assert "your change probably broke them: tests/test_lib.py" in out.content
     assert "exit code" not in out.content
 
 
@@ -1053,7 +1053,7 @@ def test_a_comparison_cut_short_keeps_what_it_learned(ctx, repo, monkeypatch):
 
     monkeypatch.setattr(finalcheck._Check, "_on_original", cut)
     text = check(ctx, related_tests=["tests"]).content
-    assert "your change broke them: tests/test_lib.py::test_add" in text
+    assert "your change probably broke them: tests/test_lib.py::test_add" in text
     assert "original result unknown: tests/test_lib.py::test_old_bug" in text
     known = {i: s for (_, i), s in ctx.original.results.items()}
     assert known == {"tests/test_lib.py::test_add": "ok"}  # the other may be asked again
@@ -1088,8 +1088,8 @@ def test_no_time_to_run_a_failure_again_is_no_proof(ctx, repo, monkeypatch):
     monkeypatch.setattr(finalcheck._Check, "_pytest", cut)
     text = check(ctx, related_tests=["tests"]).content
     assert len(runs) == 3
-    assert "so your change broke them" not in text
-    assert "passed on the original code, no time to run them again" in text
+    assert "probably broke them" not in text
+    assert "passed on a copy of the original code, no time to run them again" in text
     assert "[final_check: incomplete" in text
 
 

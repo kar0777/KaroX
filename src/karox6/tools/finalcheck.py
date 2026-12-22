@@ -270,6 +270,8 @@ class _Check:
     async def run(self, new: list[str], related: list[str]) -> ToolResult:
         started = time.monotonic()
         base = self.original
+        if self.ctx.broad_runs is not None:
+            self.ctx.broad_runs.done = True
         new, related = (
             await self._existing(new, "new_tests"),
             await self._existing(related, "related_tests"),
@@ -759,8 +761,8 @@ class _Check:
                 quiet,
             )
             self._list(
-                "  passed on the original code, no time to run them again on your change (flaky, "
-                "or your change broke them)",
+                "  passed on a copy of the original code, no time to run them again on your change "
+                "(flaky, or your change broke them)",
                 [i for i in late if old[i] == "ok"],
             )
             open_ = [i for i in late if old[i] != "ok"]
@@ -768,7 +770,7 @@ class _Check:
             self.unknown = bool(quiet or late)
         self._list("  also failed on the original code", [i for i in ids if old.get(i) == "bad"])
         self._list(
-            "  passed on the original code, so your change broke them",
+            "  passed on a copy of the original code, so your change probably broke them",
             [i for i in suspects if old[i] == "ok"],
         )
         self._list(
