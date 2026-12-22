@@ -1003,3 +1003,57 @@ def test_nothing_a_test_started_outlives_the_check(ctx, repo):
     pid = int((repo / "child.pid").read_text())
     stat = Path(f"/proc/{pid}/stat")
     assert not stat.exists() or stat.read_text().split()[2] == "Z"
+
+
+# -- false alarms seen on recorded patches (verify probes) ---------------------------
+
+
+def test_a_test_that_skips_on_its_own_on_both_sides_is_not_broken(ctx, repo):
+    # it runs, and fails, only after another test of the same process set something up
+    (repo / "tests" / "test_b.py").write_text(
+        "import sys\n\nimport pytest\n\n\ndef test_later():\n"
+        "    if not hasattr(sys, 'set_by_a'):\n        pytest.skip('needs a')\n"
+        "    assert False\n"
+    )
+    (repo / "tests" / "test_a.py").write_text(
+        "import sys\n\n\ndef test_sets():\n    sys.set_by_a = True\n"
+    )
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "order")
+    ctx.original = Baseline.snapshot(repo, ctx.session_dir, ctx.shell)
+    fix(repo)
+    text = check(ctx, related_tests=["tests"]).content
+    assert "as on the original code" in text
+    assert "fail now" not in text  # nor passed: with the others it may be the change
+    assert "[final_check: incomplete" in text
+
+
+def test_more_old_failures_than_can_be_named_are_compared_by_file(ctx, repo, monkeypatch):
+    monkeypatch.setattr(finalcheck, "MAX_IDS", 5)
+    many = "".join(f"\n\ndef test_n{i}():\n    assert False\n" for i in range(9))
+    (repo / "tests" / "test_many.py").write_text(many.lstrip())
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "many")
+    ctx.original = Baseline.snapshot(repo, ctx.session_dir, ctx.shell)
+    fix(repo)
+    text = check(ctx, related_tests=["tests"]).content
+    assert "unknown" not in text
+    assert "[final_check: passed" in text
+
+
+def test_a_comparison_cut_short_keeps_what_it_learned(ctx, repo, monkeypatch):
+    fix(repo, lib=FIXED.replace("a + b", "a + b + 1"))
+    real = finalcheck._Check._on_original
+
+    async def cut(self, *a, **k):
+        out = await real(self, *a, **k)
+        out.code = None
+        out.cases.pop("tests/test_lib.py::test_old_bug")
+        return out
+
+    monkeypatch.setattr(finalcheck._Check, "_on_original", cut)
+    text = check(ctx, related_tests=["tests"]).content
+    assert "your change broke them: tests/test_lib.py::test_add" in text
+    assert "original result unknown: tests/test_lib.py::test_old_bug" in text
+    known = {i: s for (_, i), s in ctx.original.results.items()}
+    assert known == {"tests/test_lib.py::test_add": "ok"}  # the other may be asked again

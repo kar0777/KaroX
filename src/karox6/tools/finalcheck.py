@@ -43,7 +43,7 @@ VERIFIED = (
     "The change is verified. Leave the whole suite to CI: run no more tests unless you edit "
     "the code again or the user asked for them."
 )
-MAX_IDS = 100  # failing related tests asked about on the original code
+MAX_IDS = 100  # failing related tests asked about one by one on the original code
 
 _PYTHON = r"(?:[\w.:~+\\/-]*[\\/])?(?:python|pypy)[\w.]*"
 # only options may stand between `run` and the interpreter: `uv run rm x python` runs rm
@@ -732,7 +732,7 @@ class _Check:
         ids = [i for i in rest.bad if i not in new]
         if not ids:
             return
-        old = await self._statuses([i for i in ids if ".py" in i][:MAX_IDS])
+        old = await self._statuses([i for i in ids if ".py" in i])
         # not known to fail before: two runs may have disturbed each other, ask again alone
         suspects = [i for i in ids if old.get(i) in ("ok", "skip", "absent")]
         if suspects:
@@ -744,13 +744,20 @@ class _Check:
             files = [i for i in suspects if "::" not in i and _state(again, i) == "ok"]
             inner = [i for i in again.bad if "::" in i and i.partition("::")[0] in files]
             if inner:  # the file loads on its own, but tests in it fail
-                more = await self._statuses(inner[:MAX_IDS])
+                more = await self._statuses(inner)
                 old |= {i: more.get(i, "unknown") for i in inner}
                 ids += inner
                 suspects += [i for i in inner if old[i] in ("ok", "skip", "absent")]
             calm = [i for i in suspects if _state(again, i) == "ok"]
-            suspects = [i for i in suspects if i not in calm]
+            quiet = [i for i in suspects if _state(again, i) == "skip" == old.get(i)]
+            suspects = [i for i in suspects if i not in calm and i not in quiet]
             self._list("  passed when run again on their own (order or timing)", calm)
+            self._list(
+                "  fail only together with other tests (skipped alone, as on the original code), "
+                "original result unknown",
+                quiet,
+            )
+            self.unknown = bool(quiet)
         self._list("  also failed on the original code", [i for i in ids if old.get(i) == "bad"])
         self._list(
             "  passed on the original code, so your change broke them",
@@ -763,8 +770,8 @@ class _Check:
         open_ = [i for i in ids if old.get(i, "unknown") == "unknown"]
         self._list("  failing, original result unknown", open_)
         self.failed = self.failed or bool(suspects)
-        self.unknown = bool(open_)
-        if (suspects or open_) and not self.tails:
+        self.unknown = self.unknown or bool(open_)
+        if (suspects or self.unknown) and not self.tails:
             self.tails.append(("tests on your change", rest.text))
 
     def _list(self, label: str, ids: list[str]) -> None:
@@ -792,13 +799,19 @@ class _Check:
                         base.results[(key, i)] = "absent"
                 if here:
                     options = _plain_options(self.extra)
+                    asked = here
+                    if len(here) > MAX_IDS:  # too many to name: their files
+                        asked = list(dict.fromkeys(i.partition("::")[0] for i in here))[:MAX_IDS]
                     run = await self._on_original(
-                        [_rel(i, self) for i in here], place, options=options
+                        [_rel(i, self) for i in asked], place, options=options
                     )
                     gone = _not_found(run.text, tree)
-                    for i in here if run.code is not None else ():
+                    for i in here:
                         state = _state(run, i)
-                        base.results[(key, i)] = gone.get(i, state) if state == "unknown" else state
+                        state = gone.get(i, state) if state == "unknown" else state
+                        # nothing to remember when the time limit came first: it may be asked again
+                        if state != "unknown" or run.code is not None:
+                            base.results[(key, i)] = state
         return {i: base.results.get((key, i), "unknown") for i in ids}
 
     async def _changed_files(self) -> None:
