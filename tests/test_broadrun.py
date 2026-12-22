@@ -272,34 +272,3 @@ def test_no_answer_when_the_call_would_not_work(ctx, repo, gate, command):  # no
     fix(repo)
     assert gate.answer(command, ctx, repo) is None
     assert gate.answer("pytest tests", ctx, repo) is not None
-
-
-def test_a_broad_run_of_verified_code_is_answered_once(ctx, repo, gate):  # noqa: F811
-    fix(repo, tests=TESTS.partition("\n\n\ndef test_old")[0] + NEW)
-    args = {"new_tests": ["tests/test_lib.py::test_sub"], "related_tests": ["tests"]}
-    text = asyncio.run(FinalCheckTool().run({**args, "python": PY}, ctx)).content
-    assert "The change is verified" in text
-    (repo / "CHANGES.md").write_text("- sub\n")  # no code
-    said = gate.answer("pytest tests", ctx, repo)
-    assert "has verified exactly this code" in said
-    assert gate.answer("pytest tests", ctx, repo) is None
-    assert gate.answer("pytest -q", ctx, repo) is not None
-    assert gate.answer("pytest .", ctx, repo) is None  # two a session
-
-
-@pytest.mark.parametrize("name", ["lib.py", "tests/data.json"])
-def test_a_broad_run_of_code_changed_since_runs(ctx, repo, gate, name):  # noqa: F811
-    fix(repo, tests=TESTS.partition("\n\n\ndef test_old")[0] + NEW)
-    args = {"new_tests": ["tests/test_lib.py::test_sub"], "related_tests": ["tests"]}
-    asyncio.run(FinalCheckTool().run({**args, "python": PY}, ctx))
-    assert gate.verified
-    with (repo / name).open("a") as file:
-        file.write("\n")
-    assert gate.answer("pytest tests", ctx, repo) is None
-
-
-def test_a_failed_check_answers_nothing(ctx, repo, gate):  # noqa: F811
-    fix(repo, lib=LIB)
-    args = {"new_tests": ["tests/test_lib.py::test_sub"], "related_tests": ["tests"]}
-    asyncio.run(FinalCheckTool().run({**args, "python": PY}, ctx))
-    assert gate.answer("pytest tests", ctx, repo) is None

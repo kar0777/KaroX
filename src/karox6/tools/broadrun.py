@@ -59,18 +59,15 @@ class BroadRuns:
 
     answered: set[str] = field(default_factory=set)
     done: bool = False  # final_check has run: the model knows the way
-    verified: str | None = None  # the code (``code_state``) it passed without reservation
     lock: threading.Lock = field(default_factory=threading.Lock)  # calls may run side by side
 
     def answer(self, command: str, ctx: ToolContext, cwd: Path) -> str | None:
         """What to say instead of running ``command``, or None to run it."""
-        if len(self.answered) >= ANSWERS or (self.done and self.verified is None):
+        if self.done or len(self.answered) >= ANSWERS:
             return None
         found = parse(command)
         if found is None:
             return None
-        if self.done:
-            return self._already(found.key, ctx)
         for step in found.moved:
             cwd = Path(ctx.resolve(step)) if step.startswith("/") else cwd / step
         if not cwd.is_dir() or not _changed_code(ctx):
@@ -104,20 +101,6 @@ class BroadRuns:
             "together with your new tests, and compares failures with the original code. If you "
             "are still working, run only the test file nearest to the change. To run this command "
             "anyway, send it again."
-        )
-
-    def _already(self, key: str, ctx: ToolContext) -> str | None:
-        """Nothing changed since final_check passed: a wider run belongs to CI."""
-        from karox6.tools.finalcheck import code_state
-
-        if ctx.original is None or code_state(ctx.original) != self.verified:
-            return None
-        if not self._first(key):
-            return None
-        return (
-            "[not run, nothing of this command] final_check has verified exactly this code; "
-            "nothing changed since. The whole suite is CI's job. If nothing else is left, finish "
-            "with your summary. To run this command anyway, send it again."
         )
 
     def _first(self, key: str) -> bool:

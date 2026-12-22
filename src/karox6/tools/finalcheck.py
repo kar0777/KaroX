@@ -13,7 +13,6 @@ import ast
 import asyncio
 import contextlib
 import glob
-import hashlib
 import os
 import re
 import shlex
@@ -272,11 +271,8 @@ class _Check:
     async def run(self, new: list[str], related: list[str]) -> ToolResult:
         started = time.monotonic()
         base = self.original
-        broad, code = self.ctx.broad_runs, None
-        if broad is not None:
-            broad.done, broad.verified = True, None
-            if base is not None:
-                code = await asyncio.to_thread(code_state, base)
+        if self.ctx.broad_runs is not None:
+            self.ctx.broad_runs.done = True
         new, related = (
             await self._existing(new, "new_tests"),
             await self._existing(related, "related_tests"),
@@ -329,8 +325,6 @@ class _Check:
         else:
             await self._related(rest, set(now))
         await self._changed_files()
-        if broad is not None:
-            broad.verified = code if self._verified() else None
         return self._result(started)
 
     async def _existing(self, targets: list[str], what: str) -> list[str]:
@@ -1050,13 +1044,3 @@ def changed_paths(base: Baseline) -> list[str]:
         if done is not None and done.returncode == 0:
             out += [raw.decode("utf-8", "replace") for raw in done.stdout.split(b"\0") if raw]
     return [p for p in dict.fromkeys(out) if p not in base.untracked]
-
-
-def code_state(base: Baseline) -> str:
-    """Stands for the code as it is now: equal as long as only documents change."""
-    state = hashlib.sha256()
-    for name in sorted(changed_paths(base)):
-        if not name.endswith((".md", ".rst", ".txt")):
-            with contextlib.suppress(OSError):
-                state.update(f"{name}\0".encode() + (base.root / name).read_bytes() + b"\0")
-    return state.hexdigest()
