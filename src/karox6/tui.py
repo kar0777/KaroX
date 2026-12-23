@@ -1787,6 +1787,7 @@ class ChatApp:
                 else:
                     # The session reads the config at its next request.
                     self.config.reasoning_effort = effort
+                    self.config.effort_chosen = True
                     if note:
                         self.write(note + "\n")
                     self._show_effort()
@@ -2258,8 +2259,8 @@ class ChatApp:
 
     def _check_effort_for_model(self) -> None:
         """An effort chosen for one model may not exist on the one switched to."""
-        effort = self.config.reasoning_effort
-        if not effort:
+        effort = self.config.reasoning_effort if self.config.effort_chosen else None
+        if not effort and self.config.effort_chosen:
             return
         try:
             self.config.reasoning_effort, note = resolve_effort(

@@ -2721,3 +2721,13 @@ dependencies; the lock was stale since prompt_toolkit became a core dependency
 - Found in the desk4 logs (bench data/prereg/desk4.md): in 3 of 8 KaroX runs the "Stop exploring and commit" notice came while the
   model was testing its finished page in the browser; twice the run ended one step later. Only edits, file reads and new shell
   commands counted as progress. A successful `browser` or `page_screenshot` call not made before now counts like a new shell command.
+
+## 2026-12-23: a thinking level is asked for when the user chose none (dev29, branch finalcheck)
+- Cause of the shallow pages in the visual runs (bench data/prereg/desk4.md): without `--effort` KaroX sent no level and took what the
+  server does. Free probe, the real KaroX request on GLM-5.3-Flash (FreeInference), thinking characters before the first action
+  (one request per cell): kanban 398 as it was / 34k high / 172k max; calendar 104 / 21k / over 110k (cut at 420 s); small bug fix
+  0 / 0 / 32. The system prompt is not the cause (a one-line prompt: 637 and 865). Most bench lanes enforced a high level or max
+  for every arm, so the duels did not show it. Claude 4.5-4.8 do not think at all unless asked (vendor documentation).
+- `effort.AGENT_DEFAULTS`: glm-5-3 and Claude 4.5-4.8 high, GPT-5.1-5.4 medium. `--effort off` still means the provider default; a
+  configured `efforts` list turns the built-in default off; after `/model` the default follows the model, a chosen level stays.
+- Not measured yet: page quality, time and cost at `high`, and any model but GLM.

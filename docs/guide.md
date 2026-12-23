@@ -96,7 +96,9 @@ directly and `/models [TEXT]` prints the current provider's models.
 Other useful settings: `reasoning_effort`, `efforts`, `temperature`, `context_window`,
 `max_output_tokens`, prices (`price_input`, `price_output`, `price_cached`, USD per 1M
 tokens; they enable cost display and `--max-cost`). `efforts` is the list of reasoning
-levels the model accepts. `/effort` without an argument shows the current value; for a
+levels the model accepts. `/effort` without an argument shows the current value. When you set none, KaroX asks
+models that hardly think on their own (GLM 5.3, Claude 4.5-4.8, GPT-5.1-5.4) for a level
+itself; `off` leaves it to the provider. Also, for a
 model KaroX knows it also shows the native levels, the default and whether thinking can
 be turned off. Users type one universal scale, `none`, `minimal`, `low`, `medium`,
 `high`, `xhigh` or `max`: `/effort LEVEL` and `karox run --effort LEVEL` map it to the

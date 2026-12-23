@@ -1061,3 +1061,15 @@ def test_an_answer_the_server_flags_gets_a_hint_and_its_end_notes_are_saved(tmp_
     ]
     usage = [r for r in records if r["kind"] == "usage"]
     assert usage[0]["provider"] == {"response_error": {"format_error": "truncated"}}
+
+
+def test_the_default_effort_follows_the_model_but_a_choice_stays(tmp_path):
+    for first, expected in (([], ["high", None]), (["/effort off"], [None, None])):
+        lines = [*first, "/model glm-5.3-flash", "one", "/model claude-opus-5-6", "two", "/quit"]
+        term = FakeTerm(lines)
+        home = tmp_path / str(len(first))
+        home.mkdir()
+        app, provider = make_app(home, [Turn(text="1"), Turn(text="2")], term)
+        app.config.effort_chosen = False
+        asyncio.run(app.run())
+        assert [r.reasoning_effort for r in provider.requests] == expected

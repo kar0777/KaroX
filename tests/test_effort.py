@@ -205,3 +205,35 @@ def test_allowed_text_shows_native_levels_default_and_disable_fact():
     sonnet = allowed_text("anthropic", "claude-sonnet-5.5")
     assert "native levels: low · medium · high · xhigh · max" in sonnet
     assert "thinking cannot be turned off" in sonnet
+
+
+def test_a_model_that_hardly_thinks_unasked_gets_a_level_when_none_was_chosen():
+    for model, level in (
+        ("glm-5.3-flash", "high"),
+        ("zai-org/GLM-5.3-Flash", "high"),
+        ("claude-haiku-4-5", "high"),
+        ("claude-sonnet-4-6", "high"),
+        ("claude-opus-4-8", "high"),
+        ("gpt-5.4", "medium"),
+    ):
+        assert resolve_effort(None, "p", model) == (level, None), model
+
+
+def test_no_level_is_invented_for_models_that_think_unasked_or_are_unknown():
+    for model in ("claude-haiku-5-5", "claude-opus-5-6", "deepseek-v4.1-flash", "own-model"):
+        assert resolve_effort(None, "p", model) == (None, None), model
+
+
+def test_a_choice_of_the_user_beats_the_built_in_default():
+    assert resolve_effort("off", "p", "glm-5.3-flash") == (None, None)
+    assert resolve_effort("low", "p", "glm-5.3-flash")[0] == "low"
+    rules = {"glm-*": ("low", "medium")}  # their own list: KaroX does not guess from it
+    assert resolve_effort(None, "p", "glm-5.3-flash", rules) == (None, None)
+
+
+def test_every_built_in_default_is_a_level_of_its_family():
+    from karox6.effort import AGENT_DEFAULTS
+
+    families = {f.key: f for f in FAMILIES}
+    for key, level in AGENT_DEFAULTS.items():
+        assert families[key].mapping[level] == level

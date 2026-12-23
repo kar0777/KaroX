@@ -26,6 +26,7 @@ class SessionConfig:
     compact_at_tokens: int | None = None  # default: derived from the effective window
     temperature: float | None = None
     reasoning_effort: str | None = None
+    effort_chosen: bool = True  # False: KaroX's default for this model, not the user's choice
     model_efforts: dict[str, tuple[str, ...]] = field(default_factory=dict)
     price: Price | None = None
     apply_patch: bool = False

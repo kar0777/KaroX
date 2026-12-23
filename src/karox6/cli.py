@@ -917,9 +917,11 @@ async def _chat_async(args: argparse.Namespace, splash: Any = None) -> int:
 
         nonlocal mcp_handles
         pre_effort = app.config.reasoning_effort
+        pre_chosen = app.config.effort_chosen
         pre_efforts = dict(app.config.model_efforts)
         app.config = _session_config(args, workspace, home, stream_deltas=True)
         app.config.reasoning_effort = pre_effort
+        app.config.effort_chosen = pre_chosen
         app.config.model_efforts.update(pre_efforts)
         try:
             session_kwargs = (
@@ -1004,6 +1006,7 @@ async def _chat_async(args: argparse.Namespace, splash: Any = None) -> int:
                 context_window=args.context_window,
                 context_limit=args.context_limit,
                 reasoning_effort=initial_effort,
+                effort_chosen=args.reasoning_effort is not None,
                 model_efforts=getattr(args, "model_efforts", {}) or {},
                 # /skills and /NAME work before the session starts (the first message)
                 skills=_skills_on(args),
@@ -1224,6 +1227,7 @@ def _session_config(
         compact_at_tokens=args.compact_at,
         temperature=args.temperature,
         reasoning_effort=effort,
+        effort_chosen=args.reasoning_effort is not None,
         model_efforts=model_efforts,
         price=price,
         apply_patch=args.apply_patch,

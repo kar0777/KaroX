@@ -21,6 +21,22 @@ STANDARD_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 OFF_VALUES = frozenset({"off", "default", "none"})
 
 
+# Sent when the user chose no level (by family key). Only for families that think little or
+# not at all in a request that does not ask for it: an agent on such a model wrote whole
+# files unplanned. Every other known family thinks unasked, and is left at its own default.
+AGENT_DEFAULTS = {
+    "claude-4-5": "high",
+    "claude-4-6": "high",
+    "claude-4-7": "high",
+    "openai-gpt-5-1": "medium",
+    "openai-gpt-5-2": "medium",
+    "openai-gpt-5-3": "medium",
+    "openai-gpt-5-4": "medium",
+    # documented default max, but servers differ; max took about five times as long
+    "glm-5-3": "high",
+}
+
+
 def _mapping(*values: str) -> dict[str, str]:
     if len(values) != len(UNIVERSAL_EFFORTS):
         raise ValueError("an effort mapping must cover the universal scale")
@@ -631,7 +647,13 @@ def resolve_effort(
     rules: Mapping[str, Sequence[str]] | None = None,
     base_url: str | None = None,
 ) -> tuple[str | None, str | None]:
-    """The canonical effort KaroX stores, and a note when it is a nearest-level mapping."""
+    """The canonical effort KaroX stores, and a note when it is a nearest-level mapping.
+
+    None means that the user chose nothing: a family in ``AGENT_DEFAULTS`` then gets its
+    level there. ``off`` is a choice (the provider default) and stays one."""
+    if value is None:
+        _levels, family, _label = _effort_facts(provider_name, model, rules, base_url)
+        return (AGENT_DEFAULTS.get(family.key) if family is not None else None), None
     effort = parse_effort(value, provider_name, model, rules, base_url)
     if effort is None:
         return None, None

@@ -374,3 +374,10 @@ def test_headless_tool_line_skips_closing_tags_and_brackets(capsys):
     lines = capsys.readouterr().err.splitlines()
     shown = [line.split("] ", 1)[1] for line in lines]
     assert shown == ["line one", '"sum": 5', "exit 0 · b.txt"]
+
+
+def test_headless_run_without_an_effort_asks_a_shallow_model_to_think(tmp_path):
+    for flags, level, chosen in (([], "high", False), (["--effort", "off"], None, True)):
+        args = cli._parser().parse_args(["run", "--model", "glm-5.3-flash", *flags, "task"])
+        config = cli._session_config(args, tmp_path, tmp_path, stream_deltas=False)
+        assert (config.reasoning_effort, config.effort_chosen) == (level, chosen)
