@@ -44,6 +44,7 @@ from karox6.core.loopguard import (
     ProgressGuard,
     WorkspaceMonitor,
     all_tests_green,
+    canonical_arguments,
     finish_after_green_notice,
     finish_gate_message,
 )
@@ -595,12 +596,16 @@ class Session:
                         for call in message.tool_calls:
                             if isinstance(self._lookup(call.name), ShellTool):
                                 command = _command_text(call.arguments)
-                                result = tool_events.get(call.id)
-                                if command:
-                                    progress_guard.note_command(
-                                        command,
-                                        success=result is not None and not is_tool_failure(result),
-                                    )
+                            elif call.name in _PAGE_TOOLS:  # testing a page in the browser
+                                command = f"{call.name} {canonical_arguments(call.arguments)}"
+                            else:
+                                continue
+                            result = tool_events.get(call.id)
+                            if command:
+                                progress_guard.note_command(
+                                    command,
+                                    success=result is not None and not is_tool_failure(result),
+                                )
                         progress_notice = progress_guard.observe(
                             steps,
                             diff_hash,
@@ -1888,6 +1893,9 @@ def _inside(path: Path, workspace: Path) -> tuple[str, ...]:
         return (path.resolve().relative_to(workspace).as_posix(),)
     except ValueError:
         return ()
+
+
+_PAGE_TOOLS = ("browser", "page_screenshot")
 
 
 def _command_text(arguments: str) -> str:

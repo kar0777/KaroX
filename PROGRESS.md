@@ -2716,3 +2716,8 @@ dependencies; the lock was stale since prompt_toolkit became a core dependency
 - Now the same one-shot browser is steered over its DevTools port: exact viewport from the start, `wait_ms` in real time after
   the load (131 frames in 2.4 s), a clear error when the page cannot be opened, a page still loading after 40 s is shown as it is.
   A shot costs the wait in real time (default 2.5 s) on a GPU; without one it is faster (glass scene on a CI machine 4.7 s, was 10.5 s).
+
+## 2026-12-23: the progress guard counts browser checks as work (dev28, branch finalcheck)
+- Found in the desk4 logs (bench data/prereg/desk4.md): in 3 of 8 KaroX runs the "Stop exploring and commit" notice came while the
+  model was testing its finished page in the browser; twice the run ended one step later. Only edits, file reads and new shell
+  commands counted as progress. A successful `browser` or `page_screenshot` call not made before now counts like a new shell command.

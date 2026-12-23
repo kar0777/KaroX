@@ -27,6 +27,7 @@ from karox6.core.session import Session, SessionConfig
 from karox6.core.store import SessionStore, resume_kwargs
 from karox6.providers.scripted import ScriptedProvider, Turn
 from karox6.settings import load_settings
+from karox6.tools.base import ToolResult
 from karox6.tools.files import FileTracker
 from karox6.tools.fs import ReadTool
 
@@ -1640,3 +1641,32 @@ def test_cli_batch_steps_flag() -> None:
     off = cli._parser().parse_args(["run", "--model", "m", "task"])
     assert on.batch_steps is True
     assert off.batch_steps is False
+
+
+class _FakePageTool:
+    description = "page"
+    parameters: dict[str, object] = {"type": "object"}
+    read_only = False
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    async def run(self, args: dict[str, object], ctx: object) -> ToolResult:
+        return ToolResult("Result: ok")
+
+
+@needs_git
+@pytest.mark.parametrize("name", ["browser", "page_screenshot"])
+def test_progress_guard_counts_new_page_checks_as_progress(tmp_path: Path, name: str) -> None:
+    ws = make_repo(tmp_path)
+
+    def notices(home: str, calls: list[dict[str, object]]) -> int:
+        turns = [Turn(calls=[(name, args)]) for args in calls] + [Turn(text="done")]
+        cfg = SessionConfig(model="m", workspace=ws, home=tmp_path / home, finish_gate=False)
+        events = run(Session(cfg, ScriptedProvider(turns), extra_tools=[_FakePageTool(name)]))
+        return sum(isinstance(e, ev.Notice) and e.kind == "progress_guard" for e in events)
+
+    # Testing the finished page step by step is work; asking for the same thing again is not.
+    assert notices("h1", [{"action": "js", "code": f"check({i})"} for i in range(15)]) == 0
+    same = [{"action": "js", "code": f"check({i % 2})"} for i in range(15)]
+    assert notices("h2", same) == 1
