@@ -2770,3 +2770,11 @@ Seen in desk7 (solitaire.karox31-1: 305 steps, 2369 s; Claude Code 872 s):
 Seen in desk7 (invoice.karox31-1): four pictures of 1000 px of a page of 2365 px; an icon 406 px wide and empty line totals below were never seen and the
 page was called done (looks 3.3 of 10, its twin with a picture of the whole page 6.5). In 3 of 34 earlier KaroX pages a part was never looked at (3 of 9 that
 are higher than a screen). The result now names the height of the page and what is missing. A safety net, not a proven gain.
+
+## 2026-12-24: a look at pictures of a newly built page (`--fresh-look`, off; dev35, branch finalcheck)
+- desk7: KaroX level with Claude Code on scripted checks (117 and 118 of 118), 1.6 lower on looks; most of what the judges named can be seen in a picture and KaroX
+  never saw it. Free probe (bench data/prereg/look8.md): the same model with only the task and three pictures (1400 px whole page, dark, 375 px) named the
+  icon of 406 px, the empty totals and the clipped selects in 11-131 s per page; it miscounts pips on cards, so its claims go back as claims to check.
+- Runs at the same time as the fresh read, one request, only for something built from nothing with one page to look at; both reports go back in one message.
+- `page_screenshot` got `dark` (the model made temporary copies of the page to see its dark theme) and takes several pictures with one browser start.
+- Whether pages get better: measured by look8 (repair of eight finished pages), then a duel on new tasks. Off until then.

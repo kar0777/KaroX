@@ -53,6 +53,7 @@ class SessionConfig:
     deadline_notice_s: int | None = None  # warn this long before max_seconds (off until A/B)
     review: bool = False  # independent review before finishing (core/review.py; off until A/B)
     fresh_read: bool = False  # a fresh read of newly built files before finishing (A/B)
+    fresh_look: bool = False  # the same with pictures of a newly built page (A/B)
     finish_gate: bool = False  # pre-finish self-check once per user task (opt-in)
     progress_guard: bool = True  # wrap-up notice after prolonged steps without progress
     finish_after_green: bool = False  # ask to finish once changed code passes tests (A/B)

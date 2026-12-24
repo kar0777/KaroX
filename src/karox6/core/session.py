@@ -404,7 +404,7 @@ class Session:
             start_files = await asyncio.to_thread(self._file_stamps, None)
         # only for the first message: what a later one adds is no build of its own
         fresh_read = (
-            self.config.fresh_read
+            (self.config.fresh_read or self.config.fresh_look)
             and not self._is_read_only()
             and len(_user_turns(self.messages)) == 1
         )
@@ -531,10 +531,10 @@ class Session:
                         break
                     if fresh_read:
                         fresh_read = False  # once
-                        told = await self._fresh_read(built, steps, started, emit)
+                        told = await self._fresh_eyes(built, steps, started, emit)
                         if told:
                             gate_text = message.content  # kept if a limit ends the repair
-                            self._notice("fresh_read", freshread.NOTICE + told, emit)
+                            self._notice("fresh_read", told, emit)
                             final_text = ""
                             continue
                     if self.config.review and not reviewed:
@@ -1285,6 +1285,7 @@ class Session:
             cfg,
             subagents=False,
             fresh_read=False,
+            fresh_look=False,
             finish_gate=False,
             progress_guard=False,
             batch_steps=False,
@@ -1346,15 +1347,16 @@ class Session:
         own = _inside(self.config.home, self.workspace)
         return await asyncio.to_thread(freshread.listing, self.workspace, own)
 
-    async def _fresh_read(
+    async def _fresh_eyes(
         self,
         before: dict[str, int] | None,
         step: int,
         started: float,
         emit: Callable[[ev.Event], None],
     ) -> str:
-        """What a reader who sees only the task and the new files holds for wrong
-        (core/freshread.py); empty when there is nothing, or nothing new was built."""
+        """The notice with what a reader of the new files (core/freshread.py) and a viewer
+        of the new page (core/freshlook.py) hold for wrong, both asked at the same time;
+        empty when there is nothing, or nothing new was built."""
         cfg = self.config
         if cfg.max_steps is not None and cfg.max_steps - step < freshread.MIN_STEPS_LEFT:
             return ""
@@ -1370,12 +1372,86 @@ class Session:
         files = await asyncio.to_thread(freshread.new_sources, self.workspace, before, now)
         if not files:
             return ""
-        emit(ev.Notice(kind="fresh_read", text=f"a fresh read of {', '.join(files)[:200]}"))
         task = [m.content for m in _user_turns(self.messages)]
+        read, look = await asyncio.gather(
+            self._fresh_read(task, files, step, seconds, emit),
+            self._fresh_look(task, files, step, seconds, emit),
+        )
+        if read or look:  # the agent changes the files next: keep them as they were
+            await asyncio.to_thread(
+                freshread.keep, self.workspace, list(files), self.store.dir / "before-fresh-read"
+            )
+        return "\n\n".join(part for part in (read, look) if part)
+
+    async def _fresh_read(
+        self,
+        task: list[str],
+        files: dict[str, str],
+        step: int,
+        seconds: float,
+        emit: Callable[[ev.Event], None],
+    ) -> str:
+        if not self.config.fresh_read:
+            return ""
+        emit(ev.Notice(kind="fresh_read", text=f"a fresh read of {', '.join(files)[:200]}"))
+        message = Message(role="user", content=freshread.prompt(task, files))
+        reply, cut = await self._ask_aside(freshread.SYSTEM, message, step, seconds, emit)
+        told = "" if cut else freshread.claims(reply)
+        self.store.append("fresh_read", files=list(files), claims=told, cut=cut)
+        if not told and reply:
+            emit(ev.Notice(kind="fresh_read", text="the fresh read found nothing"))
+        return freshread.NOTICE + told if told else ""
+
+    async def _fresh_look(
+        self,
+        task: list[str],
+        files: dict[str, str],
+        step: int,
+        seconds: float,
+        emit: Callable[[ev.Event], None],
+    ) -> str:
+        tool = self._tool_map.get("page_screenshot")
+        if not self.config.fresh_look or tool is None or self.model().vision is False:
+            return ""
+        from karox6.core import freshlook
+        from karox6.tools.browser import PageScreenshotTool
+
+        page = freshlook.page_of(list(files))
+        if page is None or not isinstance(tool, PageScreenshotTool):
+            return ""
+        emit(ev.Notice(kind="fresh_read", text=f"a fresh look at {page}"))
+        views = freshlook.views(files)
+        shots = [shot for shot, _said in views]
+        pictures: list[bytes] = []
+        with contextlib.suppress(OSError):
+            pictures = await tool.views(self.workspace / page, shots, freshlook.WAIT_MS)
+        kept = [k for data in pictures for k in self._keep_pictures([], {"image_png": data})]
+        if len(kept) != len(views):
+            emit(ev.Notice(kind="fresh_read", text="no fresh look: the page gave no pictures"))
+            return ""
+        text = freshlook.prompt(task, [said for _shot, said in views])
+        message = Message(role="user", content=text, images=kept)
+        reply, cut = await self._ask_aside(freshlook.SYSTEM, message, step, seconds, emit)
+        told = "" if cut else freshlook.claims(reply)
+        self.store.append("fresh_look", page=page, claims=told, cut=cut)
+        if not told and reply:
+            emit(ev.Notice(kind="fresh_read", text="the fresh look found nothing"))
+        return freshlook.NOTICE + told if told else ""
+
+    async def _ask_aside(
+        self,
+        system: str,
+        message: Message,
+        step: int,
+        seconds: float,
+        emit: Callable[[ev.Event], None],
+    ) -> tuple[str, bool]:
+        """One request beside the conversation, without tools: the reply (empty when none
+        came) and whether it was cut off."""
         request = replace(
             self._request(allow_tools=False),
-            system=freshread.SYSTEM,
-            messages=[Message(role="user", content=freshread.prompt(task, files))],
+            system=system,
+            messages=[message],
         )
         timing = _CallTiming()
         call = complete_with_retry(
@@ -1388,20 +1464,12 @@ class Session:
         try:
             response = await asyncio.wait_for(call, seconds)
         except (ProviderError, TimeoutError) as exc:
-            said = f"no fresh read: {str(exc) or 'out of time'}"[:300]
+            what = "look" if message.images else "read"
+            said = f"no fresh {what}: {str(exc) or 'out of time'}"[:300]
             emit(ev.Notice(kind="fresh_read", text=said))
-            return ""
+            return "", False
         self._account(step, response, emit, measures_context=False, timing=timing)
-        cut = response.finish_reason in ("length", "content_filter")
-        told = "" if cut else freshread.claims(response.message.content)
-        self.store.append("fresh_read", files=list(files), claims=told, cut=cut)
-        if told:  # the agent changes the files next: keep them as they were
-            await asyncio.to_thread(
-                freshread.keep, self.workspace, list(files), self.store.dir / "before-fresh-read"
-            )
-        else:
-            emit(ev.Notice(kind="fresh_read", text="the fresh read found nothing"))
-        return told
+        return response.message.content, response.finish_reason in ("length", "content_filter")
 
     async def _review(
         self, started: float, ctx: ToolContext, emit: Callable[[ev.Event], None]
@@ -1432,6 +1500,7 @@ class Session:
             subagents=False,
             review=False,
             fresh_read=False,
+            fresh_look=False,
             finish_gate=False,
             progress_guard=False,
             batch_steps=False,

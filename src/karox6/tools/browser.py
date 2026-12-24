@@ -23,6 +23,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -126,6 +127,17 @@ def console_lines(log: str) -> list[str]:
     return found
 
 
+@dataclass(frozen=True)
+class Shot:
+    """One picture: the viewport, the system's theme, and whether the picture goes on
+    below the viewport to the end of the page (at most MAX_SIDE)."""
+
+    width: int
+    height: int
+    dark: bool = False
+    whole: bool = False
+
+
 class PageScreenshotTool:
     name = "page_screenshot"
     description = (
@@ -155,6 +167,11 @@ class PageScreenshotTool:
             },
             "width": {"type": "integer", "description": "Viewport width in px (default 1280)."},
             "height": {"type": "integer", "description": "Viewport height in px (default 800)."},
+            "dark": {
+                "type": "boolean",
+                "description": "Show the page as with the system set to dark "
+                "(prefers-color-scheme).",
+            },
             "wait_ms": {
                 "type": "integer",
                 "description": f"Time between the load and the shot (default {DEFAULT_WAIT_MS}, "
@@ -176,6 +193,17 @@ class PageScreenshotTool:
         self.browser = browser
         self._lock: asyncio.Lock | None = None
 
+    def _lock_(self) -> asyncio.Lock:
+        if self._lock is None:
+            self._lock = asyncio.Lock()
+        return self._lock
+
+    async def views(self, page: Path, shots: list[Shot], wait: int) -> list[bytes]:
+        """Pictures of an .html file, one per shot; empty when they cannot be taken."""
+        async with self._lock_():
+            _code, _log, taken = await _shots(self.browser, page.resolve().as_uri(), shots, wait)
+        return [data for data, _height in taken] if len(taken) == len(shots) else []
+
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         raw = str(args.get("target") or "").strip()
         if not raw:
@@ -196,6 +224,7 @@ class PageScreenshotTool:
         width = _clamp(args.get("width"), 1280, 200, MAX_SIDE)
         height = _clamp(args.get("height"), 800, 200, MAX_SIDE)
         wait_ms = _clamp(args.get("wait_ms"), DEFAULT_WAIT_MS, 0, MAX_WAIT_MS)
+        dark = args.get("dark") is True
         script = str(args.get("script") or "")
         copy: Path | None = None
         if script.strip():
@@ -222,11 +251,8 @@ class PageScreenshotTool:
                     copy.unlink()
                 return ToolResult(f"Error: cannot prepare the page: {exc}", is_error=True)
             url = copy.as_uri() + suffix
-        if self._lock is None:
-            self._lock = asyncio.Lock()
         try:
-            async with self._lock:  # one browser at a time: a few hundred MB each
-                result = await self._shoot(url, shown, width, height, wait_ms)
+            result = await self._shoot(url, shown, Shot(width, height, dark), wait_ms)
             if MADE_EVENTS.search(script):
                 result.content += MADE_EVENTS_NOTE
             if copy is not None and path is not None:  # console sources name the page
@@ -237,58 +263,24 @@ class PageScreenshotTool:
                 with contextlib.suppress(OSError):
                     copy.unlink()
 
-    async def _shoot(self, url: str, shown: str, width: int, height: int, wait: int) -> ToolResult:
-        folder = Path(tempfile.mkdtemp(prefix="karox-shot-"))
-        try:
-            png = folder / "shot.png"
-            argv = [
-                self.browser,
-                "--headless=new",
-                f"--user-data-dir={folder / 'profile'}",
-                "--no-first-run",
-                "--no-default-browser-check",
-                "--disable-extensions",
-                "--disable-sync",
-                "--disable-background-networking",
-                "--disable-component-update",
-                "--disable-default-apps",
-                "--mute-audio",
-                "--hide-scrollbars",
-                "--js-flags=--max-old-space-size=1024",  # a runaway page cannot eat the RAM
-                "--enable-logging=stderr",
-                "--v=0",
-                f"--window-size={width},{height}",
-                "--remote-debugging-port=0",
-            ]
-            if url.startswith("file:"):
-                argv.append("--allow-file-access-from-files")  # its own local ES modules
-            argv.append("about:blank")
-
-            page_height = 0
-
-            async def drive() -> None:
-                nonlocal page_height
-                page_height = await _capture(folder, url, (width, height), wait)
-
-            code, log = await _run(argv, folder, drive)
-            if code is None:
-                return ToolResult(
-                    f"Error: the browser did not finish within {TIME_LIMIT_S:.0f}s (stopped). "
-                    "A script that never returns, or a scene too heavy for this machine, "
-                    "keeps it from being captured.",
-                    is_error=True,
-                )
-            messages = console_lines(log)
-            try:
-                data = png.read_bytes()
-            except OSError:
-                tail = " ".join(log.strip().splitlines()[-3:])[:400]
-                return ToolResult(
-                    f"Error: no screenshot (browser exit {code}). {tail}", is_error=True
-                )
-        finally:
-            await asyncio.to_thread(_remove, folder)
-        lines = [f"Screenshot of {shown} ({width}x{height}, {wait} ms after it loaded)."]
+    async def _shoot(self, url: str, shown: str, shot: Shot, wait: int) -> ToolResult:
+        width, height = shot.width, shot.height
+        async with self._lock_():  # one browser at a time: a few hundred MB each
+            code, log, taken = await _shots(self.browser, url, [shot], wait)
+        if code is None:
+            return ToolResult(
+                f"Error: the browser did not finish within {TIME_LIMIT_S:.0f}s (stopped). "
+                "A script that never returns, or a scene too heavy for this machine, "
+                "keeps it from being captured.",
+                is_error=True,
+            )
+        messages = console_lines(log)
+        if not taken:
+            tail = " ".join(log.strip().splitlines()[-3:])[:400]
+            return ToolResult(f"Error: no screenshot (browser exit {code}). {tail}", is_error=True)
+        data, page_height = taken[0]
+        theme = ", system set to dark" if shot.dark else ""
+        lines = [f"Screenshot of {shown} ({width}x{height}{theme}, {wait} ms after it loaded)."]
         if page_height > height + CUT_PX:  # else the model takes the first screen for the page
             most = min(page_height, MAX_SIDE)
             more = f" (height={most} shows more)" if most > height else ""
@@ -343,9 +335,55 @@ def _clamp(value: Any, default: int, low: int, high: int) -> int:
     return max(low, min(high, int(value)))
 
 
-async def _capture(folder: Path, url: str, size: tuple[int, int], wait: int) -> int:
-    """Open ``url`` in a viewport of exactly the asked size, let it run ``wait`` ms after
-    it has loaded and save the picture; the height of the whole page (0: not known).
+async def _shots(
+    browser: str, url: str, shots: list[Shot], wait: int
+) -> tuple[int | None, str, list[tuple[bytes, int]]]:
+    """Run the browser once for all shots: its exit code (None: the time limit), its log
+    and the pictures with the height of the whole page."""
+    taken: list[tuple[bytes, int]] = []
+    folder = Path(tempfile.mkdtemp(prefix="karox-shot-"))
+    try:
+        argv = [
+            browser,
+            "--headless=new",
+            f"--user-data-dir={folder / 'profile'}",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--disable-extensions",
+            "--disable-sync",
+            "--disable-background-networking",
+            "--disable-component-update",
+            "--disable-default-apps",
+            "--mute-audio",
+            "--hide-scrollbars",
+            "--js-flags=--max-old-space-size=1024",  # a runaway page cannot eat the RAM
+            "--enable-logging=stderr",
+            "--v=0",
+            f"--window-size={shots[0].width},{shots[0].height}",
+            "--remote-debugging-port=0",
+        ]
+        if url.startswith("file:"):
+            argv.append("--allow-file-access-from-files")  # its own local ES modules
+        argv.append("about:blank")
+        code, log = await _run(argv, folder, lambda: _capture(folder, url, shots, wait, taken))
+    finally:
+        await asyncio.to_thread(_remove, folder)
+    return code, log, taken
+
+
+async def _page_height(send: Callable[..., Awaitable[dict[str, Any]]]) -> int:
+    with contextlib.suppress(CDPError, ValueError, TypeError):
+        sizes = await send("Page.getLayoutMetrics")
+        return int(sizes.get("cssContentSize", {}).get("height") or 0)
+    return 0
+
+
+async def _capture(
+    folder: Path, url: str, shots: list[Shot], wait: int, taken: list[tuple[bytes, int]]
+) -> None:
+    """For each shot open ``url`` in a viewport of exactly the asked size, let it run
+    ``wait`` ms after it has loaded and put the picture into ``taken`` with the height of
+    the whole page (0: not known).
 
     Chromium's own ``--screenshot`` gives the page a viewport smaller by the window's
     frame (1264x705 for 1280x800) and stretches it right before the shot, too late for a
@@ -378,28 +416,36 @@ async def _capture(folder: Path, url: str, size: tuple[int, int], wait: int) -> 
             return await cdp.send(method, params, session=tab, timeout=TIME_LIMIT_S)
 
         await send("Page.enable")
-        view = {"width": size[0], "height": size[1], "deviceScaleFactor": 1, "mobile": False}
-        await send("Emulation.setDeviceMetricsOverride", **view)
-        loaded.clear()
-        opened = await send("Page.navigate", url=url)
-        if opened.get("errorText"):
-            raise CDPError(f"cannot open the page: {opened['errorText']}")
-        with contextlib.suppress(TimeoutError):  # still loading: show what there is
-            await asyncio.wait_for(loaded.wait(), LOAD_LIMIT_S)
-        end = time.monotonic() + LOAD_LIMIT_S
-        while loaded.is_set() and time.monotonic() < end:  # a reload starts the wait anew
-            loaded.clear()
+
+        async def view(width: int, height: int) -> None:
+            size = {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": False}
+            await send("Emulation.setDeviceMetricsOverride", **size)
+
+        async def run_for(seconds: float) -> None:
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(loaded.wait(), wait / 1000)
-        shot = await send("Page.captureScreenshot", format="png")
-        (folder / "shot.png").write_bytes(base64.b64decode(shot["data"]))
-        height = 0
-        with contextlib.suppress(CDPError, ValueError, TypeError):
-            sizes = await send("Page.getLayoutMetrics")
-            height = int(sizes.get("cssContentSize", {}).get("height") or 0)
+                await asyncio.wait_for(loaded.wait(), seconds)
+
+        for shot in shots:
+            theme = {"name": "prefers-color-scheme", "value": "dark" if shot.dark else "light"}
+            await send("Emulation.setEmulatedMedia", features=[theme])
+            await view(shot.width, shot.height)
+            loaded.clear()
+            opened = await send("Page.navigate", url=url)
+            if opened.get("errorText"):
+                raise CDPError(f"cannot open the page: {opened['errorText']}")
+            await run_for(LOAD_LIMIT_S)  # still loading after that: show what there is
+            end = time.monotonic() + LOAD_LIMIT_S
+            while loaded.is_set() and time.monotonic() < end:  # a reload: wait anew
+                loaded.clear()
+                await run_for(wait / 1000)
+            height = await _page_height(send)
+            if shot.whole and height > shot.height:
+                await view(shot.width, min(height, MAX_SIDE))
+                await run_for(0.3)  # the page lays itself out in the new window
+            picture = await send("Page.captureScreenshot", format="png")
+            taken.append((base64.b64decode(picture["data"]), height))
         with contextlib.suppress(CDPError):
             await cdp.send("Browser.close", timeout=5.0)
-        return height
     finally:
         await cdp.close()
 

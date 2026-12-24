@@ -247,6 +247,33 @@ def test_a_picture_that_ends_before_the_page_says_so(monkeypatch, tmp_path):
     assert "px high" not in said[1480] + said[1500]
 
 
+def test_one_browser_takes_the_dark_the_narrow_and_the_whole_page(monkeypatch, tmp_path):
+    monkeypatch.delenv("KAROX_BROWSER", raising=False)
+    found = browser.find_browser()
+    if found is None:
+        pytest.skip("no Chromium-family browser installed")
+    (tmp_path / "p.html").write_text(
+        "<!doctype html><style>body{margin:0;height:1500px;background:#fff}"
+        "@media (prefers-color-scheme: dark){body{background:#000}}</style>"
+        "<script>console.log(matchMedia('(prefers-color-scheme: dark)').matches)</script>",
+        encoding="utf-8",
+    )
+    tool = browser.PageScreenshotTool(found)
+    shots = [
+        browser.Shot(800, 600, whole=True),
+        browser.Shot(800, 600, dark=True),
+        browser.Shot(375, 700, whole=True),
+    ]
+    pictures = asyncio.run(tool.views(tmp_path / "p.html", shots, 100))
+    sizes = [(int.from_bytes(p[16:20], "big"), int.from_bytes(p[20:24], "big")) for p in pictures]
+    assert sizes == [(800, 1500), (800, 600), (375, 1500)]
+    result = asyncio.run(tool.run({"target": "p.html", "dark": True}, _ctx(tmp_path)))
+    assert "system set to dark" in result.content
+    assert "- true" in result.content
+    result = asyncio.run(tool.run({"target": "p.html"}, _ctx(tmp_path)))
+    assert "- false" in result.content
+
+
 def test_the_page_gets_the_whole_picture_and_can_run_past_it(monkeypatch, tmp_path):
     """The page's viewport is the picture's size from the start: a canvas sized once at
     load covers the last row and column, and page time passes for animations."""

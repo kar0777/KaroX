@@ -456,6 +456,12 @@ def _add_session_args(p: argparse.ArgumentParser, settings: dict[str, Any] | Non
         "against the task, without its own reasoning, before finishing (experimental)",
     )
     p.add_argument(
+        "--fresh-look",
+        action="store_true",
+        help="when the run built a new web page, the model looks at pictures of it (desktop, "
+        "dark, phone) once before finishing and the agent checks what it names (experimental)",
+    )
+    p.add_argument(
         "--code-mode",
         action="store_true",
         help="offer run_code: one Python program makes several tool calls (experimental)",
@@ -1246,6 +1252,7 @@ def _session_config(
         subagents=args.subagents,
         review=args.review,
         fresh_read=args.fresh_read,
+        fresh_look=args.fresh_look,
         finish_gate=args.finish_gate,
         progress_guard=args.progress_guard,
         finish_after_green=args.finish_after_green,
