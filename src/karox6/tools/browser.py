@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import json
 import os
 import re
 import shutil
@@ -39,6 +40,7 @@ MAX_SIDE = 2560
 MAX_CONSOLE_LINES = 30
 MAX_SCRIPT_CHARS = 20_000
 COPY_PREFIX = ".karox-shot-"
+RAN = "karox-shot-script-ran"  # name of a tab whose script has run
 STDERR_KEEP = 256 * 1024  # bytes of the browser's log kept (console lines are in it)
 JOB_MEMORY_MB = 2048  # Windows: the browser's whole process tree may not commit more
 # new Chromium: `:CONSOLE:5] "text", source: url (5)`; older: `:CONSOLE(5)] ...`
@@ -301,9 +303,17 @@ def _with_script(html: bytes, script: str) -> bytes:
     """The page's bytes as they are, then ``script`` as its last module script: after
     the end of the document a parser still puts it in the body, and nothing of the page
     is searched, decoded or re-encoded. Top level, so `import` and `await` work; an
-    error shows in the console as an uncaught one."""
-    body = script.replace("</script", "<\\/script")
-    return html + b'\n<script type="module">\n' + body.encode("utf-8") + b"\n</script>\n"
+    error shows in the console as an uncaught one.
+
+    It runs in the first document of the tab only: a script that reloads the page would
+    otherwise meet itself again and reload without end. The tab's name outlives a reload
+    and a cleared storage."""
+    body = json.dumps("<script type=module>\n" + script.replace("</script", "<\\/script"))
+    once = (
+        f"if(window.name!=={RAN!r}){{window.name={RAN!r};"
+        f"document.write({body.replace('<', chr(92) + 'u003c')}+'\\n\\u003c/script>')}}"
+    )
+    return html + b"\n<script>" + once.encode("utf-8") + b"</script>\n"
 
 
 def _remove_stale_copies(folder: Path) -> None:
@@ -365,7 +375,11 @@ async def _capture(folder: Path, url: str, size: tuple[int, int], wait: int) -> 
             raise CDPError(f"cannot open the page: {opened['errorText']}")
         with contextlib.suppress(TimeoutError):  # still loading: show what there is
             await asyncio.wait_for(loaded.wait(), LOAD_LIMIT_S)
-        await asyncio.sleep(wait / 1000)
+        end = time.monotonic() + LOAD_LIMIT_S
+        while loaded.is_set() and time.monotonic() < end:  # a reload starts the wait anew
+            loaded.clear()
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(loaded.wait(), wait / 1000)
         shot = await send("Page.captureScreenshot", format="png")
         (folder / "shot.png").write_bytes(base64.b64decode(shot["data"]))
         with contextlib.suppress(CDPError):

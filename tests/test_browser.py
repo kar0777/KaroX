@@ -204,6 +204,28 @@ def test_a_script_may_import_and_the_page_bytes_stay_as_they_are(monkeypatch, tm
     assert "x=7" in result.content, result.content
 
 
+def test_a_script_that_reloads_the_page_runs_once(monkeypatch, tmp_path):
+    monkeypatch.delenv("KAROX_BROWSER", raising=False)
+    found = browser.find_browser()
+    if found is None:
+        pytest.skip("no Chromium-family browser installed")
+    (tmp_path / "p.html").write_text(
+        "<body><script>console.log('load; kept=' + localStorage.kept)</script></body>",
+        encoding="utf-8",
+    )
+    tool = browser.PageScreenshotTool(found)
+    for go in ("location.reload()", "location.href = location.href"):
+        script = f"console.log('ran \u0436 </script>'); localStorage.kept = 'yes'; {go};"
+        args = {"target": "p.html", "script": script, "wait_ms": 300}
+        started = time.monotonic()
+        result = asyncio.run(tool.run(args, _ctx(tmp_path)))
+        assert not result.is_error, result.content
+        assert time.monotonic() - started < 30  # it met itself again and ran into the limit
+        assert result.content.count("ran \u0436 </script>") == 1, result.content
+        assert "load; kept=undefined" in result.content
+        assert "load; kept=yes" in result.content
+
+
 def test_the_page_gets_the_whole_picture_and_can_run_past_it(monkeypatch, tmp_path):
     """The page's viewport is the picture's size from the start: a canvas sized once at
     load covers the last row and column, and page time passes for animations."""

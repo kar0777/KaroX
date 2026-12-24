@@ -2754,3 +2754,8 @@ dependencies; the lock was stale since prompt_toolkit became a core dependency
 - Not the reviewer that was dropped twice (`--review`, spec1-3): those read diffs of existing projects (1 hit in 12). This one runs only when
   the folder held no source file before, asks one request, and its claims go back once, to be checked.
 - Not adopted: needs an A/B on new tasks (bench data/prereg/desk7.md).
+
+## 2026-12-24: a page_screenshot script that reloads the page runs once (dev32, branch finalcheck)
+Seen in desk7 (gantt.karox31-1): twice `script` cleared localStorage and called location.reload(). The script is part of the copied page, so it met itself
+again and reloaded until the 90 s limit: 180 s of a run of 1040 s. Now it runs in the first document of the tab only, and the wait starts anew after a
+reload. Letters outside ASCII in a script also survive a page that is not UTF-8.
