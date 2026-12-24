@@ -450,6 +450,12 @@ def _add_session_args(p: argparse.ArgumentParser, settings: dict[str, Any] | Non
         "and the agent fixes what it reproduced (experimental)",
     )
     p.add_argument(
+        "--fresh-read",
+        action="store_true",
+        help="when the run built something new, the model reads the finished files once more "
+        "against the task, without its own reasoning, before finishing (experimental)",
+    )
+    p.add_argument(
         "--code-mode",
         action="store_true",
         help="offer run_code: one Python program makes several tool calls (experimental)",
@@ -1239,6 +1245,7 @@ def _session_config(
         system_append=args.append_system_prompt,
         subagents=args.subagents,
         review=args.review,
+        fresh_read=args.fresh_read,
         finish_gate=args.finish_gate,
         progress_guard=args.progress_guard,
         finish_after_green=args.finish_after_green,

@@ -2744,3 +2744,13 @@ dependencies; the lock was stale since prompt_toolkit became a core dependency
   Enter typed as text, submit without a ref), a button left pressed after a failed drag, a refused step in direct mode that would have been
   confirmed together with the steps already done.
 - Not measured yet: whether the model uses it and pages get better.
+
+## 2026-12-24: a fresh read before finishing (`--fresh-read`, off; dev31, branch finalcheck)
+- Free probe (12 finished front-end pages, one GLM request each: the task and the code, no tools, no history of the run): wrong refunds found
+  in 4 of 4 pages that have them, the two worst faults of the sheet found by reading alone (Escape that saves through a blur, a block paste
+  that shifts references), none of these invented on the rivals' correct pages. 67-250 s per page. Of 8 pages with a known fault 6 had it named. On two correct pages it
+  thought for 3-6 minutes and gave no answer; a medium level was no faster. Minor claims were partly matters of taste.
+- KaroX had missed all of them: it repeated the slip in its own check script, or tested with made-up events.
+- Not the reviewer that was dropped twice (`--review`, spec1-3): those read diffs of existing projects (1 hit in 12). This one runs only when
+  the folder held no source file before, asks one request, and its claims go back once, to be checked.
+- Not adopted: needs an A/B on new tasks (bench data/prereg/desk7.md).

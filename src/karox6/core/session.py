@@ -32,6 +32,7 @@ from karox6.context.compaction import (
 )
 from karox6.context.spill import limit_output
 from karox6.core import events as ev
+from karox6.core import freshread
 from karox6.core.config import SessionConfig as SessionConfig  # noqa: PLC0414
 from karox6.core.digest import is_tool_failure
 from karox6.core.loopguard import (
@@ -401,6 +402,15 @@ class Session:
         start_files: dict[str, tuple[int, int] | None] = {}
         with contextlib.suppress(Exception):
             start_files = await asyncio.to_thread(self._file_stamps, None)
+        # only for the first message: what a later one adds is no build of its own
+        fresh_read = (
+            self.config.fresh_read
+            and not self._is_read_only()
+            and len(_user_turns(self.messages)) == 1
+        )
+        built: dict[str, int] | None = None
+        if fresh_read:
+            built = await self._sources()
         green_watch = self.config.finish_after_green and not self._is_read_only()
         batch_guard = BatchGuard() if self.config.batch_steps and not self._is_read_only() else None
         need_monitor = (
@@ -519,6 +529,14 @@ class Session:
                         # The provider cut the reply; it is not the model's final answer.
                         status, reason = "error", "the provider stopped the reply (content_filter)"
                         break
+                    if fresh_read:
+                        fresh_read = False  # once
+                        told = await self._fresh_read(built, steps, started, emit)
+                        if told:
+                            gate_text = message.content  # kept if a limit ends the repair
+                            self._notice("fresh_read", freshread.NOTICE + told, emit)
+                            final_text = ""
+                            continue
                     if self.config.review and not reviewed:
                         reviewed = True
                         found = await self._review(started, ctx, emit)
@@ -1266,6 +1284,7 @@ class Session:
         config = replace(
             cfg,
             subagents=False,
+            fresh_read=False,
             finish_gate=False,
             progress_guard=False,
             batch_steps=False,
@@ -1322,6 +1341,68 @@ class Session:
             meta=meta,
         )
 
+    async def _sources(self) -> dict[str, int] | None:
+        """The workspace's source files, without KaroX's own folder when it lies there."""
+        own = _inside(self.config.home, self.workspace)
+        return await asyncio.to_thread(freshread.listing, self.workspace, own)
+
+    async def _fresh_read(
+        self,
+        before: dict[str, int] | None,
+        step: int,
+        started: float,
+        emit: Callable[[ev.Event], None],
+    ) -> str:
+        """What a reader who sees only the task and the new files holds for wrong
+        (core/freshread.py); empty when there is nothing, or nothing new was built."""
+        cfg = self.config
+        if cfg.max_steps is not None and cfg.max_steps - step < freshread.MIN_STEPS_LEFT:
+            return ""
+        if self._limit_reached(step, started):
+            return ""
+        seconds = freshread.MAX_SECONDS
+        if self.config.max_seconds is not None:
+            left = self.config.max_seconds - (time.monotonic() - started)
+            if left < freshread.MIN_LEFT_S:
+                return ""
+            seconds = min(seconds, left / 2)
+        now = await self._sources()
+        files = await asyncio.to_thread(freshread.new_sources, self.workspace, before, now)
+        if not files:
+            return ""
+        emit(ev.Notice(kind="fresh_read", text=f"a fresh read of {', '.join(files)[:200]}"))
+        task = [m.content for m in _user_turns(self.messages)]
+        request = replace(
+            self._request(allow_tools=False),
+            system=freshread.SYSTEM,
+            messages=[Message(role="user", content=freshread.prompt(task, files))],
+        )
+        timing = _CallTiming()
+        call = complete_with_retry(
+            self.provider,
+            request,
+            lambda _delta: timing.delta(),
+            self.config.retry,
+            on_retry=lambda _attempt, delay, _exc: timing.retry(delay),
+        )
+        try:
+            response = await asyncio.wait_for(call, seconds)
+        except (ProviderError, TimeoutError) as exc:
+            said = f"no fresh read: {str(exc) or 'out of time'}"[:300]
+            emit(ev.Notice(kind="fresh_read", text=said))
+            return ""
+        self._account(step, response, emit, measures_context=False, timing=timing)
+        cut = response.finish_reason in ("length", "content_filter")
+        told = "" if cut else freshread.claims(response.message.content)
+        self.store.append("fresh_read", files=list(files), claims=told, cut=cut)
+        if told:  # the agent changes the files next: keep them as they were
+            await asyncio.to_thread(
+                freshread.keep, self.workspace, list(files), self.store.dir / "before-fresh-read"
+            )
+        else:
+            emit(ev.Notice(kind="fresh_read", text="the fresh read found nothing"))
+        return told
+
     async def _review(
         self, started: float, ctx: ToolContext, emit: Callable[[ev.Event], None]
     ) -> list[Finding]:
@@ -1350,6 +1431,7 @@ class Session:
             cfg,
             subagents=False,
             review=False,
+            fresh_read=False,
             finish_gate=False,
             progress_guard=False,
             batch_steps=False,
