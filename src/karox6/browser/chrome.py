@@ -33,11 +33,21 @@ START_TIMEOUT_S = 20.0
 WINDOW = (1280, 800)
 LONG_POLL_S = 4.0  # a request open longer than this (a stream, a long poll) is not "loading"
 QUIET_MS = 250  # the page has not changed for this long: settled
+MOVING_S = 1.2  # loaded, no request, only motion left (a clock, a game): waited for this long
 WORLD = "karox"  # the isolated world KaroX's page helpers run in
 
 
 class BrowserError(Exception):
     pass
+
+
+def _checked(reply: dict[str, Any]) -> dict[str, Any]:
+    """The value of a Runtime reply; an exception in the page is an error here."""
+    if details := reply.get("exceptionDetails"):
+        thrown = details.get("exception") or {}
+        text = thrown.get("description") or thrown.get("value") or details.get("text")
+        raise BrowserError(f"{str(text)[:600]}")
+    return reply.get("result") or {}
 
 
 @dataclass
@@ -679,66 +689,86 @@ class Chrome:
         return None
 
     async def evaluate(self, tab: Tab, expression: str, *, timeout: float = 15.0) -> Any:
-        """The model's own JavaScript, as written."""
-        reply = await self.send(
-            tab,
-            "Runtime.evaluate",
-            {
-                "expression": expression,
-                "returnByValue": True,
-                "awaitPromise": True,
-                "replMode": True,
-            },
-            timeout=timeout,
+        """The model's own JavaScript, as written. A promise it ends with is awaited: in
+        REPL mode `awaitPromise` covers only the script's own top-level `await`, and the
+        promise came back as an empty object."""
+        reply = _checked(
+            await self.send(
+                tab,
+                "Runtime.evaluate",
+                {"expression": expression, "awaitPromise": True, "replMode": True},
+                timeout=timeout,
+            )
         )
-        if reply.get("exceptionDetails"):
-            details = reply["exceptionDetails"]
-            text = (details.get("exception") or {}).get("description") or details.get("text")
-            raise BrowserError(f"{str(text)[:600]}")
-        result = reply.get("result") or {}
-        if "value" in result:
-            return result["value"]
-        return result.get("description") or result.get("type")
+        if object_id := reply.get("objectId"):
+            try:
+                if reply.get("subtype") == "promise":
+                    method = "Runtime.awaitPromise"
+                    params: dict[str, Any] = {"promiseObjectId": object_id}
+                else:
+                    method = "Runtime.callFunctionOn"
+                    params = {
+                        "objectId": object_id,
+                        "functionDeclaration": "function () { return this; }",
+                    }
+                by_value = {**params, "returnByValue": True}
+                reply = _checked(await self.send(tab, method, by_value, timeout=timeout))
+            finally:
+                with contextlib.suppress(BrowserError):
+                    await self.send(
+                        tab, "Runtime.releaseObject", {"objectId": object_id}, timeout=2.0
+                    )
+        if "value" in reply:
+            return reply["value"]
+        return reply.get("description") or reply.get("type")
 
     async def settle(self, tab: Tab, *, budget: float = 3.0) -> None:
         """Wait until the page is loaded, has no request in flight and has not changed for
-        QUIET_MS, or ``budget`` seconds pass. A dialog ends the wait (the page is paused)."""
+        QUIET_MS, or ``budget`` seconds pass. A page that never stands still (a clock, a
+        game) is settled MOVING_S after loading and requests ended. A dialog ends the wait
+        (the page is paused)."""
         end = time.monotonic() + budget
+        idle_since: float | None = None
         await asyncio.sleep(0.06)
         while time.monotonic() < end:
             if tab.dialog is not None or self.current != tab.target_id:
                 return
             now = time.monotonic()
             busy = any(now - started < LONG_POLL_S for started in tab.inflight.values())
-            try:
-                state = await self.call(
-                    tab, "[document.readyState, window.__karox.quiet()]", timeout=2.0
-                )
-            except BrowserError:
-                await asyncio.sleep(0.1)  # between documents
+            quiet = await self._quiet_ms(tab, None)
+            if quiet is None:
+                idle_since = None
+                await asyncio.sleep(0.1)  # loading, or between documents
                 continue
             steady = not tab.loading and now - tab.frames_changed > 0.4
-            ready = bool(state) and state[0] != "loading" and state[1] >= QUIET_MS
-            if ready and not busy and steady and await self._frames_settled(tab):
-                return
+            if busy or not steady:
+                idle_since = None
+            else:
+                # other sites' frames too: one that navigated is a new session that may
+                # not have its document yet
+                for frame in list(tab.frames.values()):
+                    inner = await self._quiet_ms(tab, frame.session)
+                    quiet = None if inner is None or quiet is None else min(quiet, inner)
+                if quiet is None:
+                    idle_since = None
+                else:
+                    idle_since = idle_since or now
+                    if quiet >= QUIET_MS or now - idle_since >= MOVING_S:
+                        return
             await asyncio.sleep(0.08)
 
-    async def _frames_settled(self, tab: Tab) -> bool:
-        """Other sites' frames are loaded and quiet too (a frame that navigated is a new
-        session that may not have its document yet)."""
-        for frame in list(tab.frames.values()):
-            try:
-                state = await self.call(
-                    tab,
-                    "[document.readyState, window.__karox.quiet()]",
-                    timeout=1.0,
-                    session=frame.session,
-                )
-            except BrowserError:
-                return False
-            if not state or state[0] == "loading" or state[1] < QUIET_MS:
-                return False
-        return True
+    async def _quiet_ms(self, tab: Tab, session: str | None) -> float | None:
+        """How long this document has not changed; None while it loads or is not there."""
+        try:
+            state = await self.call(
+                tab,
+                "[document.readyState, window.__karox.quiet()]",
+                timeout=1.0 if session else 2.0,
+                session=session,
+            )
+        except BrowserError:
+            return None
+        return None if not state or state[0] == "loading" else float(state[1])
 
     async def goto(self, tab: Tab, url: str) -> None:
         reply = await self.send(tab, "Page.navigate", {"url": url}, timeout=30.0)

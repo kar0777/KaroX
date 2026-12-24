@@ -150,7 +150,8 @@ class BrowserTool:
             "index": {"type": "integer", "description": "tab / close_tab: tab number from tabs"},
             "code": {
                 "type": "string",
-                "description": "js: an expression or statements; the last value is returned",
+                "description": "js: an expression or statements; the last value is returned, a "
+                "promise is awaited (30 s), so one call can act, wait and return the outcome",
             },
             "accept": {"type": "boolean", "description": "dialog: accept (true) or dismiss"},
             "paths": {"type": "array", "items": {"type": "string"}, "description": "upload: files"},

@@ -7,6 +7,7 @@ import base64
 import hashlib
 import json
 import struct
+import time
 from pathlib import Path
 
 import pytest
@@ -568,6 +569,63 @@ def test_direct_mode_asks_about_the_refused_step_only(monkeypatch, tmp_path):
     assert "1. Clicked." in text
     assert "refused step on its own" in text
     assert not direct._pending
+
+
+def test_a_page_that_never_stands_still_is_not_waited_for(monkeypatch, tmp_path):
+    """A clock on the page made every click and drag wait the full 8 s."""
+    monkeypatch.delenv("KAROX_BROWSER", raising=False)
+    found = find_browser()
+    if found is None:
+        pytest.skip("no Chromium-family browser installed")
+    (tmp_path / "in.html").write_text(
+        "<p id=t></p><script>setInterval(() => t.textContent = performance.now(), 40)</script>",
+        encoding="utf-8",
+    )
+    (tmp_path / "clock.html").write_text(
+        "<p id=t></p><button onclick=\"setTimeout(() => out.textContent = 'done', 600)\">Go"
+        "</button><p id=out></p><iframe src=in.html></iframe>"
+        "<script>setInterval(() => t.textContent = performance.now(), 40)</script>",
+        encoding="utf-8",
+    )
+
+    async def approve(request: ApprovalRequest) -> bool:
+        return True
+
+    ctx = ToolContext(
+        workspace=tmp_path,
+        session_dir=tmp_path / "session",
+        files=FileTracker(tmp_path),
+        jobs=JobManager(),
+        shell=detect_shell(),
+        approve=approve,
+    )
+    tool = BrowserTool(found, tmp_path / "home")
+
+    async def go() -> None:
+        try:
+            await tool.run({"action": "open", "url": "clock.html"}, ctx)
+            started = time.monotonic()
+            clicked = await tool.run({"action": "click", "ref": "button"}, ctx)
+            took = time.monotonic() - started
+            assert not clicked.is_error, clicked.content
+            assert "done" in clicked.content  # what the click set off is still waited for
+            assert took < 5.0, took
+            pause = "new Promise(r => setTimeout(r, 300))"
+            for code, wanted in (
+                (f"{pause}.then(() => 'waited')", "Result: waited"),
+                (f"(async () => {{ await {pause}; return {{a: [1, 2]}} }})()", '"a": [1, 2]'),
+                (f"await {pause}; 7", "Result: 7"),
+                ("({b: 1})", '"b": 1'),
+                ("0/0", "NaN"),
+                ("(async () => { throw new Error('no such card') })()", "no such card"),
+                ("Promise.reject('plain text')", "plain text"),
+            ):
+                got = (await tool.run({"action": "js", "code": code}, ctx)).content
+                assert wanted in got, (code, got)
+        finally:
+            await tool.chrome.stop()
+
+    asyncio.run(go())
 
 
 def test_typed_characters_are_key_presses():

@@ -2759,3 +2759,9 @@ dependencies; the lock was stale since prompt_toolkit became a core dependency
 Seen in desk7 (gantt.karox31-1): twice `script` cleared localStorage and called location.reload(). The script is part of the copied page, so it met itself
 again and reloaded until the 90 s limit: 180 s of a run of 1040 s. Now it runs in the first document of the tab only, and the wait starts anew after a
 reload. Letters outside ASCII in a script also survive a page that is not UTF-8.
+
+## 2026-12-24: moving pages and promises in the browser tool (dev33, branch finalcheck)
+Seen in desk7 (solitaire.karox31-1: 305 steps, 2369 s; Claude Code 872 s):
+- A page with a clock never "settles", so every click and drag waited the whole 8 s. Now: loaded, no request, only motion left for 1.2 s is settled.
+- `js` returned `{}` for a promise: in REPL mode `awaitPromise` covers top-level await only. The model stored results in window.__x and read them with a
+  second call. Now a promise is awaited (30 s) and the description says so.
