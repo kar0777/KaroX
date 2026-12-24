@@ -588,8 +588,8 @@ class _Tail:
 
 def _remove(folder: Path) -> None:
     """Delete the throwaway profile; a browser process still closing may hold a file for
-    a moment on Windows."""
-    for attempt in range(5):
+    a moment on Windows, for several seconds on a busy machine."""
+    for attempt in range(10):
         shutil.rmtree(folder, ignore_errors=True)
         if not folder.exists():
             return
