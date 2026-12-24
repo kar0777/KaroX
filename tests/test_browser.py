@@ -226,6 +226,27 @@ def test_a_script_that_reloads_the_page_runs_once(monkeypatch, tmp_path):
         assert "load; kept=yes" in result.content
 
 
+def test_a_picture_that_ends_before_the_page_says_so(monkeypatch, tmp_path):
+    monkeypatch.delenv("KAROX_BROWSER", raising=False)
+    found = browser.find_browser()
+    if found is None:
+        pytest.skip("no Chromium-family browser installed")
+    (tmp_path / "p.html").write_text(
+        "<!doctype html><body style='margin:0'><div style='height:1500px'>x</div></body>",
+        encoding="utf-8",
+    )
+    tool = browser.PageScreenshotTool(found)
+    said = {}
+    for height in (600, 1480, 1500):
+        args = {"target": "p.html", "height": height, "wait_ms": 0}
+        result = asyncio.run(tool.run(args, _ctx(tmp_path)))
+        assert not result.is_error, result.content
+        said[height] = result.content
+    assert "1500 px high: the 900 px below" in said[600]
+    assert "height=1500 shows more" in said[600]
+    assert "px high" not in said[1480] + said[1500]
+
+
 def test_the_page_gets_the_whole_picture_and_can_run_past_it(monkeypatch, tmp_path):
     """The page's viewport is the picture's size from the start: a canvas sized once at
     load covers the last row and column, and page time passes for animations."""

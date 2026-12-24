@@ -37,6 +37,7 @@ LOAD_LIMIT_S = 40.0  # a page that has not loaded by then is shown as it is
 DEFAULT_WAIT_MS = 2500
 MAX_WAIT_MS = 20_000
 MAX_SIDE = 2560
+CUT_PX = 40  # a page this much higher than the picture is worth a word
 MAX_CONSOLE_LINES = 30
 MAX_SCRIPT_CHARS = 20_000
 COPY_PREFIX = ".karox-shot-"
@@ -263,8 +264,11 @@ class PageScreenshotTool:
                 argv.append("--allow-file-access-from-files")  # its own local ES modules
             argv.append("about:blank")
 
+            page_height = 0
+
             async def drive() -> None:
-                await _capture(folder, url, (width, height), wait)
+                nonlocal page_height
+                page_height = await _capture(folder, url, (width, height), wait)
 
             code, log = await _run(argv, folder, drive)
             if code is None:
@@ -285,6 +289,13 @@ class PageScreenshotTool:
         finally:
             await asyncio.to_thread(_remove, folder)
         lines = [f"Screenshot of {shown} ({width}x{height}, {wait} ms after it loaded)."]
+        if page_height > height + CUT_PX:  # else the model takes the first screen for the page
+            most = min(page_height, MAX_SIDE)
+            more = f" (height={most} shows more)" if most > height else ""
+            lines.append(
+                f"The page is {page_height} px high: the {page_height - height} px below the "
+                f"picture are not in it. Look at them too{more}."
+            )
         if messages:
             lines.append(f"Console ({len(messages)} message(s)):")
             lines += [f"- {m}" for m in messages[:MAX_CONSOLE_LINES]]
@@ -332,9 +343,9 @@ def _clamp(value: Any, default: int, low: int, high: int) -> int:
     return max(low, min(high, int(value)))
 
 
-async def _capture(folder: Path, url: str, size: tuple[int, int], wait: int) -> None:
+async def _capture(folder: Path, url: str, size: tuple[int, int], wait: int) -> int:
     """Open ``url`` in a viewport of exactly the asked size, let it run ``wait`` ms after
-    it has loaded and save the picture.
+    it has loaded and save the picture; the height of the whole page (0: not known).
 
     Chromium's own ``--screenshot`` gives the page a viewport smaller by the window's
     frame (1264x705 for 1280x800) and stretches it right before the shot, too late for a
@@ -382,8 +393,13 @@ async def _capture(folder: Path, url: str, size: tuple[int, int], wait: int) -> 
                 await asyncio.wait_for(loaded.wait(), wait / 1000)
         shot = await send("Page.captureScreenshot", format="png")
         (folder / "shot.png").write_bytes(base64.b64decode(shot["data"]))
+        height = 0
+        with contextlib.suppress(CDPError, ValueError, TypeError):
+            sizes = await send("Page.getLayoutMetrics")
+            height = int(sizes.get("cssContentSize", {}).get("height") or 0)
         with contextlib.suppress(CDPError):
             await cdp.send("Browser.close", timeout=5.0)
+        return height
     finally:
         await cdp.close()
 

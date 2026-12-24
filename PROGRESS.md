@@ -2765,3 +2765,8 @@ Seen in desk7 (solitaire.karox31-1: 305 steps, 2369 s; Claude Code 872 s):
 - A page with a clock never "settles", so every click and drag waited the whole 8 s. Now: loaded, no request, only motion left for 1.2 s is settled.
 - `js` returned `{}` for a promise: in REPL mode `awaitPromise` covers top-level await only. The model stored results in window.__x and read them with a
   second call. Now a promise is awaited (30 s) and the description says so.
+
+## 2026-12-24: a page_screenshot says when the page goes on below it (dev34, branch finalcheck)
+Seen in desk7 (invoice.karox31-1): four pictures of 1000 px of a page of 2365 px; an icon 406 px wide and empty line totals below were never seen and the
+page was called done (looks 3.3 of 10, its twin with a picture of the whole page 6.5). In 3 of 34 earlier KaroX pages a part was never looked at (3 of 9 that
+are higher than a screen). The result now names the height of the page and what is missing. A safety net, not a proven gain.
