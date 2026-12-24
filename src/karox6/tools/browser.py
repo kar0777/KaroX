@@ -50,6 +50,17 @@ _CONSOLE = re.compile(
     re.DOTALL | re.MULTILINE,
 )
 
+# Events a script makes itself; plain input/change events are how a script sets a field.
+MADE_EVENTS = re.compile(
+    r"new\s+(?:window\.)?(?:Drag|Pointer|Mouse|Keyboard|Touch|Focus|Clipboard)Event\b"
+)
+MADE_EVENTS_NOTE = (
+    "\n[events a script makes are not real input: the browser moves no focus, fires no blur, "
+    "click or dragend of its own and types nothing, so a passing check can hide a broken page. "
+    "Check clicks, keys and dragging with browser click, type, press and drag (steps runs a "
+    "list of them in one call)]"
+)
+
 _WINDOWS_PATHS = (
     r"Google\Chrome\Application\chrome.exe",
     r"Microsoft\Edge\Application\msedge.exe",
@@ -123,9 +134,11 @@ class PageScreenshotTool:
         "`wait_ms` to see motion. The page runs for `wait_ms` after it has loaded "
         "(timers and requestAnimationFrame run in real time). One call takes a few seconds. "
         "`script` runs your JavaScript in the page after its own scripts (move the camera, "
-        "hide objects, console.log values: the output comes back), so prefer this tool to "
-        "writing Playwright or Puppeteer scripts; the page must expose what you touch, e.g. "
-        "window.debug = { camera, scene }. A file target may carry ?query or #hash. If you "
+        "hide objects, console.log values: the output comes back); the page must expose what "
+        "you touch, e.g. window.debug = { camera, scene }. To check clicks, typing, keys and "
+        "dragging use the browser tool: it sends real input, while events a script makes skip "
+        "what the browser itself does. Prefer the two to writing Playwright or Puppeteer "
+        "scripts. A file target may carry ?query or #hash. If you "
         "still need Playwright, launch it with channel 'chrome' (GPU): its bundled headless "
         "shell renders WebGL on the CPU, slowly, with different colours, loading the machine."
     )
@@ -211,6 +224,8 @@ class PageScreenshotTool:
         try:
             async with self._lock:  # one browser at a time: a few hundred MB each
                 result = await self._shoot(url, shown, width, height, wait_ms)
+            if MADE_EVENTS.search(script):
+                result.content += MADE_EVENTS_NOTE
             if copy is not None and path is not None:  # console sources name the page
                 result.content = result.content.replace(copy.name, path.name)
             return result

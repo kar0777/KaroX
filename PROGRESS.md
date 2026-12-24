@@ -2731,3 +2731,16 @@ dependencies; the lock was stale since prompt_toolkit became a core dependency
 - `effort.AGENT_DEFAULTS`: glm-5-3 and Claude 4.5-4.8 high, GPT-5.1-5.4 medium. `--effort off` still means the provider default; a
   configured `efforts` list turns the built-in default off; after `/model` the default follows the model, a chosen level stays.
 - Not measured yet: page quality, time and cost at `high`, and any model but GLM.
+
+## 2026-12-24: the browser tool drags and presses for real (dev30, branch finalcheck)
+- Cause of wrong pages that KaroX had "checked" (bench data/prereg/desk5.md): its `browser` tool could not drag, typing without a field did
+  nothing, and page_screenshot advised against Playwright, so the model tested with events its own script made. Those move no focus and fire
+  no blur or dragend: three faults passed as PASS (a sheet whose Escape saves the edit, two boards broken by a mouse drag). KaroX used
+  made-up events in 16 of 18 front-end runs. This does not explain the lead of Claude Code: it made its own events too and wrote better code.
+- `browser` now has `drag` (native drag and drop, pointer events, canvas), `steps` (up to 40 actions in one call), key presses for `type`
+  without a ref, CSS selectors as refs; a check with made-up events gets a note. All three faults show in one call each (10 s for all).
+- Fixed on the way: with nothing focused, a space or Enter was held back as a payment when the page had "Buy" anywhere in its text.
+- Gemini review: 10 findings, all real, all fixed. Among them three ways past the payment check (a selector for a span inside "Buy", Tab then
+  Enter typed as text, submit without a ref), a button left pressed after a failed drag, a refused step in direct mode that would have been
+  confirmed together with the steps already done.
+- Not measured yet: whether the model uses it and pages get better.

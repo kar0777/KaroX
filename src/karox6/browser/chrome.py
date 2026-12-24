@@ -57,6 +57,7 @@ class Tab:
     frame_count: int = 0
     loading: set[str] = field(default_factory=set)  # frame ids between start and stop
     frames_changed: float = 0.0  # when a frame last came or went
+    dragged: dict[str, Any] | None = None  # what a native drag in progress carries
 
 
 @dataclass
@@ -432,6 +433,8 @@ class Chrome:
                 self._spawn(self._answer_dialog(tab, accept=True, session=session))
             else:
                 tab.dialog = {"type": kind, "message": message, "session": session}
+        elif method == "Input.dragIntercepted":
+            tab.dragged = params.get("data") or {}
         elif method == "Page.javascriptDialogClosed":
             tab.dialog = None
         elif method == "Page.frameStartedLoading":
@@ -560,13 +563,16 @@ class Chrome:
         frame = self.frame_of(tab, ref)
         return await self.call(tab, expression, session=frame.session if frame else None)
 
-    async def _offset(self, tab: Tab, frame: Frame | None) -> tuple[float, float]:
+    async def _offset(
+        self, tab: Tab, frame: Frame | None, *, scroll: bool = True
+    ) -> tuple[float, float]:
         """Where a frame's document starts in the page's viewport."""
+        where = "rect" if scroll else "box"
         x = y = 0.0
         while frame is not None:
             parent = frame.parent_session if frame.parent_session != tab.session else None
             rect = await self.call(
-                tab, f"window.__karox.rect({json.dumps(frame.parent_ref)})", session=parent
+                tab, f"window.__karox.{where}({json.dumps(frame.parent_ref)})", session=parent
             )
             if not rect:
                 raise BrowserError("the frame is not on the page any more")
@@ -594,6 +600,18 @@ class Chrome:
             rect["x"] += dx
             rect["y"] += dy
         return rect
+
+    async def ref_box(self, tab: Tab, ref: str) -> dict[str, Any] | None:
+        """Where the element is now, without scrolling, and the size of the view."""
+        dx, dy = await self._offset(tab, self.frame_of(tab, ref), scroll=False)
+        box: dict[str, Any] | None = await self.on_ref(
+            tab, ref, f"window.__karox.box({json.dumps(ref)})"
+        )
+        if box:
+            box["x"] += dx
+            box["y"] += dy
+            box["view"] = await self.call(tab, "[innerWidth, innerHeight]")
+        return box
 
     async def ref_object(self, tab: Tab, ref: str) -> tuple[str, str | None]:
         """The element as a remote object (id, session) for DOM commands."""
@@ -740,8 +758,102 @@ class Chrome:
                 params = {"type": kind, "x": x, "y": y, "button": button, "clickCount": number}
                 await self._input(tab, "Input.dispatchMouseEvent", params)
 
+    async def drag(self, tab: Tab, start: tuple[float, float], end: tuple[float, float]) -> bool:
+        """Press at ``start``, move to ``end`` as a hand does, release. True when the page
+        used the browser's own drag and drop (draggable, dataTransfer), False when it only
+        got mouse and pointer events. The system's drag is intercepted: nothing outside
+        the page takes part in it."""
+        await self.send(tab, "Input.setInterceptDrags", {"enabled": True})
+        tab.dragged = None
+        entered = pressed = False
+        held: dict[str, Any] = {"button": "left", "buttons": 1}
+        at = start
+
+        async def move(x: float, y: float) -> None:
+            nonlocal entered, at
+            if tab.dialog is not None:
+                return  # the page is paused: nothing more is sent to it
+            at = (x, y)
+            if tab.dragged is None:
+                await self._input(
+                    tab, "Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y, **held}
+                )
+                return
+            for kind in ("dragOver",) if entered else ("dragEnter", "dragOver"):
+                await self._input(tab, "Input.dispatchDragEvent", _drag_event(kind, at, tab))
+            entered = True
+
+        try:
+            await self._input(
+                tab,
+                "Input.dispatchMouseEvent",
+                {"type": "mouseMoved", "x": start[0], "y": start[1]},
+            )
+            if tab.dialog is not None:
+                return False
+            pressed = True
+            await self._input(
+                tab,
+                "Input.dispatchMouseEvent",
+                {"type": "mousePressed", "x": start[0], "y": start[1], **held, "clickCount": 1},
+            )
+            await asyncio.sleep(0.03)
+            dx, dy = end[0] - start[0], end[1] - start[1]
+            far = max((dx * dx + dy * dy) ** 0.5, 1.0)
+            for reach in (3.0, 6.0, 12.0):  # past the threshold where a drag starts
+                part = min(reach / far, 1.0)
+                await move(start[0] + dx * part, start[1] + dy * part)
+                await asyncio.sleep(0.03)
+            done = min(12.0 / far, 1.0)
+            steps = min(max(int(far / 25), 8), 24) if done < 1.0 else 0
+            for number in range(1, steps + 1):
+                part = done + (1.0 - done) * number / steps
+                await move(start[0] + dx * part, start[1] + dy * part)
+                await asyncio.sleep(0.015)
+            await asyncio.sleep(0.12)  # the page may have moved things under the pointer
+            await move(*end)
+            await asyncio.sleep(0.05)
+            native = tab.dragged is not None
+            if tab.dialog is not None:
+                return native
+            pressed = False
+            if native:
+                if not entered:
+                    await move(*end)
+                await self._input(tab, "Input.dispatchDragEvent", _drag_event("drop", at, tab))
+            else:
+                await self._input(
+                    tab,
+                    "Input.dispatchMouseEvent",
+                    {
+                        "type": "mouseReleased",
+                        "x": end[0],
+                        "y": end[1],
+                        "button": "left",
+                        "clickCount": 1,
+                    },
+                )
+            return native
+        finally:
+            if pressed:  # ended half way: the button is not left held down
+                if tab.dragged is not None:
+                    left = ("Input.dispatchDragEvent", _drag_event("dragCancel", at, tab))
+                else:
+                    up = {"type": "mouseReleased", "x": at[0], "y": at[1], "button": "left"}
+                    left = ("Input.dispatchMouseEvent", {**up, "clickCount": 1})
+                with contextlib.suppress(BrowserError):
+                    await self._input(tab, *left)
+            tab.dragged = None
+            with contextlib.suppress(BrowserError):
+                await self._input(tab, "Input.setInterceptDrags", {"enabled": False})
+
     async def key(self, tab: Tab, combo: str) -> None:
         for event in key_events(combo):
+            await self._input(tab, "Input.dispatchKeyEvent", event)
+
+    async def type_key(self, tab: Tab, char: str) -> None:
+        """The key press that types ``char``, for whatever has the focus."""
+        for event in typed_events(char):
             await self._input(tab, "Input.dispatchKeyEvent", event)
 
     async def _input(self, tab: Tab, method: str, params: dict[str, Any]) -> None:
@@ -872,6 +984,25 @@ def key_events(combo: str) -> list[dict[str, Any]]:
         "modifiers": modifiers,
     }
     return [down, up]
+
+
+def typed_events(char: str) -> list[dict[str, Any]]:
+    """The key press that types ``char``."""
+    if char in ("\n", "\t", " "):
+        return key_events({"\n": "Enter", "\t": "Tab", " ": "Space"}[char])
+    alnum = char.isascii() and char.isalnum()
+    code = (f"Key{char.upper()}" if char.isalpha() else f"Digit{char}") if alnum else ""
+    press = {
+        "key": char,
+        "code": code,
+        "windowsVirtualKeyCode": ord(char.upper()) if alnum else 0,
+        "modifiers": 8 if alnum and char.isupper() else 0,
+    }
+    return [{"type": "keyDown", "text": char, **press}, {"type": "keyUp", **press}]
+
+
+def _drag_event(kind: str, at: tuple[float, float], tab: Tab) -> dict[str, Any]:
+    return {"type": kind, "x": at[0], "y": at[1], "data": tab.dragged or {}}
 
 
 def _profile_busy(profile: Path) -> bool:

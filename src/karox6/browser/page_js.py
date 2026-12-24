@@ -292,12 +292,16 @@ function element(ref) {
   return el && el.isConnected ? el : null;
 }
 
+const ACTS = 'button, a[href], label, summary, [role=button], [role=link], [role=menuitem]';
 function describe(el) {
   if (!el || el.nodeType !== 1) return 'nothing';
   const ref = refOf.get(el);
   const role = roleOf(el, getComputedStyle(el)) || el.tagName.toLowerCase();
   const name = clip(nameOf(el, role), 60);
-  return (ref ? '[' + ref + '] ' : '') + role + (name ? ' ' + quote(name) : '');
+  // a span or icon inside a button: a click on it is a click on the button
+  const owner = el.parentElement && el.parentElement.closest(ACTS);
+  return (ref ? '[' + ref + '] ' : '') + role + (name ? ' ' + quote(name) : '') +
+    (owner && !el.matches(ACTS) ? ' in ' + describe(owner) : '');
 }
 
 function point(ref) {
@@ -342,8 +346,30 @@ function choose(ref, wanted) {
   return 'ok';
 }
 
+// A CSS selector instead of a ref: the first visible match gets a ref.
+function select(css) {
+  let all;
+  try { all = [...document.querySelectorAll(css)]; } catch (e) { return { error: 'not a valid CSS selector' }; }
+  if (!all.length) return { error: 'nothing on the page matches it' };
+  return { ref: refFor(all.find(visible) || all[0]), count: all.length };
+}
+
+// Where an element is now, without scrolling to it.
+function box(ref) {
+  const el = element(ref);
+  if (!el) return null;
+  const r = el.getBoundingClientRect(); const [ox, oy] = frameOffset(el);
+  return { x: r.left + ox, y: r.top + oy, width: r.width, height: r.height, view: [innerWidth, innerHeight] };
+}
+
+function near(ref) {
+  const el = element(ref);
+  if (el) el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' });
+  return !!el;
+}
+
 window.__karox = {
-  snapshot, element, point, focus, choose, describe,
+  near, snapshot, element, point, focus, choose, describe, select, box,
   quiet: () => performance.now() - lastChange,
   setPrefix: (value) => { prefix = value; },
   rect: (ref) => {

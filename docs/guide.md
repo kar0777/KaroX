@@ -328,6 +328,12 @@ the lines that changed. Frames of other sites (cookie banners, embedded forms) a
 in place. Screenshots are taken when the look matters; the model can then click by
 position for canvas and unlabeled spots.
 
+Clicks, typed keys and `drag` (press, move, release, between two refs or positions) are real
+input, as from a mouse and keyboard: the page moves focus, fires blur and runs its own drag
+and drop. Events that a script in the page makes do none of that, so the agent is told to
+check the pages it builds this way. `steps` runs a list of actions in one call and stops at
+the first that fails.
+
 Logins, CAPTCHAs and payments are yours: `action=show` opens the window on your screen
 for you to do the step, and the agent goes on after it. A click on a buy, pay, order or
 subscribe button (or Enter on one) is asked first like a dangerous command, and so is

@@ -267,7 +267,12 @@ class DirectTools:
             text, is_error, meta = f"Error: {exc}.", True, {}
         except Exception as exc:
             text, is_error, meta = f"Error: {name} failed: {type(exc).__name__}: {exc}", True, {}
-        if meta.get("blocked_rule") and asked and self.approval_mode == "ask":
+        if meta.get("blocked_rule") and arguments.get("action") == "steps":
+            # Confirming the list would do its first steps twice: only the refused one.
+            text += (
+                "\nTo go on, call the refused step on its own; it tells you what to ask the user."
+            )
+        elif meta.get("blocked_rule") and asked and self.approval_mode == "ask":
             request = asked[-1]
             if len(self._pending) < MAX_PENDING:
                 self._pending[key] = (now + CONFIRM_TTL_S, request.rule, request.summary)

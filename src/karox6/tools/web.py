@@ -19,12 +19,24 @@ from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
 from karox6.browser.chrome import BrowserError, Chrome, Tab, default_profile, downloads_dir
-from karox6.tools.base import ApprovalRequest, ToolContext, ToolResult
+from karox6.tools.base import (
+    ApprovalRequest,
+    ToolArgsError,
+    ToolContext,
+    ToolResult,
+    parse_arguments,
+)
+from karox6.tools.browser import MADE_EVENTS, MADE_EVENTS_NOTE
 
 IDLE_CLOSE_S = 15 * 60  # an unused browser is closed (its memory back); logins persist
 SNAPSHOT_CHARS = 6000
 FULL_CHARS = 40_000
 JS_RESULT_CHARS = 8000
+KEYS_CHARS = 500  # longer text without a ref is inserted at once
+MAX_STEPS = 40  # actions in one call
+STEPS_LIMIT_S = 100.0  # no new step starts after this
+STEP_CHARS = 1200  # of one step's result
+STEPS_CHARS = 16_000
 DIFF_SHARE = 0.6  # a diff bigger than this share of the page: show the page instead
 ACTIONS = (
     "open",
@@ -34,6 +46,8 @@ ACTIONS = (
     "press",
     "select",
     "hover",
+    "drag",
+    "steps",
     "scroll",
     "screenshot",
     "back",
@@ -51,6 +65,9 @@ ACTIONS = (
     "hide",
     "close",
 )
+# Not single page actions: they do not go into a list of steps.
+_NOT_STEPS = ("steps", "show", "hide", "close")
+_REF = re.compile(r"^(f\d+)?e\d+$")
 # Buttons whose click may spend money or commit to something: asked first.
 _PAYMENT = re.compile(
     r"\b(buy|pay|purchase|checkout|check out|place (an )?order|order now|subscribe|"
@@ -71,6 +88,10 @@ class BrowserTool:
         "what changed on the page. snapshot re-reads it (find=word filters lines, full=true "
         "for all of it); screenshot when the look matters (ref= for one element, full=true "
         "for the page; then click/hover x,y in its pixels for canvas or unlabeled spots). "
+        "drag moves the pressed mouse from ref (or x,y) to to_ref (or to_x,to_y). These are "
+        "real mouse and key events, unlike events a script makes: use them to check a page "
+        "you built. steps=[{action:..., ...}, ...] runs up to 40 actions in one call, e.g. "
+        "open, click, type, press, drag and js to read the outcome. "
         "tabs / tab index=N / close_tab; back, forward, reload; wait text=... or ms=...; js "
         "code=... returns a value; console shows page errors; dialog accept=true|false "
         "answers confirm/prompt. Logins, CAPTCHAs and payments: action=show opens a window "
@@ -83,11 +104,14 @@ class BrowserTool:
             "action": {"type": "string", "enum": list(ACTIONS)},
             "url": {"type": "string", "description": "open: URL or workspace .html path"},
             "new_tab": {"type": "boolean", "description": "open: in a new tab"},
-            "ref": {"type": "string", "description": "element ref from the page text, e.g. e12"},
+            "ref": {
+                "type": "string",
+                "description": "element ref from the page text, e.g. e12, or a CSS selector",
+            },
             "text": {
                 "type": "string",
-                "description": "type: text; select: option; wait: text to wait for; "
-                "dialog: prompt answer",
+                "description": "type: text (without ref: key presses for whatever has the "
+                "focus); select: option; wait: text to wait for; dialog: prompt answer",
             },
             "submit": {"type": "boolean", "description": "type: press Enter after"},
             "append": {"type": "boolean", "description": "type: keep the field's text"},
@@ -97,6 +121,20 @@ class BrowserTool:
             },
             "x": {"type": "number", "description": "click/hover/scroll: x in screenshot pixels"},
             "y": {"type": "number", "description": "click/hover/scroll: y in screenshot pixels"},
+            "to_ref": {"type": "string", "description": "drag: ref or CSS selector to drop on"},
+            "place": {
+                "type": "string",
+                "enum": ["middle", "top", "bottom", "left", "right"],
+                "description": "drag: where on to_ref, near that edge (default middle)",
+            },
+            "to_x": {"type": "number", "description": "drag: x to drop at, screenshot pixels"},
+            "to_y": {"type": "number", "description": "drag: y to drop at, screenshot pixels"},
+            "steps": {
+                "type": "array",
+                "items": {"type": "object"},
+                "description": "steps: the actions in order, each with its own arguments; it "
+                "stops at the first that fails",
+            },
             "count": {"type": "integer", "description": "click: 2 for a double click"},
             "button": {"type": "string", "enum": ["left", "right", "middle"]},
             "direction": {"type": "string", "enum": ["down", "up", "left", "right"]},
@@ -189,6 +227,8 @@ class BrowserTool:
                 else "The browser runs in the background again."
             )
             return await self._page(tab, said, full_page=True)
+        if action == "steps":
+            return await self._steps(args, ctx)
         tab = await chrome.tab()
         if tab.dialog is not None and action not in ("dialog", "tabs", "tab", "screenshot"):
             return ToolResult(
@@ -198,6 +238,15 @@ class BrowserTool:
             )
         if action == "open":
             return await self._open(args, ctx)
+        for name in ("ref", "to_ref"):
+            wanted = str(args.get(name) or "").strip()
+            if not wanted or _REF.match(wanted):
+                continue
+            css = wanted.removeprefix("css=")
+            found = await chrome.call(tab, f"window.__karox.select({json.dumps(css)})")
+            if found.get("error"):
+                return _error(f"{name}={wanted!r}: {found['error']}")
+            args = {**args, name: found["ref"]}
         if action == "snapshot":
             return await self._page(
                 tab,
@@ -208,6 +257,8 @@ class BrowserTool:
             )
         if action in ("click", "hover"):
             return await self._click(tab, args, ctx, hover=action == "hover")
+        if action == "drag":
+            return await self._drag(tab, args, ctx)
         if action == "type":
             return await self._type(tab, args, ctx)
         if action == "press":
@@ -276,7 +327,8 @@ class BrowserTool:
             )
             if len(text) > JS_RESULT_CHARS:
                 text = text[:JS_RESULT_CHARS] + f"... ({len(text)} chars in all)"
-            return ToolResult(f"Result: {text}" + self._extras(tab))
+            note = MADE_EVENTS_NOTE if MADE_EVENTS.search(code) else ""
+            return ToolResult(f"Result: {text}" + self._extras(tab) + note)
         if action == "console":
             lines = list(tab.console)
             self._console_seen[tab.target_id] = len(tab.console)
@@ -305,6 +357,72 @@ class BrowserTool:
         return _error(f"unknown action {action!r}; one of: {', '.join(ACTIONS)}")
 
     # -- actions ---------------------------------------------------------------------
+
+    async def _steps(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        """Several actions in one call, each through its own checks; the first that fails
+        ends the list, and the result says which steps were not done."""
+        steps = args.get("steps")
+        if isinstance(steps, str):
+            with contextlib.suppress(ValueError):
+                steps = json.loads(steps)
+        if not isinstance(steps, list) or not steps:
+            return _error('steps needs steps=[{"action": "click", "ref": "e5"}, ...]')
+        if len(steps) > MAX_STEPS:
+            return _error(f"at most {MAX_STEPS} steps in one call, got {len(steps)}")
+        steps = list(steps)
+        known = [a for a in ACTIONS if a not in _NOT_STEPS]
+        for number, step in enumerate(steps, 1):
+            if not isinstance(step, dict) or step.get("action") not in known:
+                return _error(f"step {number} needs action= one of: {', '.join(known)}")
+            try:
+                steps[number - 1] = parse_arguments(json.dumps(step), self.parameters)
+            except ToolArgsError as exc:
+                return _error(f"step {number}: {exc}; no step was done")
+        loop = asyncio.get_running_loop()
+        end = loop.time() + STEPS_LIMIT_S
+        out: list[str] = []
+        meta: dict[str, Any] = {}
+        made_events = False
+        failed = False
+        for number, step in enumerate(steps, 1):
+            if loop.time() > end:
+                out.append(f"Stopped after {STEPS_LIMIT_S:.0f}s: steps {number}-{len(steps)} left.")
+                failed = True
+                break
+            try:
+                result = await self._run(step, ctx)
+            except BrowserError as exc:
+                result = ToolResult(f"Error: {exc}", is_error=True)
+            if outside := await self._close_outside(ctx):
+                result = _error(f"{outside} is outside the files allowed here; its tab is closed")
+            text = result.content
+            if MADE_EVENTS_NOTE in text:
+                made_events, text = True, text.replace(MADE_EVENTS_NOTE, "")
+            if len(text) > STEP_CHARS:
+                text = text[:STEP_CHARS] + f"... ({len(text)} chars; snapshot shows the page)"
+            out.append(f"{number}. {text}")
+            if "image_jpeg" in result.meta:
+                if "image_jpeg" in meta:
+                    out[-1] += " (only the last screenshot of the steps is kept)"
+                meta["image_jpeg"] = result.meta["image_jpeg"]
+            if result.is_error:
+                failed = True
+                if "blocked_rule" in result.meta:
+                    meta["blocked_rule"] = result.meta["blocked_rule"]
+                left = len(steps) - number
+                out.append(
+                    f"Stopped at step {number}"
+                    + (f"; {left} step(s) after it not done." if left else ".")
+                    + (" The steps before it are done: do not repeat them." if number > 1 else "")
+                )
+                break
+        body = "\n".join(out)
+        if len(body) > STEPS_CHARS:
+            half = STEPS_CHARS // 2
+            body = f"{body[:half]}\n... ({len(body) - STEPS_CHARS} chars cut)\n{body[-half:]}"
+        return ToolResult(
+            body + (MADE_EVENTS_NOTE if made_events else ""), is_error=failed, meta=meta
+        )
 
     async def _open(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         raw = str(args.get("url") or "").strip()
@@ -398,6 +516,58 @@ class BrowserTool:
             verb = f"{button.capitalize()}-clicked"
         return await self._page(tab, f"{verb} {what}.")
 
+    async def _drag(self, tab: Tab, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        chrome = self.chrome
+        place = str(args.get("place") or "middle")
+        ends = [str(args.get(name) or "").strip() for name in ("ref", "to_ref")]
+        spots: list[tuple[float, float] | None] = [None, None]
+        for scrolled in (False, True):
+            for number, ref in enumerate(ends):
+                if ref:
+                    box = await chrome.ref_box(tab, ref)
+                    if not box:
+                        return _error(f"{ref} is not on the page any more: read the page again")
+                    if box["width"] < 1 or box["height"] < 1:
+                        return _error(f"{ref} is not visible")
+                    spots[number] = _spot(box, place if number else "", part=scrolled)
+            if all(spots[n] for n, ref in enumerate(ends) if ref):
+                break
+            if scrolled or not all(ends):
+                # positions of a screenshot hold only while nothing scrolls
+                return _error(
+                    "both ends of a drag must be in view together: scroll first"
+                    + ("" if all(ends) else ", then take the screenshot again")
+                )
+            for ref in reversed(ends):
+                await chrome.on_ref(tab, ref, f"window.__karox.near({json.dumps(ref)})")
+        points: list[tuple[float, float]] = []
+        names: list[str] = []
+        for number, ref in enumerate(ends):
+            spot = spots[number]
+            if spot is not None:
+                named = await chrome.on_ref(
+                    tab, ref, f"window.__karox.describe(window.__karox.element({json.dumps(ref)}))"
+                )
+                names.append(str(named) + (f" ({place})" if number and place != "middle" else ""))
+                points.append(spot)
+                continue
+            keys = ("to_x", "to_y") if number else ("x", "y")
+            target = await self._target(tab, {"x": args.get(keys[0]), "y": args.get(keys[1])})
+            if isinstance(target, ToolResult):
+                if "screenshot" in target.content and args.get(keys[0]) is not None:
+                    return target
+                needs = "to_ref= or to_x= and to_y=" if number else "ref= or x= and y="
+                return _error(f"drag needs {needs}")
+            points.append(target[:2])
+            names.append(target[2])
+        what = f"{names[0]} to {names[1]}"
+        if blocked := await self._payment_gate(tab, what, f"drag {what}", ctx):
+            return blocked
+        native = await chrome.drag(tab, points[0], points[1])
+        await chrome.settle(tab, budget=8.0)
+        how = "" if native else " (the page got mouse events; it started no drag and drop)"
+        return await self._page(tab, f"Dragged {what}{how}.")
+
     async def _type(self, tab: Tab, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         text = args.get("text")
         if not isinstance(text, str):
@@ -417,16 +587,29 @@ class BrowserTool:
             if state != "ok":
                 spot = await chrome.ref_point(tab, ref)
                 if spot and not spot.get("error"):
+                    if blocked := await self._payment_gate(tab, what, f"click {what}", ctx):
+                        return blocked
                     await chrome.click(tab, spot["x"], spot["y"])
             if args.get("append"):
                 await chrome.key(tab, "End")
-        if text:
+        if text and not ref and len(text) <= KEYS_CHARS:
+            # no field was named: the page itself may be listening (a grid, a game)
+            for char in text.replace("\r\n", "\n").replace("\r", "\n"):
+                # Enter or a space presses what has the focus by then (a Tab moves it)
+                act = {"\n": "press Enter", " ": "type a space"}.get(char)
+                if act and (blocked := await self._payment_gate(tab, "", act, ctx)):
+                    return blocked
+                await chrome.type_key(tab, char)
+                if tab.dialog is not None:
+                    break
+        elif text:
             await chrome.send(tab, "Input.insertText", {"text": text})
         elif ref and not args.get("append"):
             await chrome.key(tab, "Delete")  # the selection: the field is now empty
         said = f"Typed {len(text)} character(s) into {what}."
         if args.get("submit"):
-            if blocked := await self._payment_gate(tab, what, "submit the form", ctx):
+            named = what if ref else ""
+            if blocked := await self._payment_gate(tab, named, "submit the form", ctx):
                 return blocked
             await chrome.key(tab, "Enter")
             said = f"Typed into {what} and pressed Enter."
@@ -603,10 +786,7 @@ class BrowserTool:
         """A click that may spend money is the user's decision: ask first."""
         if not what:
             with contextlib.suppress(BrowserError):
-                what = (
-                    await self.chrome.call(tab, "window.__karox.describe(document.activeElement)")
-                    or ""
-                )
+                what = await self.chrome.call(tab, _FOCUSED) or ""
         if not _PAYMENT.search(what) and (
             action == "submit the form" or action.startswith("press ")
         ):
@@ -763,10 +943,38 @@ def _diff(old: list[str], new: list[str]) -> list[str]:
     return out
 
 
+def _spot(box: dict[str, Any], place: str, *, part: bool) -> tuple[float, float] | None:
+    """The point of ``box`` a drag starts or ends at, when it is in the view; ``part``:
+    else the nearest point of the piece that is."""
+    fx, fy = _PLACES.get(place, (0.5, 0.5))
+    inset_x, inset_y = min(4.0, box["width"] / 4), min(4.0, box["height"] / 4)
+    left, right = box["x"] + inset_x, box["x"] + box["width"] - inset_x
+    top, bottom = box["y"] + inset_y, box["y"] + box["height"] - inset_y
+    x, y = left + fx * (right - left), top + fy * (bottom - top)
+    wide, high = box["view"]
+    if 0 <= x < wide and 0 <= y < high:
+        return x, y
+    low_x, high_x = max(left, 1.0), min(right, wide - 2.0)
+    low_y, high_y = max(top, 1.0), min(bottom, high - 2.0)
+    if not part or low_x > high_x or low_y > high_y:
+        return None
+    return min(max(x, low_x), high_x), min(max(y, low_y), high_y)
+
+
+_PLACES = {"top": (0.5, 0.0), "bottom": (0.5, 1.0), "left": (0.0, 0.5), "right": (1.0, 0.5)}
+
+
 def _int(args: dict[str, Any], key: str, default: int) -> int:
     value = args.get(key)
     return value if isinstance(value, int) and not isinstance(value, bool) else default
 
+
+# Nothing focused is the body: its text is the whole page, not what a key acts on.
+_FOCUSED = """(() => {
+  const el = document.activeElement;
+  return el && el !== document.body && el !== document.documentElement
+    ? window.__karox.describe(el) : '';
+})()"""
 
 _SUBMITTER = """(() => {
   const el = document.activeElement, form = el && el.form;
