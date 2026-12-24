@@ -18,9 +18,9 @@ import shutil
 import time
 import uuid
 from collections.abc import AsyncGenerator, Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from karox6 import __version__
 from karox6.context.compaction import (
@@ -106,6 +106,9 @@ from karox6.tools.registry import build_tools, tool_specs
 from karox6.tools.shell import ShellInfo, detect_shell
 from karox6.tools.testclock import TestClock
 from karox6.tools.testwatch import PytestWatch
+
+if TYPE_CHECKING:
+    from karox6.tools.browser import PageScreenshotTool, Shot
 
 GENERIC_TOOL_CAP = 60_000
 SUBAGENT_MAX_STEPS = 40
@@ -225,6 +228,7 @@ class Session:
         self._hook_halt = ""  # a hook said {"continue": false}: why
         self._subagents = 0
         self._tool_map = {t.name: t for t in self.tools}
+        self._looked: _Looked | None = None  # the fresh look, until the second one
         self.session_id = session_id or new_session_id()
         self.store = SessionStore(config.home, self.session_id)
         self.messages: list[Message] = list(messages or [])
@@ -534,7 +538,16 @@ class Session:
                         told = await self._fresh_eyes(built, steps, started, emit)
                         if told:
                             gate_text = message.content  # kept if a limit ends the repair
-                            self._notice("fresh_read", told, emit)
+                            looked = self._looked
+                            seen = looked.pictures if looked and looked.told else []
+                            self._notice("fresh_read", told, emit, seen)
+                            final_text = ""
+                            continue
+                    elif self._looked is not None:
+                        told, seen = await self._second_look(steps, started, emit)
+                        if told:
+                            gate_text = message.content
+                            self._notice("fresh_read", told, emit, seen)
                             final_text = ""
                             continue
                     if self.config.review and not reviewed:
@@ -1357,17 +1370,9 @@ class Session:
         """The notice with what a reader of the new files (core/freshread.py) and a viewer
         of the new page (core/freshlook.py) hold for wrong, both asked at the same time;
         empty when there is nothing, or nothing new was built."""
-        cfg = self.config
-        if cfg.max_steps is not None and cfg.max_steps - step < freshread.MIN_STEPS_LEFT:
+        seconds = self._time_aside(step, started)
+        if not seconds:
             return ""
-        if self._limit_reached(step, started):
-            return ""
-        seconds = freshread.MAX_SECONDS
-        if self.config.max_seconds is not None:
-            left = self.config.max_seconds - (time.monotonic() - started)
-            if left < freshread.MIN_LEFT_S:
-                return ""
-            seconds = min(seconds, left / 2)
         now = await self._sources()
         files = await asyncio.to_thread(freshread.new_sources, self.workspace, before, now)
         if not files:
@@ -1382,6 +1387,19 @@ class Session:
                 freshread.keep, self.workspace, list(files), self.store.dir / "before-fresh-read"
             )
         return "\n\n".join(part for part in (read, look) if part)
+
+    def _time_aside(self, step: int, started: float) -> float:
+        """How long a request beside the conversation may take; 0 when too few steps or
+        too little time would be left for what it finds."""
+        cfg = self.config
+        if cfg.max_steps is not None and cfg.max_steps - step < freshread.MIN_STEPS_LEFT:
+            return 0.0
+        if self._limit_reached(step, started):
+            return 0.0
+        if cfg.max_seconds is None:
+            return freshread.MAX_SECONDS
+        left = cfg.max_seconds - (time.monotonic() - started)
+        return min(freshread.MAX_SECONDS, left / 2) if left >= freshread.MIN_LEFT_S else 0.0
 
     async def _fresh_read(
         self,
@@ -1421,12 +1439,8 @@ class Session:
             return ""
         emit(ev.Notice(kind="fresh_read", text=f"a fresh look at {page}"))
         views = freshlook.views(files)
-        shots = [shot for shot, _said in views]
-        pictures: list[bytes] = []
-        with contextlib.suppress(OSError):
-            pictures = await tool.views(self.workspace / page, shots, freshlook.WAIT_MS)
-        kept = [k for data in pictures for k in self._keep_pictures([], {"image_png": data})]
-        if len(kept) != len(views):
+        kept = await self._page_pictures(tool, page, views)
+        if not kept:
             emit(ev.Notice(kind="fresh_read", text="no fresh look: the page gave no pictures"))
             return ""
         text = freshlook.prompt(task, [said for _shot, said in views])
@@ -1436,7 +1450,52 @@ class Session:
         self.store.append("fresh_look", page=page, claims=told, cut=cut)
         if not told and reply:
             emit(ev.Notice(kind="fresh_read", text="the fresh look found nothing"))
+        self._looked = _Looked(tool, page, views, kept, files, bool(told))
         return freshlook.NOTICE + told if told else ""
+
+    async def _second_look(
+        self, step: int, started: float, emit: Callable[[ev.Event], None]
+    ) -> tuple[str, list[dict[str, str]]]:
+        """After the repair, once: the notice with what a viewer of the pictures from
+        before and after it finds worse now, and the newer pictures."""
+        looked, self._looked = self._looked, None
+        seconds = self._time_aside(step, started)
+        if looked is None or not seconds:
+            return "", []
+        now = await self._sources()
+        files = await asyncio.to_thread(freshread.new_sources, self.workspace, {}, now)
+        if looked.page not in files or files == looked.files:
+            return "", []
+        from karox6.core import freshlook
+
+        emit(ev.Notice(kind="fresh_read", text=f"a second look at {looked.page}"))
+        after = await self._page_pictures(looked.tool, looked.page, looked.views)
+        if not after:
+            emit(ev.Notice(kind="fresh_read", text="no second look: the page gave no pictures"))
+            return "", []
+        task = [m.content for m in _user_turns(self.messages)]
+        pairs = [picture for pair in zip(looked.pictures, after, strict=True) for picture in pair]
+        text = freshlook.compare_prompt(task, [said for _shot, said in looked.views])
+        message = Message(role="user", content=text, images=pairs)
+        reply, cut = await self._ask_aside(freshlook.SYSTEM, message, step, seconds, emit)
+        told = "" if cut else freshlook.claims(reply)
+        self.store.append("second_look", page=looked.page, claims=told, cut=cut)
+        if not told and reply:
+            emit(ev.Notice(kind="fresh_read", text="the second look found nothing worse"))
+        return (freshlook.WORSE + told, after) if told else ("", [])
+
+    async def _page_pictures(
+        self, tool: PageScreenshotTool, page: str, views: list[tuple[Shot, str]]
+    ) -> list[dict[str, str]]:
+        """The page's pictures, one per view, kept in the session; empty when one failed."""
+        from karox6.core import freshlook
+
+        shots = [shot for shot, _said in views]
+        pictures: list[bytes] = []
+        with contextlib.suppress(OSError):
+            pictures = await tool.views(self.workspace / page, shots, freshlook.WAIT_MS)
+        kept = [k for data in pictures for k in self._keep_pictures([], {"image_png": data})]
+        return kept if len(kept) == len(views) else []
 
     async def _ask_aside(
         self,
@@ -1686,9 +1745,15 @@ class Session:
         )
         self.store.message(message)
 
-    def _notice(self, kind: str, text: str, emit: Callable[[ev.Event], None]) -> None:
+    def _notice(
+        self,
+        kind: str,
+        text: str,
+        emit: Callable[[ev.Event], None],
+        images: list[dict[str, str]] | None = None,
+    ) -> None:
         self._notice_count += 1
-        self._append(Message("user", text, meta={"kind": kind}))
+        self._append(Message("user", text, meta={"kind": kind}, images=list(images or [])))
         emit(ev.Notice(kind=kind, text=text))
 
     async def compact(self, emit: Callable[[ev.Event], None] | None = None) -> list[ev.Event]:
@@ -1980,6 +2045,18 @@ class Session:
             )
         )
         return True
+
+
+@dataclass
+class _Looked:
+    """What the fresh look saw, for the second look after the repair."""
+
+    tool: PageScreenshotTool
+    page: str
+    views: list[tuple[Shot, str]]
+    pictures: list[dict[str, str]]
+    files: dict[str, str]
+    told: bool  # it named faults
 
 
 class _CallTiming:

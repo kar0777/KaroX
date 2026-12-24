@@ -26,8 +26,9 @@ class Provider(ScriptedProvider):
         self.looks = []
 
     async def complete(self, request, on_delta=None):
-        for word, answer in self.aside.items():
+        for word, script in self.aside.items():
             if word in request.system and len(request.messages) == 1:
+                answer = script.pop(0) if isinstance(script, list) else script
                 self.looks.append(request)
                 if isinstance(answer, Exception):
                     raise answer
@@ -72,6 +73,21 @@ def test_what_is_seen_goes_back_with_what_is_read(tmp_path):
     assert look.tools == []
 
 
+def test_the_agent_gets_the_pictures_the_claims_are_about(tmp_path):
+    turns = [WRITE, Turn(text="built"), Turn(text="fixed")]
+    provider = Provider(turns, look="1. The icon is huge")
+    run(tmp_path, provider, fresh_look=True)
+    shown = provider.looks[0].messages[0].images
+    assert [i["path"] for m in provider.requests[-1].messages for i in m.images] == [
+        i["path"] for i in shown
+    ]
+    work = tmp_path / "read"
+    work.mkdir()
+    provider = Provider(turns, read="1. add() is wrong", look="NOTHING")
+    run(work, provider, fresh_read=True, fresh_look=True)
+    assert not any(m.images for m in provider.requests[-1].messages)
+
+
 def test_nothing_seen_no_picture_or_a_refusal_ends_the_run_as_it_was(tmp_path):
     refused = ProviderError("bad_request", "no image input")
     cases = [("NOTHING", True), (refused, True), ("1. The icon is huge", False)]
@@ -83,6 +99,29 @@ def test_nothing_seen_no_picture_or_a_refusal_ends_the_run_as_it_was(tmp_path):
             work, provider, (b"1", b"2", b"3") if pictures else (), fresh_look=True
         )
         assert (done.status, done.final_text, said) == ("completed", "built", [])
+
+
+def test_after_a_repair_the_page_is_compared_with_itself_once(tmp_path):
+    repair = Turn(calls=[("write", {"file_path": "index.html", "content": STYLE + CODE + "<p>"})])
+    turns = [WRITE, Turn(text="built"), repair, Turn(text="mended"), repair, Turn(text="done")]
+    provider = Provider(turns, look=["1. The icon is huge", "1. The lines moved", "never asked"])
+    done, said, seen = run(tmp_path, provider, fresh_look=True)
+    assert (done.final_text, len(seen), len(provider.looks)) == ("done", 2, 2)
+    assert "The lines moved" in said[1]
+    assert "undoing" in said[1]
+    second = provider.looks[1].messages[0]
+    assert len(second.images) == 6
+    assert second.images[0] == provider.looks[0].messages[0].images[0]
+    assert "Picture 3: BEFORE, picture 4: AFTER (the same with the system set to dark)" in (
+        second.content
+    )
+
+
+def test_no_second_look_when_nothing_was_changed(tmp_path):
+    turns = [WRITE, Turn(text="built"), Turn(text="the claim is wrong")]
+    provider = Provider(turns, look=["1. The icon is huge", "never asked"])
+    done, said, seen = run(tmp_path, provider, fresh_look=True)
+    assert (done.final_text, len(said), len(seen)) == ("the claim is wrong", 1, 1)
 
 
 def test_off_unless_asked(tmp_path):

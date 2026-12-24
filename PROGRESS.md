@@ -2778,3 +2778,11 @@ are higher than a screen). The result now names the height of the page and what 
 - Runs at the same time as the fresh read, one request, only for something built from nothing with one page to look at; both reports go back in one message.
 - `page_screenshot` got `dark` (the model made temporary copies of the page to see its dark theme) and takes several pictures with one browser start.
 - Whether pages get better: measured by look8 (repair of eight finished pages), then a duel on new tasks. Off until then.
+
+## 2026-12-24: result of look8 and what followed (dev36, branch finalcheck)
+- Eight finished KaroX pages, each repaired once from the claims: looks +0.84 on average (Gemini Neon, blind, twice), six of eight not worse, checks 117 before and after.
+  The rule written before asked for +0.7, five of eight, at most one check lost: HELPS. Without the page with the giant icon (+4.0) the mean is +0.39.
+- Two pages got worse: the repair moved the rows of a timeline and left the lines between them (7.75 to 5.5), or drew columns without dates. The agent wrote that it had
+  checked everything. So a second look compares pictures from before and after the repair, once. Free probe: it names both, in 72 and 27 s.
+- A repair took 12.6 minutes on average, 25 and 36 at worst, most of it spent on proving that false claims are false. The notice asked for that; now one look per claim, the
+  agent gets the pictures the claims are about, and `page_screenshot` can enlarge a `region` (the model had built its own magnifiers, 69 pictures in one run).

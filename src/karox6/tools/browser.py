@@ -136,6 +136,7 @@ class Shot:
     height: int
     dark: bool = False
     whole: bool = False
+    region: tuple[float, float, float, float] | None = None  # x, y, width, height, enlarged
 
 
 class PageScreenshotTool:
@@ -171,6 +172,12 @@ class PageScreenshotTool:
                 "type": "boolean",
                 "description": "Show the page as with the system set to dark "
                 "(prefers-color-scheme).",
+            },
+            "region": {
+                "type": "array",
+                "items": {"type": "number"},
+                "description": "[x, y, width, height] in CSS px from the top left of the page: "
+                "only this part, enlarged up to 4 times. For small text, icons, corners.",
             },
             "wait_ms": {
                 "type": "integer",
@@ -225,6 +232,9 @@ class PageScreenshotTool:
         height = _clamp(args.get("height"), 800, 200, MAX_SIDE)
         wait_ms = _clamp(args.get("wait_ms"), DEFAULT_WAIT_MS, 0, MAX_WAIT_MS)
         dark = args.get("dark") is True
+        region = _region(args.get("region"))
+        if args.get("region") and region is None:
+            return ToolResult("Error: `region` is [x, y, width, height] in px.", is_error=True)
         script = str(args.get("script") or "")
         copy: Path | None = None
         if script.strip():
@@ -252,7 +262,9 @@ class PageScreenshotTool:
                 return ToolResult(f"Error: cannot prepare the page: {exc}", is_error=True)
             url = copy.as_uri() + suffix
         try:
-            result = await self._shoot(url, shown, Shot(width, height, dark), wait_ms)
+            result = await self._shoot(
+                url, shown, Shot(width, height, dark, region=region), wait_ms
+            )
             if MADE_EVENTS.search(script):
                 result.content += MADE_EVENTS_NOTE
             if copy is not None and path is not None:  # console sources name the page
@@ -281,7 +293,13 @@ class PageScreenshotTool:
         data, page_height = taken[0]
         theme = ", system set to dark" if shot.dark else ""
         lines = [f"Screenshot of {shown} ({width}x{height}{theme}, {wait} ms after it loaded)."]
-        if page_height > height + CUT_PX:  # else the model takes the first screen for the page
+        if shot.region:
+            x, y, w, h = shot.region
+            lines.append(
+                f"Only the part {w:g}x{h:g} at x={x:g}, y={y:g}, enlarged "
+                f"{_scale(shot.region):g} times (the page is {page_height} px high)."
+            )
+        elif page_height > height + CUT_PX:  # else the model takes the first screen for the page
             most = min(page_height, MAX_SIDE)
             more = f" (height={most} shows more)" if most > height else ""
             lines.append(
@@ -371,6 +389,22 @@ async def _shots(
     return code, log, taken
 
 
+def _region(value: Any) -> tuple[float, float, float, float] | None:
+    """The part of the page asked for, or None when it is not four usable numbers."""
+    if not isinstance(value, list) or len(value) != 4:
+        return None
+    if not all(isinstance(v, int | float) and not isinstance(v, bool) for v in value):
+        return None
+    x, y, width, height = (float(v) for v in value)
+    if min(x, y) < 0 or min(width, height) < 1 or max(width, height) > MAX_SIDE:
+        return None
+    return x, y, width, height
+
+
+def _scale(region: tuple[float, float, float, float]) -> float:
+    return round(max(1.0, min(4.0, 1000 / max(region[2], region[3]))), 1)
+
+
 async def _page_height(send: Callable[..., Awaitable[dict[str, Any]]]) -> int:
     with contextlib.suppress(CDPError, ValueError, TypeError):
         sizes = await send("Page.getLayoutMetrics")
@@ -442,7 +476,13 @@ async def _capture(
             if shot.whole and height > shot.height:
                 await view(shot.width, min(height, MAX_SIDE))
                 await run_for(0.3)  # the page lays itself out in the new window
-            picture = await send("Page.captureScreenshot", format="png")
+            options: dict[str, Any] = {"format": "png"}
+            if shot.region:
+                names = ("x", "y", "width", "height")
+                clip = dict(zip(names, shot.region, strict=True))
+                options["clip"] = {**clip, "scale": _scale(shot.region)}
+                options["captureBeyondViewport"] = True
+            picture = await send("Page.captureScreenshot", **options)
             taken.append((base64.b64decode(picture["data"]), height))
         with contextlib.suppress(CDPError):
             await cdp.send("Browser.close", timeout=5.0)

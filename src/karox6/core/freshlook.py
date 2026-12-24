@@ -6,6 +6,10 @@ history, it names what a visitor sees at once: an icon 400 px wide, a total with
 number, a text cut off by its field. Its claims go back to the agent together with those of
 the fresh read (core/freshread.py), as claims to check: small things are misread in a
 picture, pips on a playing card for example.
+
+A repair can break what stood next to it (rows moved down, the lines between them stayed),
+and the agent looks only at the spot it changed. So after the repair the same pictures are
+taken again and compared with the first ones, once.
 """
 
 from __future__ import annotations
@@ -26,12 +30,21 @@ SYSTEM = "You look at pictures of a finished page. You did not build it."
 ASK = """These are pictures of a finished page, made for the task below. Look at every part of every picture the way a demanding customer does at the first opening: is anything cut off, overlapping, unreadable, empty that should show a value, far too big or small, out of line, in the wrong place, missing from what the task asks to be seen, or broken in the dark or the narrow picture? Report only what you can point at in a picture, each with: which picture, where in it, what is wrong, what it should look like. No taste, no ideas for extras. Do not count small marks and do not measure in pixels: the pictures reach you scaled down. A picture that ends at its lower edge in the middle of the page is no fault. At most 6, the worst first. If there is nothing, reply with exactly: NOTHING"""  # noqa: E501
 
 NOTICE = (
-    "Before you finish: someone who saw only the task and pictures of your page (1400 px "
-    "wide; the same with the system set to dark; 375 px wide), not the code, claims the "
-    "faults below. Some claims may be wrong: small things are easily misread in a picture. "
-    "For each one look at that place of the page yourself, in the size and theme named, "
-    "before you change anything. Fix the ones that are true at their cause, leave the rest, "
-    "look once more at what you changed and finish.\n\n"
+    "Before you finish: someone who saw only the task and the attached pictures of your page, "
+    "not the code, claims the faults below. Some claims are wrong: small things are easily "
+    "misread in a picture. Give each one look, all in one step where you can: the attached "
+    "picture, and page_screenshot with `region` when the place is too small in it (`dark` and "
+    "`width` as named). What you do not see there is no fault: drop it without measuring "
+    "further. Fix the rest at its cause and look at what stands beside it, too: what you move "
+    "may leave its lines, headings or neighbours behind. Then finish.\n\n"
+)
+COMPARE = """A finished page, made for the task below, was repaired. For each view you see two pictures: first BEFORE, then AFTER the repair. Compare them place by place: what is worse in AFTER than in BEFORE? Something moved away from what it belongs to, lines or arrows that no longer meet their boxes, headings that no longer stand over their columns, a new overlap, a new cut-off text, something gone, something new that is out of place. Report only what you can point at in the AFTER picture, each with: which view, where, how it was before, how it is now. What became better is of no interest, and content that differs because the page draws it by chance or by the clock is no fault. At most 5, the worst first. If nothing is worse, reply with exactly: NOTHING"""  # noqa: E501
+
+WORSE = (
+    "Your last changes may have broken something beside what they fixed: someone who compared "
+    "pictures of the page from before and after them claims the points below. Some may be "
+    "wrong. The pictures from after your changes are attached. Give each point one look; "
+    "mend what is true without undoing what you fixed, drop the rest and finish.\n\n"
 )
 
 
@@ -55,6 +68,15 @@ def prompt(task: list[str], said: list[str]) -> str:
     asked = "\n\n".join(part.strip() for part in task if part.strip())
     order = "\n".join(f"Picture {number}: {text}" for number, text in enumerate(said, 1))
     return f"{ASK}\n\n{order}\n\n# Task\n{asked}"
+
+
+def compare_prompt(task: list[str], said: list[str]) -> str:
+    asked = "\n\n".join(part.strip() for part in task if part.strip())
+    order = "\n".join(
+        f"Picture {2 * number - 1}: BEFORE, picture {2 * number}: AFTER ({text})"
+        for number, text in enumerate(said, 1)
+    )
+    return f"{COMPARE}\n\n{order}\n\n# Task\n{asked}"
 
 
 def claims(reply: str) -> str:

@@ -131,8 +131,16 @@ def test_a_child_that_outlives_the_browser_is_killed_too(tmp_path):
     assert not _alive(pid)
 
 
-def _leftovers() -> set[str]:
-    return {p.name for p in Path(tempfile.gettempdir()).glob("karox-shot-*")}
+def _own_temp(monkeypatch, tmp_path) -> Path:
+    """A temp folder of the test's own: other tests take pictures at the same time."""
+    folder = tmp_path / "temp"
+    folder.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(folder))
+    return folder
+
+
+def _leftovers(folder: Path) -> list[str]:
+    return [p.name for p in folder.glob("karox-shot-*")]
 
 
 def test_a_real_page_is_captured_with_its_console(monkeypatch, tmp_path):
@@ -147,7 +155,7 @@ def test_a_real_page_is_captured_with_its_console(monkeypatch, tmp_path):
         "</script></body>",
         encoding="utf-8",
     )
-    before = _leftovers()
+    temp = _own_temp(monkeypatch, tmp_path)
     tool = browser.PageScreenshotTool(found)
     result = asyncio.run(
         tool.run(
@@ -161,7 +169,7 @@ def test_a_real_page_is_captured_with_its_console(monkeypatch, tmp_path):
     assert "hello from the page?view=top" in result.content
     assert "missingFunction is not defined" in result.content
     assert "320x240" in result.content
-    assert _leftovers() <= before  # the throwaway profile is gone
+    assert _leftovers(temp) == []  # the throwaway profile is gone
 
 
 def test_a_script_runs_in_the_page_and_its_copy_is_removed(monkeypatch, tmp_path):
@@ -247,6 +255,28 @@ def test_a_picture_that_ends_before_the_page_says_so(monkeypatch, tmp_path):
     assert "px high" not in said[1480] + said[1500]
 
 
+def test_a_part_of_the_page_is_shown_enlarged(monkeypatch, tmp_path):
+    monkeypatch.delenv("KAROX_BROWSER", raising=False)
+    found = browser.find_browser()
+    if found is None:
+        pytest.skip("no Chromium-family browser installed")
+    (tmp_path / "p.html").write_text(
+        "<!doctype html><body style='margin:0;height:1500px'>x</body>", encoding="utf-8"
+    )
+    tool = browser.PageScreenshotTool(found)
+    args = {"target": "p.html", "region": [10, 1300, 200, 100], "wait_ms": 0}
+    result = asyncio.run(tool.run(args, _ctx(tmp_path)))
+    assert not result.is_error, result.content
+    assert "Only the part 200x100 at x=10, y=1300, enlarged 4 times" in result.content
+    data = result.meta["image_png"]
+    size = (int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big"))
+    assert size == (800, 400)
+    for wrong in ([1, 2, 3], [0, 0, 0, 10], ["a", 0, 1, 1], [-5, 0, 10, 10]):
+        result = asyncio.run(tool.run({**args, "region": wrong}, _ctx(tmp_path)))
+        assert result.is_error
+        assert "`region` is" in result.content
+
+
 def test_one_browser_takes_the_dark_the_narrow_and_the_whole_page(monkeypatch, tmp_path):
     monkeypatch.delenv("KAROX_BROWSER", raising=False)
     found = browser.find_browser()
@@ -329,14 +359,14 @@ def test_a_page_that_never_stops_loading_ends_at_the_limit(monkeypatch, tmp_path
         pytest.skip("no Chromium-family browser installed")
     monkeypatch.setattr(browser, "TIME_LIMIT_S", 6.0)
     (tmp_path / "busy.html").write_text("<script>while (true) {}</script>", encoding="utf-8")
-    before = _leftovers()
+    temp = _own_temp(monkeypatch, tmp_path)
     tool = browser.PageScreenshotTool(found)
     began = time.monotonic()
     result = asyncio.run(tool.run({"target": "busy.html", "wait_ms": 200}, _ctx(tmp_path)))
     assert result.is_error
     assert "did not finish" in result.content
     assert time.monotonic() - began < 40
-    assert _leftovers() <= before
+    assert _leftovers(temp) == []
 
 
 def test_a_page_that_cannot_be_opened_says_why(monkeypatch, tmp_path):
