@@ -104,7 +104,7 @@ class Chrome:
         self.new_tabs: list[str] = []
         self.notes: list[str] = []
         self.temporary_profile: Path | None = None
-        self._download_names: dict[str, str] = {}
+        self.download_names: dict[str, str] = {}
         self._tasks: set[asyncio.Future[Any]] = set()
         self.bindings: dict[str, Callable[[str], None]] = {}  # session -> who its page calls
         self._worlds: dict[str, int] = {}  # session -> KaroX's world in its top frame
@@ -385,11 +385,11 @@ class Chrome:
                     self.current = None
             return
         if method == "Browser.downloadWillBegin":
-            self._download_names[params.get("guid", "")] = params.get("suggestedFilename", "")
+            self.download_names[params.get("guid", "")] = params.get("suggestedFilename", "")
             return
         if method == "Browser.downloadProgress":
             state = params.get("state")
-            name = self._download_names.get(params.get("guid", ""), "")
+            name = self.download_names.get(params.get("guid", ""), "")
             if state == "completed" and self.downloads is not None:
                 self.notes.append(f"downloaded: {self.downloads / name}")
             elif state == "canceled":
@@ -426,10 +426,7 @@ class Chrome:
                 kind = "warning" if params.get("type") == "warning" else "error"
                 self._said(tab, f"{kind}: {' '.join(parts)[:300]}")
         elif method == "Runtime.exceptionThrown":
-            details = params.get("exceptionDetails") or {}
-            exc = details.get("exception") or {}
-            text = exc.get("description") or details.get("text") or "uncaught exception"
-            self._said(tab, f"uncaught: {str(text)[:300]}".splitlines()[0])
+            self._said(tab, f"uncaught: {_thrown(params.get('exceptionDetails') or {})}")
         elif method == "Page.javascriptDialogOpening":
             kind = params.get("type", "alert")
             message = str(params.get("message", ""))[:300]
@@ -921,6 +918,22 @@ class Chrome:
             width = await self.call(tab, "innerWidth")
             tab.shot_scale = (_jpeg_width(data) or width) / max(width or 1, 1)
         return data
+
+
+_FRAME = re.compile(r"^\s*at (?:(?:async )?(\S+) \()?.*?([^/\\:()]*):(\d+):\d+\)?$")
+
+
+def _thrown(details: dict[str, Any]) -> str:
+    """An uncaught error in one line, with the calls that led to it."""
+    exc = details.get("exception") or {}
+    text = str(exc.get("description") or details.get("text") or "uncaught exception")
+    first, *rest = text.splitlines() or [""]
+    calls = [match for match in map(_FRAME.match, rest) if match][:4]
+    where = " < ".join(f"{m[1] + ' ' if m[1] else ''}{m[2]}:{m[3]}" for m in calls)
+    if not where and details.get("url"):
+        name = str(details["url"]).split("?")[0].rsplit("/", 1)[-1]
+        where = f"{name}:{int(details.get('lineNumber', 0)) + 1}"
+    return first[:300] + (f" (at {where})" if where else "")
 
 
 def _remote_text(arg: dict[str, Any]) -> str:

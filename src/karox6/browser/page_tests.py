@@ -14,9 +14,12 @@ import asyncio
 import contextlib
 import json
 import re
+import shutil
+import tempfile
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from karox6.browser.cdp import BrowserError, CDPError
@@ -26,11 +29,13 @@ TEST_LIMIT_S = 20.0  # one test
 RUN_LIMIT_S = 100.0  # no new test starts after this
 HANDS = 3  # tests at a time
 MAX_FAILURES = 25  # listed
+MAX_LOGS = 30
 LINE_CHARS = 400  # of one failure
 _BINDING = "__karoxCall"
-# The first lines of a Playwright file: test, expect and page are already there.
+# The first lines of a Playwright file: test, expect, page and fs are already there.
+_MODULE = r"""(?:@?playwright[^"'\n]*|(?:node:)?fs(?:/promises)?)["'][^\n]*$"""
 _IMPORTS = re.compile(
-    r"^[ \t]*(?:import\b[^\n]*?@?playwright[^\n]*|(?:const|let|var)\b[^\n=]*=\s*require\([^\n]*playwright[^\n]*)$",
+    rf"""^[ \t]*(?:import\b[^\n"']*|(?:const|let|var)\b[^\n=]*=\s*require\()["']{_MODULE}""",
     re.MULTILINE,
 )
 
@@ -41,6 +46,7 @@ class Report:
     failures: list[str] = field(default_factory=list)
     left: list[str] = field(default_factory=list)  # not run: the time was up
     skipped: int = 0
+    logs: list[str] = field(default_factory=list)  # console.log of the tests
     seconds: float = 0.0
 
     @property
@@ -58,6 +64,7 @@ class Report:
         if self.left:
             names = ", ".join(json.dumps(name, ensure_ascii=False) for name in self.left[:10])
             lines.append(f"NOT RUN, the {RUN_LIMIT_S:.0f} s were up: {names}")
+        lines += self.logs[:MAX_LOGS]
         return "\n".join(lines)
 
 
@@ -70,16 +77,19 @@ class PageTests:
         self.url = url
         self.source = _IMPORTS.sub("", source)
         self.allowed = allowed
+        self.downloads = Path(tempfile.mkdtemp(prefix="karox-tests-"))
 
     async def run(self) -> Report:
         chrome = self.chrome
+        notes = len(chrome.notes)
         await chrome.tab()  # starts the browser
         before = chrome.current
         started = time.monotonic()
-        hands = [_Hand(self) for _ in range(HANDS)]
         report = Report()
+        hands = [_Hand(self, report.logs) for _ in range(HANDS)]
         try:
             names = await hands[0].load()
+            await hands[0].opens()
             errors: dict[int, str | None] = {}  # None: not run, the time was up
             todo = iter([n for n, (_, skip) in enumerate(names) if not skip])
 
@@ -100,6 +110,8 @@ class PageTests:
             for hand in hands:
                 await hand.close()
             chrome.new_tabs.clear()
+            del chrome.notes[notes:]  # the tests' downloads are not the user's
+            await asyncio.to_thread(shutil.rmtree, self.downloads, True)
             chrome.current = before if before in chrome.pages else None
         for number, (name, skip) in enumerate(names):
             error = errors.get(number)
@@ -119,7 +131,8 @@ class PageTests:
 class _Hand:
     """Does one test after the other: a driver tab and the page of the current test."""
 
-    def __init__(self, run: PageTests) -> None:
+    def __init__(self, run: PageTests, logs: list[str]) -> None:
+        self.logs = logs
         self.chrome = run.chrome
         self.url = run.url
         self.source = run.source
@@ -131,6 +144,8 @@ class _Hand:
         self.held: dict[str, Any] = {}  # the button it holds down
         self.modifiers = 0  # held keys: Shift, Control, Alt, Meta
         self.over = False  # a native drag has entered the page
+        self.downloads = run.downloads / str(id(self))
+        self.taken: set[str] = set()  # downloads a test has been given
 
     async def close(self) -> None:
         await self._close_page()
@@ -179,11 +194,16 @@ class _Hand:
         made = await chrome.cdp.send("Target.createBrowserContext", {"disposeOnDetach": True})
         self.context = made["browserContextId"]
         self.page = await chrome.new_tab("about:blank", context=self.context)
+        self.downloads.mkdir(parents=True, exist_ok=True)
+        save = {"behavior": "allowAndName", "downloadPath": str(self.downloads)}
+        params = {**save, "browserContextId": self.context, "eventsEnabled": True}
+        await chrome.cdp.send("Browser.setDownloadBehavior", params)
         self.at, self.held, self.modifiers, self.over = (0.0, 0.0), {}, 0, False
         # it behaves as the window in front, though other tests run beside it
         await chrome.send(self.page, "Emulation.setFocusEmulationEnabled", {"enabled": True})
         await chrome.send(self.page, "Input.setInterceptDrags", {"enabled": True})
         await self._size(*WINDOW)
+        await self._media({"prefers-color-scheme": "light"}, "")  # not the user's setting
         await self._loaded(self.page, "Page.navigate", {"url": self.url})
 
     async def _loaded(self, page: Tab, method: str, params: dict[str, Any] | None = None) -> None:
@@ -215,6 +235,17 @@ class _Hand:
                 )
         self.context = ""
 
+    async def opens(self) -> None:
+        """A page that breaks as it opens fails every test, slowly: say it once."""
+        try:
+            await self._open_page()
+            assert self.page is not None
+            thrown = [line for line in self.page.console if line.startswith("uncaught")]
+            if thrown:
+                raise BrowserError(f"no test was run, the page breaks as it opens: {thrown[0]}")
+        finally:
+            await self._close_page()
+
     async def one(self, number: int) -> str:
         """Run one test; why it failed, or an empty string."""
         try:
@@ -223,12 +254,9 @@ class _Hand:
             await self._open_page()
             page = self.page
             assert page is not None
-            error = str(
-                await self._drive(
-                    f"__karoxRun({number}, {json.dumps(self.url)})", timeout=TEST_LIMIT_S
-                )
-                or ""
-            )
+            run = f"__karoxRun({number}, {json.dumps(self.url)})"
+            error, logs = await self._drive(run, timeout=TEST_LIMIT_S)
+            self.logs += logs
             thrown = [line for line in page.console if line.startswith("uncaught")]
             if thrown and error:
                 error += f" [page: {thrown[-1]}]"
@@ -266,7 +294,7 @@ class _Hand:
         except (BrowserError, LookupError, TypeError, ValueError) as exc:
             if work is not None:
                 work.cancel()
-            error, value = str(exc) or type(exc).__name__, None
+            error, value = (str(exc) or type(exc).__name__).splitlines()[0], None
         said = ", ".join(
             json.dumps(part, ensure_ascii=False) for part in (asked["id"], error, value)
         )
@@ -314,6 +342,8 @@ class _Hand:
                 await chrome.send(page, "Input.dispatchKeyEvent", event)
         elif op == "hold":
             await self._hold(page, str(args[0]), bool(args[1]))
+        elif op == "download":
+            return await self._download()
         elif op == "init":
             await chrome.send(page, "Page.addScriptToEvaluateOnNewDocument", {"source": args[0]})
             return None
@@ -328,9 +358,7 @@ class _Hand:
         elif op == "size":
             await self._size(int(args[0]), int(args[1]))
         elif op == "media":
-            features = [{"name": name, "value": value} for name, value in args[0].items()]
-            media = {"media": args[1] or "", "features": features}
-            await chrome.send(page, "Emulation.setEmulatedMedia", media)
+            await self._media(args[0], args[1] or "")
         elif op == "reload":
             await self._loaded(page, "Page.reload")
             return None
@@ -338,6 +366,18 @@ class _Hand:
             raise BrowserError(f"no such call: {op}")
         await self._drawn(page)
         return None
+
+    async def _download(self) -> dict[str, str]:
+        """The next file the page downloads: its name and text."""
+        end = time.monotonic() + 5.0
+        while time.monotonic() < end:
+            for file in self.downloads.glob("*"):
+                name = self.chrome.download_names.get(file.name)  # none: not complete yet
+                if name and file.name not in self.taken and file.suffix != ".crdownload":
+                    self.taken.add(file.name)
+                    return {"name": name, "text": file.read_text("utf-8", "replace")[:1_000_000]}
+            await asyncio.sleep(0.05)
+        raise BrowserError("the page downloaded nothing")
 
     async def _drawn(self, page: Tab) -> None:
         """Two frames: what the page does at once in answer to an event is on it."""
@@ -349,6 +389,12 @@ class _Hand:
         assert self.page is not None
         size = {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": False}
         await self.chrome.send(self.page, "Emulation.setDeviceMetricsOverride", size)
+
+    async def _media(self, features: dict[str, str], media: str) -> None:
+        assert self.page is not None
+        wanted = [{"name": name, "value": value} for name, value in features.items()]
+        params = {"media": media, "features": wanted}
+        await self.chrome.send(self.page, "Emulation.setEmulatedMedia", params)
 
     async def _look(self, page: Tab, chain: list[Any], what: str, arg: Any) -> Any:
         parts = ", ".join(json.dumps(part) for part in (chain, what, arg))
@@ -524,11 +570,16 @@ LOCATE_JS = r"""(chain, what, arg) => {
     if (r.top < 0 || r.left < 0 || r.bottom > innerHeight || r.right > innerWidth) {
       seen.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); r = seen.getBoundingClientRect(); }
     if (r.width < 1 || r.height < 1 || !shown(seen)) return { error: 'it is not visible' };
-    const x = r.left + (arg ? arg.x : r.width / 2), y = r.top + (arg ? arg.y : r.height / 2);
-    const hit = document.elementFromPoint(x, y);
+    const at = () => [r.left + (arg ? arg.x : r.width / 2), r.top + (arg ? arg.y : r.height / 2)];
+    const label = hit => el.labels && [...el.labels].some(l => l.contains(hit));
+    const free = hit => !hit || hit === seen || seen.contains(hit) || hit.contains(seen) || label(hit) || hit.shadowRoot;
+    let [x, y] = at(), hit = document.elementFromPoint(x, y);
+    if (!free(hit)) {  // under a header that stays in view: scroll it out from there
+      seen.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' }); r = seen.getBoundingClientRect();
+      [x, y] = at(); hit = document.elementFromPoint(x, y);
+    }
     if (!hit) return { error: 'its place is outside the window' };
-    const label = el.labels && [...el.labels].some(l => l.contains(hit));
-    if (hit !== seen && !seen.contains(hit) && !hit.contains(seen) && !label && !hit.shadowRoot)
+    if (!free(hit))
       return { error: 'it is covered by ' + window.__karox.describe(hit) };
     return { x, y };
   }
@@ -537,6 +588,10 @@ LOCATE_JS = r"""(chain, what, arg) => {
 
 # In the driver tab: test, expect and page, in Playwright's words.
 DRIVER_JS = r"""(() => {
+let logs = [];
+for (const how of ['log', 'info', 'warn', 'error']) console[how] = (...parts) => { logs.push(parts.map(p => typeof p === 'string' ? p : show(p)).join(' ').slice(0, 600)); };
+const files = new Map(), fs = { readFileSync: path => { if (!files.has(path)) throw new Error('tests read only what the page downloaded'); return files.get(path); } };
+fs.promises = { readFile: async path => fs.readFileSync(path) }; fs.readFile = fs.promises.readFile;
 const tests = [], before = [], after = [], scope = [], waiting = new Map();
 let next = 0, handlers = [], loose = [], soft = [], fresh = true, address = '';
 const where = error => { const m = /tests\.js:(\d+)/.exec(error.stack || ''); return m ? 'line ' + m[1] + ': ' : ''; };
@@ -558,8 +613,9 @@ function call(op, ...args) {
 window.__karoxAnswer = (id, error, value) => { const w = waiting.get(id); waiting.delete(id); if (w) error ? w.no(error) : w.ok(value); };
 window.__karoxDialog = async about => {
   const answer = { accept: false, text: '' };
-  const dialog = { type: () => about.type, message: () => about.message, defaultValue: () => '',
-    accept: async text => { answer.accept = true; answer.text = text || ''; }, dismiss: async () => { answer.accept = false; } };
+  let decided; const done = new Promise(ok => { decided = ok; });
+  const dialog = { done, type: () => about.type, message: () => about.message, defaultValue: () => '',
+    accept: async text => { answer.accept = true; answer.text = text || ''; decided(); }, dismiss: async () => { answer.accept = false; decided(); } };
   if (about.type === 'alert') answer.accept = true;
   for (const h of [...handlers]) { if (h.once) handlers = handlers.filter(o => o !== h); await h.fn(dialog); }
   return answer;
@@ -616,6 +672,8 @@ class Locator {
   async setChecked(on) { if (await this.isChecked() !== on) await this.click(); if (await this.isChecked() !== on) throw new Error(`${this.name.trim()}: still ${on ? 'un' : ''}checked after a click`); }
   check() { return this.setChecked(true); }
   uncheck() { return this.setChecked(false); }
+  dispatchEvent(type, init = {}) { return this.evaluate((el, [type, init]) => { const Kind = /^(drag|drop)/.test(type) ? DragEvent : /^key/.test(type) ? KeyboardEvent : /^pointer/.test(type) ? PointerEvent : /^(mouse|click|dbl|context)/.test(type) ? MouseEvent : Event;
+    el.dispatchEvent(new Kind(type, { bubbles: true, cancelable: true, ...(Kind === DragEvent ? { dataTransfer: new DataTransfer() } : {}), ...init })); }, [type, init]); }
   scrollIntoViewIfNeeded() { return this._get('view'); }
   count() { return this._look('count'); }
   async evaluate(fn, arg) { await this._get('innerText'); return this.first()._own(`found => (${fn})(found[0], ${JSON.stringify(arg)})`); }
@@ -676,7 +734,7 @@ const page = {
   goto: async () => { if (!fresh) await call('reload'); },  // it is open already
   addInitScript: (fn, arg) => call('init', source(fn, arg)), reload: () => call('reload'),
   setViewportSize: s => call('size', s.width, s.height),
-  emulateMedia: o => call('media', { ...(o.colorScheme ? { 'prefers-color-scheme': o.colorScheme } : {}), ...(o.reducedMotion ? { 'prefers-reduced-motion': o.reducedMotion } : {}) }, o.media),
+  emulateMedia: (o = {}) => call('media', { ...(o.colorScheme ? { 'prefers-color-scheme': o.colorScheme } : { 'prefers-color-scheme': 'light' }), ...(o.reducedMotion ? { 'prefers-reduced-motion': o.reducedMotion } : {}) }, o.media),
   waitForTimeout: sleep, waitForLoadState: async () => {},
   waitForSelector: (css, o) => root.locator(css).waitFor(o),
   async waitForFunction(fn, arg, o = {}) {
@@ -688,6 +746,12 @@ const page = {
     }
   },
   title: () => page.evaluate('document.title'), content: () => page.evaluate('document.documentElement.outerHTML'),
+  async waitForEvent(event) {
+    if (event === 'dialog') return new Promise(ok => handlers.push({ once: true, fn: d => { ok(d); return Promise.race([d.done, sleep(2000)]); } }));
+    if (event !== 'download') throw new Error(`waitForEvent knows 'download' and 'dialog', not '${event}'`);
+    const file = await call('download'), path = '/downloads/' + file.name; files.set(path, file.text);
+    return { suggestedFilename: () => file.name, path: async () => path, text: async () => file.text, failure: async () => null };
+  },
   url: () => address,
   on: (event, fn) => { if (event === 'dialog') handlers.push({ fn }); }, once: (event, fn) => { if (event === 'dialog') handlers.push({ fn, once: true }); },
   dragAndDrop: (a, b, o) => root.locator(a).dragTo(root.locator(b), o),
@@ -700,7 +764,8 @@ const strict = (object, name) => new Proxy(object, { get(o, key) { if (key in o 
   throw new Error(`${name}.${String(key)} is not available here; ${name} has ${Object.keys(o).join(', ')}`); } });
 const thePage = strict(page, 'page');
 
-const same = (a, b) => { if (Object.is(a, b)) return true; if (typeof a !== 'object' || typeof b !== 'object' || !a || !b || Array.isArray(a) !== Array.isArray(b)) return false;
+class Like { constructor(name, test) { this.name = name; this.test = test; } toJSON() { return this.name; } }  // expect.any(Number), ...
+const same = (a, b) => { if (b instanceof Like) return b.test(a); if (Object.is(a, b)) return true; if (typeof a !== 'object' || typeof b !== 'object' || !a || !b || Array.isArray(a) !== Array.isArray(b)) return false;
   const ka = Object.keys(a).filter(k => a[k] !== undefined), kb = Object.keys(b).filter(k => b[k] !== undefined); return ka.length === kb.length && ka.every(k => same(a[k], b[k])); };
 const squash = t => String(t === null || t === undefined ? '' : t).replace(/\s+/g, ' ').trim();
 const fits = (text, want, part) => want instanceof RegExp ? want.test(text) : part ? squash(text).includes(squash(want)) : squash(text) === squash(want);
@@ -754,24 +819,32 @@ function claim(what, message, isSoft, read) {
 }
 const expect = (what, message) => claim(what, message, false);
 expect.soft = (what, message) => claim(what, message, true);
+expect.anything = () => new Like('anything', v => v !== null && v !== undefined);
+expect.any = type => new Like('any ' + type.name, v => v instanceof type || typeof v === type.name.toLowerCase());
+expect.stringContaining = part => new Like('text with ' + part, v => typeof v === 'string' && v.includes(part));
+expect.stringMatching = how => new Like('text like ' + how, v => typeof v === 'string' && new RegExp(how).test(v));
+expect.closeTo = (n, d = 2) => new Like('about ' + n, v => Math.abs(v - n) < 10 ** -d / 2);
+expect.arrayContaining = list => new Like('a list with ' + show(list), v => Array.isArray(v) && list.every(x => v.some(y => same(y, x))));
+expect.objectContaining = part => new Like('an object with ' + show(part), v => !!v && Object.keys(part).every(k => same(v[k], part[k])));
 expect.poll = (read, message) => claim(undefined, typeof message === 'string' ? message : '', false, read);
 
 function test(name, options, fn) { if (typeof options === 'function') fn = options; tests.push({ name: [...scope.map(s => s.name), name].join(' > '), fn, before: [...before], after: [...after] }); }
 test.skip = name => { if (typeof name === 'string') tests.push({ name, skip: true }); };
-test.only = test; test.fixme = test.skip; test.setTimeout = test.slow = () => {}; test.expect = expect; test.use = () => {};
+test.only = (name, options, fn) => { test(name, options, fn); tests[tests.length - 1].only = true; }; test.fixme = test.skip; test.setTimeout = test.slow = () => {}; test.expect = expect; test.use = () => {};
 test.describe = (name, fn) => { if (typeof name === 'function') { fn = name; name = ''; } const b = before.length, a = after.length; scope.push({ name }); fn(); scope.pop(); before.length = b; after.length = a; };
 test.describe.serial = test.describe.parallel = test.describe; test.describe.configure = () => {};
 test.beforeEach = fn => before.push(fn); test.afterEach = fn => after.push(fn);
 test.beforeAll = fn => before.push(fn); test.afterAll = () => {};
 test.step = async (name, fn) => fn();
-window.__karoxTests = () => tests.map(t => [t.name, !!t.skip]);
+window.__karoxTests = () => { const only = tests.some(t => t.only); return tests.map(t => [t.name, !!t.skip || (only && !t.only)]); };
 window.__karoxRun = async (number, url) => {
   const t = tests[number], given = { page: thePage };
+  logs = [];
   handlers = []; loose = []; soft = []; fresh = true; address = url;
   const errors = [];
   try { for (const fn of t.before) await fn(given); await t.fn(given); for (const fn of t.after) await fn(given); } catch (e) { errors.push(e); }
   for (const r of await Promise.allSettled(loose)) if (r.status === 'rejected' && !errors.includes(r.reason)) errors.push(r.reason);
-  return [...soft, ...errors].map(e => where(e) + (e && e.message || String(e))).slice(0, 5).join(' | ');
+  return [[...soft, ...errors].map(e => where(e) + (e && e.message || String(e))).slice(0, 5).join(' | '), logs.map(l => `LOG ${JSON.stringify(t.name)}: ${l}`)];
 };
-Object.assign(window, { test, it: test, describe: test.describe, beforeEach: test.beforeEach, afterEach: test.afterEach, expect, page: thePage });
+Object.assign(window, { fs, require: name => { if (/^(node:)?fs(\/promises)?$/.test(name)) return /promises/.test(name) ? fs.promises : fs; throw new Error(`require('${name}') is not available here`); }, test, it: test, describe: test.describe, beforeEach: test.beforeEach, afterEach: test.afterEach, expect, page: thePage });
 })()"""

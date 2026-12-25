@@ -70,11 +70,12 @@ ACTIONS = (
     "close",
 )
 PAGE_TESTS_NOTE = (
-    " test url=... code=... runs a file of page tests: test('name', async ({ page }) => "
-    "{...}) and expect() as in Playwright (page.click, fill, keyboard.press, mouse, "
-    "dragAndDrop, locator, getByText, getByRole, evaluate, reload, setViewportSize, "
-    "on('dialog'); expect.soft, toHaveText, toBeCloseTo, ...). Each test gets the page "
-    "freshly opened with empty storage. Only failures come back; the file is kept, and "
+    " test url=... code=... (the tests, or the path of their file) runs a file of page tests: "
+    "test('name', async ({ page }) => {...}) and expect() as in Playwright (page.click, fill, "
+    "keyboard.press, mouse, dragAndDrop, locator, getByText, getByRole, evaluate, reload, "
+    "setViewportSize, on('dialog'); expect.soft, toHaveText, toBeCloseTo, ...). Each test "
+    "gets the page freshly opened with empty storage. Only failures come back, and what a "
+    "test prints with console.log; test.only runs one alone. The file is kept, and "
     "action=test alone runs it again."
 )
 # Not single page actions: they do not go into a list of steps.
@@ -187,6 +188,7 @@ class BrowserTool:
             }
             self.parameters = {**self.parameters, "properties": known}
         self._tested = ""  # the page of the last test action
+        self._test_file: Path | None = None  # its tests, when the model keeps the file itself
         downloads = Path(os.environ.get("KAROX_DOWNLOADS") or Path.home() / "Downloads")
         self.chrome = Chrome(executable, home / "browser" / "profile", downloads)
         self._lock: asyncio.Lock | None = None
@@ -461,27 +463,47 @@ class BrowserTool:
             return url
         if not _on_this_computer(url):
             return _error("tests act without asking: they run on local pages only")
-        file = ctx.session_dir / "page.test.js"
-        code = str(args.get("code") or "")
-        if code.strip():
-            file.parent.mkdir(parents=True, exist_ok=True)
-            file.write_text(code, encoding="utf-8", newline="\n")
-            ctx.files.record_read(file)
+        code = str(args.get("code") or "").strip()
+        file = self._test_file or ctx.session_dir / "page.test.js"
+        named = "\n" not in code and code.endswith(("js", "ts")) and ctx.resolve(code).is_file()
+        trial = 0  # tests kept while a few others are tried
+        if named:
+            file = self._test_file = ctx.resolve(code)
+        elif code:
+            kept = _count_tests(file.read_text("utf-8")) if file.is_file() else 0
+            if _count_tests(code) * 2 < kept:
+                trial = kept
+            else:
+                self._test_file = None
+                file = ctx.session_dir / "page.test.js"
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text(code + "\n", encoding="utf-8", newline="\n")
+                ctx.files.observe(file)  # the model wrote it: write may replace it
         elif not file.is_file():
             return _error("test needs code= (the test file) the first time")
-        first = not self._tested or bool(code.strip())
+        first = not self._tested or bool(code)
         self._tested = url
 
         def allowed(address: str) -> bool:
             return _on_this_computer(address) and _local_allowed(address, ctx)
 
-        report = await PageTests(self.chrome, url, file.read_text("utf-8"), allowed).run()
-        text = report.text()
+        note = ""
         if first:
-            text += (
+            note = (
                 f"\nThe tests are in {file.as_posix()}: change them there with edit, and run "
                 "them again with action=test alone after every change of the page."
             )
+        if trial:
+            note = (
+                f"\nA trial: the {trial} tests kept in {file.as_posix()} are as they were; "
+                "action=test alone runs those."
+            )
+        source = code if trial else file.read_text("utf-8")
+        try:
+            report = await PageTests(self.chrome, url, source, allowed).run()
+        except BrowserError as exc:
+            return _error(f"{exc}{note}")
+        text = report.text() + note
         return ToolResult(text, meta={"page_tests": report.ok, "seconds": report.seconds})
 
     async def _open(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
@@ -1053,6 +1075,10 @@ def _address(wanted: Any, ctx: ToolContext) -> str | ToolResult:
         else:
             url = ("http://" if _local_host(raw) else "https://") + raw
     return url
+
+
+def _count_tests(source: str) -> int:
+    return len(re.findall(r"\b(?:test|it)(?:\.only)?\(", source))
 
 
 def _on_this_computer(url: str) -> bool:

@@ -47,6 +47,9 @@ draw();
 </script>"""
 
 
+trackers: list[FileTracker] = []  # what each run's model is known to have read
+
+
 def run(workspace: Path, *calls: dict[str, object]) -> list[ToolResult]:
     assert browser
     ctx = ToolContext(
@@ -56,6 +59,7 @@ def run(workspace: Path, *calls: dict[str, object]) -> list[ToolResult]:
         jobs=JobManager(),
         shell=detect_shell(),
     )
+    trackers.append(ctx.files)
     tool = BrowserTool(browser, workspace / "home", page_tests=True)
 
     async def go() -> list[ToolResult]:
@@ -122,6 +126,7 @@ test('mouse, keys and window', async ({ page }) => {
   await expect(page.locator('#keys')).toHaveText('S+Shift S+ArrowLeft a');
   await page.setViewportSize({ width: 375, height: 700 });
   expect(await page.evaluate(() => innerWidth)).toBe(375);
+  expect(await page.evaluate(() => matchMedia('(prefers-color-scheme: light)').matches)).toBeTruthy();
   await page.emulateMedia({ colorScheme: 'dark' });
   expect(await page.evaluate(() => matchMedia('(prefers-color-scheme: dark)').matches)).toBeTruthy();
 });
@@ -129,6 +134,8 @@ test('values and the page\'s own drag and drop', async ({ page }) => {
   expect(await page.evaluate(() => null)).toBeNull();
   expect(await page.evaluate(() => {})).toBeUndefined();
   expect(await page.evaluate('0/0')).toBeNaN();
+  expect(['b', { n: 3, s: 'abc' }, 'a']).toEqual(expect.arrayContaining(['a', { n: expect.any(Number), s: expect.stringContaining('bc') }]));
+  expect({ n: 1, m: 2 }).not.toEqual(expect.objectContaining({ n: 2 }));
   expect((await page.evaluate(() => document.getElementById('box').getBoundingClientRect())).width).toBe(60);
   expect(await page.evaluate(() => document.hasFocus())).toBe(true);
   await page.emulateMedia({ media: 'print' });
@@ -140,9 +147,23 @@ test('values and the page\'s own drag and drop', async ({ page }) => {
   await expect(page.locator('#b')).toHaveText('heremoved');
   await page.dragAndDrop('#a', '#b'); await expect(page.locator('#b')).toHaveText('heremoved moved');
 });
+test('under a header that stays', async ({ page }) => {
+  await page.evaluate(() => { document.body.innerHTML = '<div id=s style="height:200px;overflow:auto"><div style="position:sticky;top:0;height:50px;background:#eee">head</div>' +
+    [...Array(30).keys()].map(n => `<p id=p${n} style="margin:0;height:30px">${n}</p>`).join('') + '</div><b id=got></b>'; document.getElementById('s').onclick = e => { document.getElementById('got').textContent = e.target.id; };
+    document.getElementById('s').scrollTop = 335; });
+  await page.click('#p10'); await expect(page.locator('#got')).toHaveText('p10');
+});
+test('a download', async ({ page }) => {
+  await page.evaluate(() => { const a = document.createElement('a'); a.id = 'csv'; a.download = 'x.csv'; a.textContent = 'CSV'; a.href = URL.createObjectURL(new Blob(['a;b\\nä;2'])); document.body.prepend(a); });
+  const [file] = await Promise.all([page.waitForEvent('download'), page.click('#csv')]);
+  expect(file.suggestedFilename()).toBe('x.csv');
+  const fs = require('fs'); expect(fs.readFileSync(await file.path(), 'utf8')).toBe('a;b\\nä;2');
+});
 test('dialogs', async ({ page }) => {
   await add(page, 'milk');
   await page.click('#ask'); await expect(page.locator('li')).toHaveCount(1);
+  const asked = page.waitForEvent('dialog'); const click = page.click('#ask');
+  const d = await asked; expect(d.message()).toBe('Sure?'); await d.dismiss(); await click; await expect(page.locator('li')).toHaveCount(1);
   page.on('dialog', d => d.accept());
   await page.click('#ask'); await expect(page.locator('li')).toHaveCount(0);
 });
@@ -151,11 +172,16 @@ test('storage set before the page', async ({ page }) => {
   await page.goto('/'); await expect(page.locator('li')).toHaveCount(1);
 });
 """
-    first, again = run(tmp_path, {"url": "index.html", "code": code}, {})
-    assert "8 of 8 page tests passed" in first.content, first.content
+    few = "test('few', async ({ page }) => { await page.locator('#add').dispatchEvent('click'); await expect(page.locator('li')).toHaveCount(1); });"
+    call = {"url": "index.html", "code": code}
+    first, trial, again = run(tmp_path, call, {"code": few}, {})
+    assert "1 of 1 page tests passed" in trial.content, trial.content
+    assert "A trial: the 10 tests kept in" in trial.content
+    assert trackers[-1].check_fresh(tmp_path / "session" / "page.test.js") is None
+    assert "10 of 10 page tests passed" in first.content, first.content
     assert "session/page.test.js" in first.content
     assert first.meta["page_tests"] is True
-    assert again.content.startswith("8 of 8 page tests passed")
+    assert again.content.startswith("10 of 10 page tests passed")
     assert "page.test.js" not in again.content
 
 
@@ -174,7 +200,7 @@ test('missing', async ({ page }) => { await page.click('#nope'); });
 test('unknown', async ({ page }) => { await page.pdf(); });
 test('several', async ({ page }) => { expect.soft(1).toBe(2); expect.soft('a').toBe('b'); });
 test('page error', async ({ page }) => { await page.evaluate(() => { setTimeout(() => { throw new Error('boom'); }, 0); }); await page.waitForTimeout(100); });
-test('good', async ({ page }) => { await expect(page.locator('#sum')).not.toHaveText('5 items'); });
+test('good', async ({ page }) => { console.log('sum', await page.innerText('#sum'), { a: 1 }); await expect(page.locator('#sum')).not.toHaveText('5 items'); });
 """
     (result,) = run(tmp_path, {"url": "index.html", "code": code})
     said = result.content
@@ -187,8 +213,35 @@ test('good', async ({ page }) => { await expect(page.locator('#sum')).not.toHave
     assert "page.pdf is not available here" in said
     assert "expected 2, got 1 |" in said
     assert "boom" in said
-    assert '"good"' not in said
+    assert 'FAILED "good"' not in said
+    assert 'LOG "good": sum 0 items {"a":1}' in said
     assert result.meta["page_tests"] is False
+
+
+@needs_browser
+def test_a_page_that_breaks_as_it_opens_is_said_once(tmp_path: Path):
+    broken = PAGE.replace(
+        "draw();\n</script>", "function start() {\n  none.x = 1;\n}\nstart();\n</script>"
+    )
+    (tmp_path / "index.html").write_text(broken, encoding="utf-8")
+    (tmp_path / "list.test.js").write_text(
+        "test('a', async () => {});\ntest.only('b', async () => { expect(1).toBe(2); });", "utf-8"
+    )
+    call = {"url": "index.html", "code": "list.test.js"}
+    (result,) = run(tmp_path, call)
+    line = broken.splitlines().index("  none.x = 1;") + 1
+    assert "no test was run" in result.content, result.content
+    assert "list.test.js: change them there" in result.content
+    assert (
+        f"none is not defined (at start index.html:{line} < index.html:{line + 2})"
+        in result.content
+    )
+    (tmp_path / "index.html").write_text(PAGE, encoding="utf-8")
+    named, again = run(tmp_path, call, {})
+    assert "0 of 1 page tests passed" in named.content, named.content
+    assert "1 skipped" in named.content
+    assert "list.test.js" in named.content
+    assert "0 of 1 page tests passed" in again.content
 
 
 @needs_browser
@@ -209,8 +262,7 @@ def test_tests_stay_on_local_pages(tmp_path: Path):
     (tmp_path / "index.html").write_text(PAGE, encoding="utf-8")
     away = """test('away', async ({ page }) => {
   await page.evaluate("location = 'http://192.0.2.1/'");
-  await page.waitForTimeout(500);
-  await page.title();
+  for (let n = 0; n < 60; n++) { await page.waitForTimeout(100); await page.title(); }
 });"""
     remote, nothing, broken, empty, left = run(
         tmp_path,
