@@ -611,7 +611,7 @@ class ChatApp:
         # The full-screen list picker (title, items, current) -> choice or None; without
         # it /model and /provider print numbered lists.
         self.picker: Callable[..., Awaitable[str | None]] | None = None
-        self._model_list: tuple[Any, list[str] | None] | None = None  # server, its models
+        self._model_list: tuple[Any, list[str] | None] | None = None  # server and key, its models
         self._shown_models: list[str] = []  # what a number in /model picks from
         self._model_notes: dict[str, str] = {}  # model -> "1M · pictures" (from the list)
         self._checkpoints: Checkpoints | None = None
@@ -706,7 +706,7 @@ class ChatApp:
         exit_armed = False
         while True:
             try:
-                text = (await self._read_prompt()).strip()
+                text = (await self.read_line(self.glyph["prompt"])).strip()
             except EOFError:
                 break
             except KeyboardInterrupt as exc:
@@ -769,21 +769,6 @@ class ChatApp:
         if self._checkpoints is not None:
             self._checkpoints.abort()  # a snapshot still being taken must not delay the exit
 
-    async def _read_prompt(self) -> str:
-        lines: list[str] = []
-        while True:
-            try:
-                line = await self.read_line(self.glyph["more"] if lines else self.glyph["prompt"])
-            except KeyboardInterrupt as exc:
-                if lines:
-                    raise _PromptInterrupt(empty=False) from exc
-                raise
-            if line.endswith("\\"):
-                lines.append(line[:-1])
-                continue
-            lines.append(line)
-            return "\n".join(lines)
-
     def _branch_name(self) -> str:
         if self._branch is None:
             self._branch = _git_branch(Path(self.config.workspace))
@@ -796,33 +781,21 @@ class ChatApp:
         has_session = self._initialize is None and hasattr(self, "session")
         if has_session:
             s = self.session
-            u = s.usage
-            total_tokens = u.input_tokens + u.output_tokens
             used = s.context_tokens() if s.messages else 0
             window = cfg.effective_window(s.window_hint())
             pct = min(round(used / window * 100), 100) if window else 0
-            session_id: str | None = s.session_id
             cost = s.cost_usd if cfg.price else None
         else:
             cost = None
-            total_tokens = 0
-            used = 0
             window = cfg.effective_window(None)
             pct = 0
-            session_id = None
         return StatusSnapshot(
             model=cfg.model or "",  # "": no model yet (shown as "setup")
-            provider=cfg.provider_name,
             workspace_name=ws.name or str(ws),
             branch=self._branch_name(),
             approval_mode=self.approval_mode,
-            running=self._turn_running,
-            activity=self._progress() if self._turn_running else "",
-            total_tokens=total_tokens,
-            context_used=used,
             context_window=window,
             context_pct=pct,
-            session_id=session_id,
             cost_usd=cost,
             turn_s=(time.monotonic() - self._turn_started)
             if self._turn_running
@@ -1084,6 +1057,8 @@ class ChatApp:
             self._no_model_hint()
             return
         await self._ensure_session()
+        # Not into the middle of a streamed answer: its chip is in the input box already.
+        tell = self.say if self._stream == "text" else self.write
         number = len(self._pending_images) + len(self._carried) + 1
         stamp = time.strftime("%H%M%S")
         target = (
@@ -1094,19 +1069,19 @@ class ChatApp:
         try:
             path = await in_daemon_thread(grab_image, target)
         except ClipboardError as exc:
-            self.write(self.paint("yellow", f"  {exc}") + "\n")
+            tell(self.paint("yellow", f"  {exc}") + "\n")
             return
         except OSError as exc:
-            self.write(self.paint("red", f"  cannot read the clipboard: {exc}") + "\n")
+            tell(self.paint("red", f"  cannot read the clipboard: {exc}") + "\n")
             return
         (self._pending_images if to_draft else self._carried).append(path)
         if self.session.model().vision is False:
-            self.write(
+            tell(
                 self.paint("yellow", f"  {self.config.model} takes no pictures: ")
                 + self.paint("yellow", "it gets a note instead (models.json in the KaroX home)")
                 + "\n"
             )
-        self.write(
+        tell(
             self.paint("dim", f"  {picture_chip(path, number)} — goes with your ")
             + self.paint("dim", "next message (/paste or Ctrl+V adds another)")
             + "\n"
@@ -2177,13 +2152,13 @@ class ChatApp:
         """The current provider's chat models (cached per server); None when it has no list."""
         from karox6.providers.catalog import CatalogError, fetch
 
-        where = (self.config.provider_name, getattr(self.provider, "base_url", None))
+        key = getattr(self.provider, "api_key", None)
+        where = (self.config.provider_name, getattr(self.provider, "base_url", None), key)
         if not where[1]:
             return None  # not a server KaroX talks to over HTTP (a scripted test provider)
         if self._model_list is not None and self._model_list[0] == where:
-            return self._model_list[1]  # also a failure: asked once per server
+            return self._model_list[1]  # also a failure: asked once per server and key
         found: list[str] | None
-        key = getattr(self.provider, "api_key", None)
         try:
             with self.busy("asking the provider for its models"):
                 found, self._model_notes = await fetch(where[0], where[1], key, self.config.home)
@@ -2934,7 +2909,7 @@ def terminal_io(
 ) -> tuple[ReadLine, ReadLine]:
     """Prompt readers: prompt_toolkit (history, editing) if installed, else input()."""
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        return _plain_read, _plain_read  # piped input: no line editor
+        return _plain_message, _plain_read  # piped input: no line editor
     try:
         from prompt_toolkit import PromptSession
         from prompt_toolkit.patch_stdout import patch_stdout
@@ -2944,7 +2919,7 @@ def terminal_io(
             "KaroX: prompt_toolkit is missing, so the chat runs in plain mode (no completion, "
             "history or live status). Reinstall KaroX with its dependencies to fix it.\n"
         )
-        return _plain_read, _plain_read
+        return _plain_message, _plain_read
 
     main = build_prompt_session(history=history, workspace=workspace, home=home, skills=skills)
     from karox6.tui_input import coalescing_input
@@ -3001,6 +2976,20 @@ def secret_reader() -> ReadLine:
         return await asyncio.to_thread(getpass.getpass, prompt)
 
     return fallback
+
+
+async def _plain_message(prompt: str) -> str:
+    """A chat message without a line editor: a trailing backslash continues it on the
+    next line (the editors do that themselves, before the message is sent)."""
+    more = _glyphs(getattr(sys.stdout, "encoding", None))["more"]
+    lines = [await _plain_read(prompt)]
+    while lines[-1].endswith("\\"):
+        lines[-1] = lines[-1][:-1]
+        try:
+            lines.append(await _plain_read(more))
+        except KeyboardInterrupt as exc:
+            raise _PromptInterrupt(empty=False) from exc
+    return "\n".join(lines)
 
 
 async def _plain_read(prompt: str) -> str:

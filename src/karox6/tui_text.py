@@ -35,17 +35,11 @@ class StatusSnapshot:
     """Current chat metadata displayed by the full-screen status bar."""
 
     model: str
-    provider: str
     workspace_name: str
     branch: str
     approval_mode: str
-    running: bool
-    activity: str
-    total_tokens: int
-    context_used: int
     context_window: int
     context_pct: int
-    session_id: str | None
     cost_usd: float | None = None
     turn_s: float | None = None  # the running or the last turn (None: none yet)
     update: str = ""
@@ -225,25 +219,18 @@ def _clip_painted(text: str, limit: int) -> tuple[str, int]:
     if width <= limit:
         return text, width
     out: list[str] = []
-    used = 0
-    room = max(limit - 1, 0)
+    room = max(limit - 1, 0)  # the ellipsis takes one cell
     pos = 0
-    for match in _ANSI.finditer(text):
-        chunk = text[pos : match.start()]
-        take = clip_cells(chunk, room - used + 1) if cell_width(chunk) > room - used else chunk
-        if take != chunk:
-            out.append(take.removesuffix(ELLIPSIS))
-            used = room
+    for match in (*_ANSI.finditer(text), None):
+        chunk = text[pos : match.start() if match else len(text)]
+        if cell_width(chunk) > room:
+            out.append(clip_cells(chunk + " ", room + 1).removesuffix(ELLIPSIS))
             break
+        room -= cell_width(chunk)
         out.append(chunk)
-        used += cell_width(chunk)
-        out.append(match.group(0))
-        pos = match.end()
-    else:
-        chunk = text[pos:]
-        if cell_width(chunk) > room - used:
-            chunk = clip_cells(chunk, room - used + 1).removesuffix(ELLIPSIS)
-        out.append(chunk)
+        if match:
+            out.append(match.group(0))
+            pos = match.end()
     cut = "".join(out)
     reset = "\x1b[0m" if "\x1b[" in cut else ""
     return cut + reset + ELLIPSIS, cell_width(_ANSI.sub("", cut)) + 1

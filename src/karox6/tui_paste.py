@@ -59,10 +59,6 @@ class PasteChunks:
         self._chunks[shown] = data
         return shown
 
-    def forget(self, shown: str) -> None:
-        """Drop the payload behind ``shown`` (a paste that grew replaces its label)."""
-        self._chunks.pop(shown, None)
-
     def expand(self, text: str) -> str:
         """``text`` with every placeholder replaced by its payload, in one pass: a
         payload is never searched for further labels, so a pasted text that holds

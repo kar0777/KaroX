@@ -816,7 +816,6 @@ async def _chat_async(args: argparse.Namespace, splash: Any = None) -> int:
                 color=color,
                 encoding=encoding,
                 model=args.model or "",
-                provider=args.provider,
                 approval_mode=args.approve_dangerous,
                 splash=splash,
                 theme=theme,

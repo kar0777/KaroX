@@ -437,6 +437,7 @@ class _TranscriptControl(UIControl):
 
         # Tool output that Ctrl+O shows or folds: [first line, line count, folded, full].
         self._blocks: list[list[Any]] = []
+        self._trimmed = 0  # lines dropped from the top so far
         self.expanded: bool = False
         self._live: list[Run] = []  # the answer's line still being streamed
         self._live_lines: list[StyleAndTextTuples] = []
@@ -518,11 +519,13 @@ class _TranscriptControl(UIControl):
         newline)."""
         if self._lines[-1]:
             self.append("\n")
-        start = len(self._lines) - 1
+        start = self._trimmed + len(self._lines) - 1
         self.append(full if self.expanded else folded)
         if self._lines[-1]:
             self.append("\n")
-        self._blocks.append([start, len(self._lines) - 1 - start, folded, full])
+        start -= self._trimmed  # adding the block may have dropped old lines
+        if start >= 0:
+            self._blocks.append([start, len(self._lines) - 1 - start, folded, full])
 
     def toggle_blocks(self) -> bool:
         """Show every block's other form; True when anything on screen changed."""
@@ -568,6 +571,7 @@ class _TranscriptControl(UIControl):
         self._dirty_from = min(self._dirty_from, open_index)
         if len(self._lines) > MAX_LOGICAL_LINES:
             drop = _TRIM_BATCH
+            self._trimmed += drop
             del self._lines[:drop]
             del self._line_cache[:drop]
             self._wrapped_cache = []
@@ -1276,7 +1280,6 @@ class FullScreenTui:
         input: Input | None = None,
         output: Output | None = None,
         model: str = "",
-        provider: str = "",
         approval_mode: str = "ask",
         splash: Splash | None = None,
         theme: Theme | None = None,
@@ -1289,7 +1292,6 @@ class FullScreenTui:
         self._theme = theme if theme is not None else Theme("ansi", 4 if color else 0)
         self._glyph = _glyphs(encoding or getattr(sys.stdout, "encoding", None), legacy_glyphs)
         self._fallback_model = model
-        self._fallback_provider = provider
         self._fallback_approval = approval_mode
         self._fallback_branch = _git_branch(self._workspace)
         self._chat_app: ChatApp | None = None
@@ -1310,7 +1312,7 @@ class FullScreenTui:
         self._question_future: asyncio.Future[str] | None = None
         self._closed = False  # _stop ran: reads after it get EOF, never a dead future
         # Messages sent while a turn runs, each with the pictures attached to its draft.
-        self._queued_inputs: deque[tuple[str, list[Path]] | BaseException] = deque()
+        self._queued_inputs: deque[tuple[str, str, list[Path]] | BaseException] = deque()
         self._copy_fn = copy_to_clipboard
         self._pastes = PasteChunks()
         self._large_ok: str | None = None  # the draft whose size the user confirmed
@@ -1702,10 +1704,10 @@ class FullScreenTui:
             item = self._queued_inputs.popleft()
             if isinstance(item, BaseException):
                 raise item
-            text, images = item
+            text, shown, images = item
             if self._chat_app is not None:
                 self._chat_app.images_for_next(images)
-            self._echo_user_message(text)
+            self._echo_user_message(shown)
             return text
         if self._app_task is not None and self._app_task.done():
             raise EOFError
@@ -1719,31 +1721,20 @@ class FullScreenTui:
                 self._read_future = None
 
     async def read_answer(self, prompt: str) -> str:
-        if self._closed or (self._app_task is not None and self._app_task.done()):
-            raise EOFError
         self._question_prompt = prompt.lstrip() or "> "
-        self._answer_buffer.reset()
-        self._transcript.scroll_to_bottom()
-        self._set_mode("question")
-        loop = asyncio.get_running_loop()
-        fut: asyncio.Future[str] = loop.create_future()
-        self._question_future = fut
-        try:
-            return await fut
-        finally:
-            if self._question_future is fut:
-                self._question_future = None
-            self._set_mode("running" if self._turn_active else "prompt")
+        return await self._read_modal("question", self._answer_buffer)
 
     async def read_secret(self, prompt: str) -> str:
+        self._secret_prompt = prompt.lstrip() or "Secret: "
+        return await self._read_modal("secret", self._secret_buffer)
+
+    async def _read_modal(self, mode: str, buffer: Buffer) -> str:
         if self._closed or (self._app_task is not None and self._app_task.done()):
             raise EOFError
-        self._secret_prompt = prompt.lstrip() or "Secret: "
-        self._secret_buffer.reset()
+        buffer.reset()
         self._transcript.scroll_to_bottom()
-        self._set_mode("secret")
-        loop = asyncio.get_running_loop()
-        fut: asyncio.Future[str] = loop.create_future()
+        self._set_mode(mode)
+        fut: asyncio.Future[str] = asyncio.get_running_loop().create_future()
         self._question_future = fut
         try:
             return await fut
@@ -1899,17 +1890,11 @@ class FullScreenTui:
             return self._chat_app.status_snapshot()
         return StatusSnapshot(
             model=self._fallback_model or "setup",
-            provider=self._fallback_provider,
             workspace_name=self._workspace.name or str(self._workspace),
             branch=self._fallback_branch,
             approval_mode=self._fallback_approval,
-            running=self._turn_active,
-            activity=self._turn_status_fn() if self._turn_status_fn else "",
-            total_tokens=0,
-            context_used=0,
             context_window=0,
             context_pct=0,
-            session_id=None,
         )
 
     def _status_bar_text(self) -> StyleAndTextTuples:
@@ -2194,23 +2179,26 @@ class FullScreenTui:
                 self._turn_interrupt_fn()
             event.app.invalidate()
 
+        def alt_key(event: KeyPressEvent) -> bool:
+            """Alt+Enter and Alt+V arrive as Escape plus the key in one read. Where Escape
+            is eager (a stop must not wait for a possible second key) a two-key binding
+            would never see its second key, so the pair is recognised here."""
+            pending = event.key_processor.input_queue
+            if not pending or is_searching():
+                return False
+            if pending[0].key in (Keys.ControlM, Keys.ControlJ):
+                self._input_buffer.insert_text("\n")
+            elif pending[0].key == "v":
+                self._attach_clipboard_image()
+            else:
+                return False
+            pending.popleft()
+            return True
+
         @keys.add("escape", eager=True, filter=in_running)
         def _escape_running(event: KeyPressEvent) -> None:
-            # Alt+Enter and Alt+V arrive as Escape plus the key in one read. Escape is
-            # eager (a stop must not wait for a possible second key), so the pair is
-            # recognised here: a two-key binding would never see its second key.
-            pending = event.key_processor.input_queue
-            if pending and not is_searching():
-                nxt = pending[0].key
-                if nxt in (Keys.ControlM, Keys.ControlJ):
-                    pending.popleft()
-                    self._input_buffer.insert_text("\n")
-                    return
-                if nxt == "v":
-                    pending.popleft()
-                    self._attach_clipboard_image()
-                    return
-            _stop_turn(event)
+            if not alt_key(event):
+                _stop_turn(event)
 
         # -- inline question & secret dialogs --
 
@@ -2335,18 +2323,8 @@ class FullScreenTui:
             filter=in_prompt & Condition(_queued) & ~(has_completions | completion_running),
         )
         def _clear_queue(event: KeyPressEvent) -> None:
-            # Alt+Enter and Alt+V arrive as Escape plus the key (see _escape_running).
-            pending = event.key_processor.input_queue
-            if pending and not is_searching():
-                nxt = pending[0].key
-                if nxt in (Keys.ControlM, Keys.ControlJ):
-                    pending.popleft()
-                    self._input_buffer.insert_text("\n")
-                    return
-                if nxt == "v":
-                    pending.popleft()
-                    self._attach_clipboard_image()
-                    return
+            if alt_key(event):
+                return
             # Messages typed while a command waits (a model list, the bridge): Esc
             # takes them back, as it does during a turn.
             self._queued_inputs = deque(
@@ -2463,5 +2441,5 @@ class FullScreenTui:
                 self._chat_app.images_for_next(images)
             self._read_future.set_result(text)
         elif text.strip():
-            self._queued_inputs.append((text, images))
+            self._queued_inputs.append((text, shown, images))
             self.invalidate()  # the status bar counts what is waiting

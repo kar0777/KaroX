@@ -4,6 +4,7 @@ the start-up frame."""
 import atexit
 import io
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -54,17 +55,11 @@ GLYPH = _glyphs("utf-8")
 def snapshot(**changes):
     values = {
         "model": "deepseek-v4.1-flash",
-        "provider": "openai-chat",
         "workspace_name": "project",
         "branch": "main",
         "approval_mode": "ask",
-        "running": False,
-        "activity": "",
-        "total_tokens": 12_300,
-        "context_used": 4_200,
         "context_window": 400_000,
         "context_pct": 1,
-        "session_id": None,
     }
     values.update(changes)
     return StatusSnapshot(**values)
@@ -78,7 +73,7 @@ def test_status_bar_fills_the_width_exactly():
     for width in (200, 120, 80, 60, 45, 30, 22):
         for changes in (
             {},
-            {"running": True, "turn_s": 12.3, "cost_usd": 0.0412},
+            {"turn_s": 12.3, "cost_usd": 0.0412},
             {"approval_mode": "allow", "branch": ""},
             {"update": "6.0.0.dev41"},
             {"model": "anthropic/claude-something-very-long-name-preview-2026"},
@@ -395,3 +390,13 @@ def test_error_detail_survives_cut_json_html_and_gateway_prefixes():
     assert error_detail(wrapped) == "Too many requests."
     assert error_detail('{"detail": "Not Found"}') == "Not Found"
     assert error_detail('{"error": "plain string"}') == "plain string"
+
+
+def test_clipped_text_never_exceeds_its_limit():
+    from karox6.tui_text import _clip_painted
+
+    title = "\x1b[1mKaroX\x1b[0m \x1b[2m6.0.0\x1b[0m"
+    for text in ("\x1b[36m12345\x1b[0m6", title, "\x1b[1m日本\x1b[0m語"):
+        for limit in range(1, 12):
+            cut, cells = _clip_painted(text, limit)
+            assert cells == cell_width(re.sub(r"\x1b\[[\d;]*m", "", cut)) <= limit, (text, limit)

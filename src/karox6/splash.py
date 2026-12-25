@@ -115,17 +115,11 @@ def first_frame(
     lines = card.rstrip("\n").split("\n")
     snap = StatusSnapshot(
         model=model,
-        provider=provider,
         workspace_name=workspace.name or str(workspace),
         branch=branch,
         approval_mode=approval_mode,
-        running=False,
-        activity="",
-        total_tokens=0,
-        context_used=0,
         context_window=context_window,
         context_pct=0,
-        session_id=None,
         effort=effort,
     )
     left, right = box_sides(glyph)

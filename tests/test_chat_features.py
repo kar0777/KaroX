@@ -670,3 +670,23 @@ def test_the_applescript_names_the_file_even_with_quotes_in_its_path():
     script = clipboard._mac_script(PurePosixPath(f'/Users/o"brien/a{slash}b/clipboard.png'))
     quoted = f'/Users/o{slash}"brien/a{slash}{slash}b/clipboard.png'
     assert f'POSIX file "{quoted}" with write permission' in script
+
+
+def test_a_picture_never_replaces_an_earlier_one(tmp_path):
+    from karox6.chat_features import store_image
+
+    first, second = tmp_path / "a.png", tmp_path / "b.png"
+    first.write_bytes(b"first")
+    second.write_bytes(b"second")
+    kept = [store_image(tmp_path / "s", path) for path in (first, second)]
+    assert [Path(image["path"]).read_bytes() for image in kept] == [b"first", b"second"]
+    assert kept[0]["media_type"] == "image/png"
+
+
+def test_a_picture_pasted_while_the_answer_streams_is_told_after_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(clipboard, "grab_image", lambda target: png(target, 4, 4))
+    app, _, term, _ = chat(tmp_path, [], ["/quit"])
+    app._turn_running, app._stream = True, "text"
+    asyncio.run(app.paste_image())
+    assert "goes with your" not in term.text
+    assert "goes with your" in "".join(app._held)

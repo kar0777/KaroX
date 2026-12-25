@@ -31,15 +31,12 @@ class CompletionBuffer(Buffer):
     @override
     def _create_completer_coroutine(self) -> Callable[..., Coroutine[Any, Any, None]]:
         inner = super()._create_completer_coroutine()
-        running = False
         self._completion_running = False
         self._retry_completion_after_delete = False
 
         async def complete(*args: Any, **kwargs: Any) -> None:
-            nonlocal running
-            if running:
+            if self._completion_running:
                 return
-            running = True
             self._completion_running = True
             try:
                 await inner(*args, **kwargs)
@@ -49,7 +46,6 @@ class CompletionBuffer(Buffer):
                     # replay of whatever manual selection options the first call had.
                     await inner()
             finally:
-                running = False
                 self._completion_running = False
 
         return complete

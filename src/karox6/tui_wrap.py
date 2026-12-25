@@ -336,12 +336,8 @@ class WordWrapper:
                 if self.row_has_text:
                     self._new_row()
                     continue
-                if self.col == 0:
-                    # A character wider than even a full row is kept whole rather than dropped.
-                    piece, tail = _split_pieces_chars(remaining, 1)
-                if not piece:
-                    self._new_row()
-                    continue
+                # A character wider than even a full row is kept whole rather than dropped.
+                piece, tail = _split_pieces_chars(remaining, 1)
             remaining = tail
             piece_width = _pieces_width(piece)
             self._emit(piece, text=True)

@@ -20,7 +20,8 @@ from collections.abc import Callable
 from karox6.tui_text import Palette, cell_width
 from karox6.tui_wrap import _BREAK_AFTER, Run, wrap_plain, wrap_runs
 
-_FENCE = re.compile(r"^(\s*)(`{3,}|~{3,})\s*([^`\s]*)")
+# ```x``` on one line is inline code: a backtick fence has no backtick after its marks
+_FENCE = re.compile(r"^\s*(`{3,}(?!.*`)|~{3,})\s*(\S*)")
 _HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _BULLET = re.compile(r"^(\s*)([-*+])\s+(\[[ xX]\]\s+)?(.*)$")
 _NUMBERED = re.compile(r"^(\s*)(\d{1,3}[.)])\s+(.*)$")
@@ -94,11 +95,8 @@ class Markdown:
         p = self.paint
         if self._code is not None:
             fence = _FENCE.match(line)
-            if (
-                fence
-                and fence.group(2)[0] == self._code[0]
-                and len(fence.group(2)) >= len(self._code)
-            ):
+            # "```python" inside a block is text: only bare marks close it
+            if fence and fence[1].startswith(self._code) and not fence[2]:
                 self._code = None
                 return p("subtle", line) + end
             from karox6.tui_highlight import highlight
@@ -116,8 +114,8 @@ class Markdown:
         if fence:
             from karox6.tui_highlight import language
 
-            self._code = fence.group(2)
-            self._family = language(fence.group(3))
+            self._code = fence[1]
+            self._family = language(fence[2])
             return p("subtle", line) + end
         heading = _HEADING.match(line)
         if heading:

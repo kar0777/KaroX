@@ -314,6 +314,31 @@ def test_blocks_fold_and_unfold_in_place() -> None:
     assert pane.plain_text == folded + "new\n"
 
 
+def test_a_block_that_makes_the_transcript_drop_old_lines_still_unfolds(monkeypatch) -> None:
+    monkeypatch.setattr("karox6.tui_app.MAX_LOGICAL_LINES", 20)
+    monkeypatch.setattr("karox6.tui_app._TRIM_BATCH", 10)
+    pane = _TranscriptControl()
+    for n in range(18):
+        pane.append(f"line {n}\n")
+    pane.append_block("tool\n  folded\n", "tool\n  a\n  b\n")
+    pane.append_block("next\n", "next\n  c\n")
+    folded = pane.plain_text
+    assert folded.startswith("line 10\n")
+    pane.toggle_blocks()
+    assert pane.plain_text.endswith("line 17\ntool\n  a\n  b\nnext\n  c\n")
+    pane.toggle_blocks()
+    assert pane.plain_text == folded
+
+
+def test_only_a_real_fence_opens_or_closes_code() -> None:
+    md = Markdown(Palette(True, Theme("dark", 24)), GLYPH, lambda: 80)
+    shown = md.feed("```x``` is inline\n# Title\n")
+    assert "# Title" not in plain(shown)  # a heading, not a line of code
+    code = md.feed('```python\ntext = """\n```python\n# Note\n```\n# After\n')
+    assert "# Note" in plain(code)
+    assert "# After" not in plain(code)
+
+
 def test_live_line_shows_after_the_text_until_replaced() -> None:
     pane = _TranscriptControl()
     pane.append("done line\n")

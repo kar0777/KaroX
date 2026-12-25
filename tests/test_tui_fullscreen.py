@@ -1596,7 +1596,7 @@ def test_two_quick_enters_and_a_queued_paste_keep_pictures_with_the_right_messag
                 complete_in_thread=False,
             )
             replies = [Turn(text="a"), Turn(text="b"), Turn(calls=[("wait", {})])]
-            replies += [Turn(text="waited"), Turn(text="c")]
+            replies += [Turn(text="waited"), Turn(text="c"), Turn(text="d")]
             app, provider = make_full_app(tmp_path, replies, ui, extra_tools=[GatedTool()])
             async with ui:
                 running = asyncio.create_task(app.run())
@@ -1620,9 +1620,14 @@ def test_two_quick_enters_and_a_queued_paste_keep_pictures_with_the_right_messag
                     ui.input_buffer.text = line
                     ui._submit(None)
                 assert len(ui._queued_inputs) == 2
+                ui._insert_paste("\n".join(f"pasted {n}" for n in range(40)))
+                ui._submit(None)
                 release.set()
-                await eventually(lambda: "\nc" in ui.transcript.plain_text)
-                asked = provider.requests[-1].messages[-1]
+                await eventually(lambda: "\nd" in ui.transcript.plain_text)
+                assert "pasted 39" in str(provider.requests[-1].messages[-1].content)
+                assert "pasted 39" not in ui.transcript.plain_text  # its placeholder is
+                assert "[pasted 40 lines" in ui.transcript.plain_text
+                asked = provider.requests[-2].messages[-1]
                 assert "what is it?" in str(asked.content)
                 assert len(asked.images) == 1
                 keys.send_text("/quit\r")

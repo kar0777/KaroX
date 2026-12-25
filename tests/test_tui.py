@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import sys
 import threading
+from types import SimpleNamespace
 
 import pytest
 
@@ -117,12 +118,52 @@ def test_welcome_card_shows_model_project_branch_and_keys(tmp_path):
     assert len({len(ln) for ln in lines}) == 1  # the frame is closed and aligned
 
 
-def test_multiline_input_and_eof(tmp_path):
-    term = FakeTerm(["line one\\", "line two"])  # then EOF ends the chat
-    app, _ = make_app(tmp_path, [Turn(text="ok")], term)
+def test_multiline_input_without_an_editor(tmp_path, monkeypatch):
+    lines, prompts = ["line one\\", "line two"], []
+
+    def typed(prompt):
+        prompts.append(prompt)
+        if not lines:
+            raise EOFError  # ends the chat
+        return lines.pop(0)
+
+    from karox6.tui import _plain_message
+
+    monkeypatch.setattr("karox6.tui._plain_input", typed)
+    app, _ = make_app(tmp_path, [Turn(text="ok")], FakeTerm())
+    app.read_line = _plain_message
     asyncio.run(app.run())
     assert app.session.messages[0].content == "line one\nline two"
-    assert term.prompts[:2] == ["› ", "… "]
+    assert prompts[0] == "› "
+    assert prompts[1].strip() in ("…", "...")
+
+
+def test_a_message_from_an_editor_keeps_its_last_backslash(tmp_path):
+    term = FakeTerm(["look at D:\\dir\\"])
+    app, _ = make_app(tmp_path, [Turn(text="ok")], term)
+    asyncio.run(app.run())
+    assert app.session.messages[0].content == "look at D:\\dir\\"
+
+
+def test_the_model_list_is_asked_again_with_a_new_key(tmp_path, monkeypatch):
+    from karox6.providers import catalog
+
+    asked = []
+
+    async def fetch(_name, _url, key, _home):
+        asked.append(key)
+        if key == "bad":
+            raise catalog.CatalogError("HTTP 401")
+        return ["m1"], {}
+
+    monkeypatch.setattr(catalog, "fetch", fetch)
+    app, _ = make_app(tmp_path, [], FakeTerm())
+    app.provider = provider = SimpleNamespace(base_url="http://server/v1", api_key="bad")
+    assert asyncio.run(app._provider_models()) is None
+    assert asyncio.run(app._provider_models()) is None
+    provider.api_key = "good"
+    assert asyncio.run(app._provider_models()) == ["m1"]
+    assert asked == ["bad", "good"]
 
 
 def test_commands(tmp_path):

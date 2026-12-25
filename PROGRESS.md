@@ -2798,3 +2798,23 @@ are higher than a screen). The result now names the height of the page and what 
 - A reply "NOTHING" or "NO FAULTS" followed by an explanation counts as nothing found (dev36 handed one on as a claim).
 - One timing test (background notice) gave the job one second to end; three now, it failed on a busy PC.
 - Not adopted: bench data/prereg/early1.md decides (time at most 0.80 of dev36, checks and looks not worse).
+
+## 2026-12-25: options that lost their tests are gone (dev38, branch finalcheck)
+By the rule of D-021 (no measurable gain: removed), with what decided it:
+- `--review` (ab1 + ab2: 12 and 12 solved, slower), `--test-watch` (tw13 REJECT, twh INCONCLUSIVE), `--baseline-check` (dev51 noise, tkglm INCONCLUSIVE), `--test-clock` and `--syntax-check`
+  (tc1h INCONCLUSIVE), `--finish-after-green` (fg2 INCONCLUSIVE, fg3h REJECT), `--batch-steps` (bs11 not confirmed), `--finish-gate` (dev53 no gain), `--copy-notes` (A/B: stays off),
+  `--command-wait-cap` (lost twice), `--deadline-notice`, `--wrap-up-steps` (lost), `--code-mode` (the models never called it).
+- The code is in the history: commit 54cb889 is the last one that has them.
+- `config.toml` keys of removed options are skipped (`settings.RETIRED`): an unknown key stops KaroX from starting, and released versions knew these.
+- Kept: `--final-check` with the snapshot it needs (tools/baseline.py, now a third of its size), `--fresh-read/look/early`, `--progress-guard`, `--subagents`, `--apply-patch`.
+
+## 2026-12-25: a search for faults in KaroX's own code (dev38, branch finalcheck)
+- Eight parts of src were read by Gemini Neon, every finding was then checked against the code; what is fixed has a test that failed on the old code (list: CHANGELOG, Unreleased).
+- src went from 40,970 to 37,034 lines (103 modules instead of 110): removed options, dead branches, second copies of the same helper.
+- Helpers that are now shared: `tools.base.split_keys`, `tools.files.parse_status/repo_root/is_ignored`, `lifetime.Job`, `chat_features.store_image` (unique names), `freshread.claims`.
+- Old against new code on made-up input: 5,148 command lines for the danger check (no longer flagged: only `rm -rf /tmp/…` in Git Bash; newly flagged: `find /usr -delete`,
+  `echo /usr | xargs rm -rf`); 2,686 edits whose old_string is slightly off (trailing spaces, other indentation, blank lines): applied as meant 929 -> 1,736, with mixed tabs and
+  spaces 226 -> 0 (refused now), blank lines changed 859 -> 52.
+- Three tests failed only on a busy PC. Two had guessed at seconds. The third led to a real gap: a process ran on when `taskkill` did not answer within
+  its 15 s (shown by a test; that this was the cause in that run is likely, not proven).
+- early1 compares dev36 and dev37; none of this is in it.
