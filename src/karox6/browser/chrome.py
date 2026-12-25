@@ -443,13 +443,16 @@ class Chrome:
             tab.loading.add(f"{session}:{params.get('frameId', '')}")
         elif method == "Page.frameStoppedLoading":
             tab.loading.discard(f"{session}:{params.get('frameId', '')}")
+        elif method == "Page.navigatedWithinDocument":  # a #part, history.replaceState
+            if session == tab.session and params.get("frameId") == self._top_frames.get(session):
+                tab.url = str(params.get("url") or tab.url)
         elif method == "Page.frameNavigated":
             info = params.get("frame") or {}
             # Another site's frame has its own session, where its root has no parent
             # either: only the tab's own top frame is the page.
             if not info.get("parentId") and session == tab.session:
                 tab.navigated = True
-                tab.url = info.get("url", "")
+                tab.url = info.get("url", "") + info.get("urlFragment", "")
                 tab.inflight.clear()
 
     def _said(self, tab: Tab, line: str) -> None:

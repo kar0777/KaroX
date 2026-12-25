@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import posixpath
 import re
 import shutil
 import tempfile
@@ -21,6 +22,8 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.request import url2pathname
 
 from karox6.browser.cdp import BrowserError, CDPError
 from karox6.browser.chrome import WINDOW, Chrome, Tab, _drag_event, key_events
@@ -32,8 +35,8 @@ MAX_FAILURES = 25  # listed
 MAX_LOGS = 30
 LINE_CHARS = 400  # of one failure
 _BINDING = "__karoxCall"
-# The first lines of a Playwright file: test, expect, page and fs are already there.
-_MODULE = r"""(?:@?playwright[^"'\n]*|(?:node:)?fs(?:/promises)?)["'][^\n]*$"""
+# The first lines of a Playwright file: test, expect, page, fs, path and url are already there.
+_MODULE = r"""(?:@?playwright[^"'\n]*|(?:node:)?(?:fs(?:/promises)?|path|url|process))["'][^\n]*$"""
 _IMPORTS = re.compile(
     rf"""^[ \t]*(?:import\b[^\n"']*|(?:const|let|var)\b[^\n=]*=\s*require\()["']{_MODULE}""",
     re.MULTILINE,
@@ -75,7 +78,7 @@ class PageTests:
     def __init__(self, chrome: Chrome, url: str, source: str, allowed: Callable[[str], bool]):
         self.chrome = chrome
         self.url = url
-        self.source = _IMPORTS.sub("", source)
+        self.source = _IMPORTS.sub("", source).replace("import.meta.url", "__fileURL")
         self.allowed = allowed
         self.downloads = Path(tempfile.mkdtemp(prefix="karox-tests-"))
 
@@ -141,6 +144,7 @@ class _Hand:
         self.page: Tab | None = None
         self.context = ""
         self.at = (0.0, 0.0)  # where the mouse is
+        self.window = WINDOW
         self.held: dict[str, Any] = {}  # the button it holds down
         self.modifiers = 0  # held keys: Shift, Control, Alt, Meta
         self.over = False  # a native drag has entered the page
@@ -160,6 +164,8 @@ class _Hand:
         chrome.bindings[driver.session] = self._called
         await chrome.send(driver, "Runtime.addBinding", {"name": _BINDING})
         await self._drive(DRIVER_JS)
+        folder = url2pathname(posixpath.dirname(urlsplit(self.url).path)).replace("\\", "/")
+        await self._drive(f"__karoxFolder({json.dumps(folder)})")
         # one line before the file: V8 counts from 1
         await self._drive(f"{self.source}\n//# sourceURL=tests.js", repl=True)
         names = await self._drive("__karoxTests()")
@@ -206,12 +212,47 @@ class _Hand:
         await self._media({"prefers-color-scheme": "light"}, "")  # not the user's setting
         await self._loaded(self.page, "Page.navigate", {"url": self.url})
 
+    async def _goto(self, page: Tab, wanted: str, untouched: bool, first: bool) -> None:
+        """``page.goto``. The page is open already: a test's first address with another #part
+        is opened anew, as in a new window; a later one only changes the #part."""
+        target = self._target(wanted)
+        if untouched and target == self.url:
+            return
+        if first and target.partition("#")[0] == page.url.partition("#")[0]:
+            await self._loaded(page, "Page.navigate", {"url": "about:blank"})
+        await self._loaded(page, "Page.navigate", {"url": target})
+
+    def _target(self, wanted: str) -> str:
+        """The address a test means: short ones belong to the page, and a server it made up
+        (http://localhost:3000/) is the page, too, when that is a file."""
+        there = asked = urlsplit(urljoin(self.url, wanted))
+        here = urlsplit(self.url)
+        if here.scheme == "file":
+            name = posixpath.basename(there.path)
+            found = Path(url2pathname(there.path)).is_file()
+            if there.scheme != "file":
+                if not self.allowed(there.geturl()):
+                    raise BrowserError(f"{wanted[:120]}: tests stay on local pages")
+                there = here
+            elif there.netloc or not name or (name == posixpath.basename(here.path) and not found):
+                there = here
+            elif not found:
+                raise BrowserError(f"{wanted[:120]}: there is no such file")
+        target = urlunsplit((*there[:3], asked.query, asked.fragment))
+        if not self.allowed(target):
+            raise BrowserError(f"{wanted[:120]}: tests stay on local pages")
+        return target
+
     async def _loaded(self, page: Tab, method: str, params: dict[str, Any] | None = None) -> None:
         """Open or reload, until the load event is over (``expect`` waits for the rest)."""
         page.navigated = False
         reply = await self.chrome.send(page, method, params)
         if reply.get("errorText"):
-            raise BrowserError(f"could not open {self.url}: {reply['errorText']}")
+            address = (params or {}).get("url", self.url)
+            raise BrowserError(f"could not open {address}: {reply['errorText']}")
+        if method == "Page.navigate" and not reply.get("loaderId"):  # only the #part changed
+            await self._drawn(page)
+            return
         end = time.monotonic() + 15.0
         while time.monotonic() < end:
             if page.dialog is not None:
@@ -296,7 +337,8 @@ class _Hand:
                 work.cancel()
             error, value = (str(exc) or type(exc).__name__).splitlines()[0], None
         said = ", ".join(
-            json.dumps(part, ensure_ascii=False) for part in (asked["id"], error, value)
+            json.dumps(part, ensure_ascii=False)
+            for part in (asked["id"], error, value, page.url if page else "")
         )
         with contextlib.suppress(BrowserError):
             if self.driver is not None:
@@ -362,6 +404,11 @@ class _Hand:
         elif op == "reload":
             await self._loaded(page, "Page.reload")
             return None
+        elif op == "goto":
+            await self._goto(page, str(args[0] or ""), bool(args[1]), bool(args[2]))
+            return None
+        elif op == "where":  # its answer brings the page's address
+            return None
         else:
             raise BrowserError(f"no such call: {op}")
         await self._drawn(page)
@@ -387,6 +434,7 @@ class _Hand:
 
     async def _size(self, width: int, height: int) -> None:
         assert self.page is not None
+        self.window = (width, height)
         size = {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": False}
         await self.chrome.send(self.page, "Emulation.setDeviceMetricsOverride", size)
 
@@ -428,6 +476,12 @@ class _Hand:
         x, y, button, count = how
         chrome = self.chrome
         if kind == "move":
+            width, height = self.window
+            if (x >= width or y >= height) and not self.held and page.dragged is None:
+                raise BrowserError(
+                    f"{x:.0f}, {y:.0f} is outside the window of {width} x {height}: scroll there "
+                    "first (locator.scrollIntoViewIfNeeded) or set a larger viewport"
+                )
             start = self.at
             steps = max(int(count), 1)
             for number in range(1, steps + 1):
@@ -592,11 +646,20 @@ let logs = [];
 for (const how of ['log', 'info', 'warn', 'error']) console[how] = (...parts) => { logs.push(parts.map(p => typeof p === 'string' ? p : show(p)).join(' ').slice(0, 600)); };
 const files = new Map(), fs = { readFileSync: path => { if (!files.has(path)) throw new Error('tests read only what the page downloaded'); return files.get(path); } };
 fs.promises = { readFile: async path => fs.readFileSync(path) }; fs.readFile = fs.promises.readFile;
+let folder = '/';
+const tidy = p => { const out = []; for (const part of p.split('/')) { if (part === '..') out.pop(); else if (part && part !== '.') out.push(part); } return (p[0] === '/' ? '/' : '') + out.join('/'); };
+const path = { sep: '/', join: (...p) => tidy(p.filter(Boolean).join('/')), resolve: (...p) => tidy([folder, ...p].reduce((a, b) => /^(\/|[a-z]:)/i.test(b) ? b : a + '/' + b)),
+  dirname: p => p.replace(/\/[^/]*$/, '') || '/', basename: (p, end = '') => { const b = p.replace(/.*\//, ''); return end && b.endsWith(end) ? b.slice(0, -end.length) : b; }, extname: p => (/[^/](\.[^./]*)$/.exec(p) || ['', ''])[1] };
+const url = { URL, pathToFileURL: p => new URL('file://' + (p[0] === '/' ? '' : '/') + encodeURI(p).replace(/#/g, '%23').replace(/\?/g, '%3F')), fileURLToPath: u => decodeURIComponent(new URL(u).pathname).replace(/^\/(?=[a-z]:)/i, '') };
+window.__karoxFolder = f => { folder = f; Object.assign(window, { __dirname: f, __filename: f + '/page.test.js', __fileURL: url.pathToFileURL(f + '/page.test.js').href }); };
 const tests = [], before = [], after = [], scope = [], waiting = new Map();
-let next = 0, handlers = [], loose = [], soft = [], fresh = true, address = '';
+let next = 0, handlers = [], loose = [], soft = [], fresh = true, went = false, failed = false, address = '';
+const SHOWN = 5;  // failures of one test: after them it ends
 const where = error => { const m = /tests\.js:(\d+)/.exec(error.stack || ''); return m ? 'line ' + m[1] + ': ' : ''; };
-const show = v => { let s; try { s = v instanceof RegExp ? String(v) : typeof v === 'number' || v === undefined ? String(v) : JSON.stringify(v); } catch (e) { s = String(v); }
+const show = v => { let s; if (typeof v === 'function') return 'a function: it is not called'; try { s = v instanceof RegExp ? String(v) : typeof v === 'number' || v === undefined ? String(v) : JSON.stringify(v); } catch (e) { s = String(v); }
   s = String(s); return s.length > 160 ? s.slice(0, 160) + '…' : s; };
+// what a check waits for the page: 2 s, and little once the test has failed anyway
+const patience = () => Date.now() + (failed ? 500 : 2000);
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 const failure = (message, at) => { const e = new Error(message); e.stack = at.stack; return e; };
 const pack = v => v instanceof RegExp ? { re: v.source, flags: v.flags.replace('g', '') } : v;
@@ -610,7 +673,7 @@ function call(op, ...args) {
     __karoxCall(JSON.stringify({ id, op, args: args.map(a => a === undefined ? null : a) }));
   });
 }
-window.__karoxAnswer = (id, error, value) => { const w = waiting.get(id); waiting.delete(id); if (w) error ? w.no(error) : w.ok(value); };
+window.__karoxAnswer = (id, error, value, at) => { address = at || address; const w = waiting.get(id); waiting.delete(id); if (w) error ? w.no(error) : w.ok(value); };
 window.__karoxDialog = async about => {
   const answer = { accept: false, text: '' };
   let decided; const done = new Promise(ok => { decided = ok; });
@@ -640,7 +703,7 @@ class Locator {
   _look(what, arg) { return call('look', this.chain, what, arg === undefined ? null : arg); }
   async _get(what, arg) {  // waits for the element, as Playwright does
     const at = new Error();
-    for (const end = Date.now() + 2000; ;) {
+    for (const end = patience(); ;) {
       const r = await this._look(what, arg);
       if (!r.error) return r;
       if (Date.now() > end) throw failure(`${this.name.trim()}: ${r.error}`, at);
@@ -731,11 +794,21 @@ const page = {
   },
   $eval: (css, fn, arg) => page.evaluate(`(${fn})(document.querySelector(${JSON.stringify(css)}), ${JSON.stringify(arg)})`),
   $$eval: (css, fn, arg) => page.evaluate(`(${fn})([...document.querySelectorAll(${JSON.stringify(css)})], ${JSON.stringify(arg)})`),
-  goto: async () => { if (!fresh) await call('reload'); },  // it is open already
+  goto: async to => { const how = [fresh, !went]; went = true; await call('goto', to === undefined ? '' : String(to), ...how); },
+  async goBack() { await call('evaluate', 'history.back()'); await page.waitForTimeout(150); },
+  async goForward() { await call('evaluate', 'history.forward()'); await page.waitForTimeout(150); },
+  async waitForURL(want, o = {}) {
+    const at = new Error(), how = typeof want === 'string' ? new RegExp('^' + want.replace(/[.+^${}()|[\]\\?]/g, '\\$&').replace(/\*\*/g, '\0').replace(/\*/g, '[^/]*').replace(/\0/g, '.*') + '$') : want;
+    for (const end = Date.now() + Math.min(o.timeout || 5000, 15000); ;) {
+      await call('where'); if (typeof how === 'function' ? how(new URL(address)) : how.test(address)) return;
+      if (Date.now() > end) throw failure(`waitForURL: expected ${show(want)}, got ${show(address)}`, at);
+      await sleep(50);
+    }
+  },
   addInitScript: (fn, arg) => call('init', source(fn, arg)), reload: () => call('reload'),
   setViewportSize: s => call('size', s.width, s.height),
   emulateMedia: (o = {}) => call('media', { ...(o.colorScheme ? { 'prefers-color-scheme': o.colorScheme } : { 'prefers-color-scheme': 'light' }), ...(o.reducedMotion ? { 'prefers-reduced-motion': o.reducedMotion } : {}) }, o.media),
-  waitForTimeout: sleep, waitForLoadState: async () => {},
+  waitForTimeout: async ms => { await sleep(ms); await call('where'); }, waitForLoadState: async () => {},
   waitForSelector: (css, o) => root.locator(css).waitFor(o),
   async waitForFunction(fn, arg, o = {}) {
     const at = new Error();
@@ -745,6 +818,7 @@ const page = {
       await sleep(50);
     }
   },
+  screenshot: async () => { console.log('page.screenshot takes no picture here: page_screenshot does'); },
   title: () => page.evaluate('document.title'), content: () => page.evaluate('document.documentElement.outerHTML'),
   async waitForEvent(event) {
     if (event === 'dialog') return new Promise(ok => handlers.push({ once: true, fn: d => { ok(d); return Promise.race([d.done, sleep(2000)]); } }));
@@ -772,7 +846,7 @@ const fits = (text, want, part) => want instanceof RegExp ? want.test(text) : pa
 const VALUES = {
   toBe: (v, w) => Object.is(v, w), toEqual: same, toStrictEqual: same, toBeCloseTo: (v, w, d = 2) => Math.abs(v - w) < 10 ** -d / 2,
   toBeGreaterThan: (v, w) => v > w, toBeGreaterThanOrEqual: (v, w) => v >= w, toBeLessThan: (v, w) => v < w, toBeLessThanOrEqual: (v, w) => v <= w,
-  toContain: (v, w) => v !== null && v !== undefined && v.includes(w), toContainEqual: (v, w) => v.some(x => same(x, w)), toMatch: (v, w) => w instanceof RegExp ? w.test(v) : String(v).includes(w),
+  toContain: (v, w) => (typeof v === 'string' || Array.isArray(v)) && v.includes(w), toContainEqual: (v, w) => v.some(x => same(x, w)), toMatch: (v, w) => w instanceof RegExp ? w.test(v) : String(v).includes(w),
   toBeTruthy: v => !!v, toBeFalsy: v => !v, toBeNull: v => v === null, toBeUndefined: v => v === undefined, toBeDefined: v => v !== undefined, toBeNaN: v => Number.isNaN(v),
   toHaveLength: (v, w) => v.length === w, toHaveProperty: (v, k, w) => k in v && (w === undefined || same(v[k], w)),
   toMatchObject: (v, w) => Object.keys(w).every(k => same(v[k], w[k])),
@@ -806,10 +880,10 @@ function claim(what, message, isSoft, read) {
       return (...args) => {
         const at = new Error();
         const fail = got => { const e = failure(`${message ? message + ': ' : ''}${what instanceof Locator ? what.name.trim() + ': ' : ''}expected ${no ? 'not ' : ''}${name.replace(/^to(Be|Have|Equal|Match)?/, '').replace(/([A-Z])/g, ' $1').trim().toLowerCase()}${args.length ? ' ' + args.map(show).join(', ') : ''}, got ${show(got)}`.replace(/  +/g, ' '), at);
-          if (isSoft) soft.push(e); else throw e; };
+          failed = true; if (isSoft) soft.push(e); if (!isSoft || soft.length >= SHOWN) throw e; };
         if (known === VALUES && !read) { if (!!VALUES[name](what, ...args) === no) fail(what); return; }
         const probe = known === VALUES ? async () => { const v = await read(); return [VALUES[name](v, ...args), v]; } : known[name](what, ...args);
-        const work = (async () => { for (const end = Date.now() + 2000; ;) { const [good, got, missing] = await probe();
+        const work = (async () => { for (const end = patience(); ;) { const [good, got, missing] = await probe();
           if (!!good !== no && !missing) return; if (Date.now() > end) return fail(got); await sleep(50); } })();
         work.catch(() => {}); loose.push(work); return work;
       };
@@ -840,11 +914,12 @@ window.__karoxTests = () => { const only = tests.some(t => t.only); return tests
 window.__karoxRun = async (number, url) => {
   const t = tests[number], given = { page: thePage };
   logs = [];
-  handlers = []; loose = []; soft = []; fresh = true; address = url;
+  handlers = []; loose = []; soft = []; fresh = true; went = false; failed = false; address = url;
   const errors = [];
   try { for (const fn of t.before) await fn(given); await t.fn(given); for (const fn of t.after) await fn(given); } catch (e) { errors.push(e); }
   for (const r of await Promise.allSettled(loose)) if (r.status === 'rejected' && !errors.includes(r.reason)) errors.push(r.reason);
-  return [[...soft, ...errors].map(e => where(e) + (e && e.message || String(e))).slice(0, 5).join(' | '), logs.map(l => `LOG ${JSON.stringify(t.name)}: ${l}`)];
+  return [[...soft, ...errors].map(e => where(e) + (e && e.message || String(e))).slice(0, SHOWN).join(' | '), logs.map(l => `LOG ${JSON.stringify(t.name)}: ${l}`)];
 };
-Object.assign(window, { fs, require: name => { if (/^(node:)?fs(\/promises)?$/.test(name)) return /promises/.test(name) ? fs.promises : fs; throw new Error(`require('${name}') is not available here`); }, test, it: test, describe: test.describe, beforeEach: test.beforeEach, afterEach: test.afterEach, expect, page: thePage });
+const process = { cwd: () => folder, env: {}, platform: 'linux', argv: [] };
+Object.assign(window, { fs, path, url, process, pathToFileURL: url.pathToFileURL, fileURLToPath: url.fileURLToPath, require: name => { const known = { path, url, process }[name.replace(/^node:/, '')]; if (known) return known; if (/^(node:)?fs(\/promises)?$/.test(name)) return /promises/.test(name) ? fs.promises : fs; throw new Error(`require('${name}') is not available here`); }, test, it: test, describe: test.describe, beforeEach: test.beforeEach, afterEach: test.afterEach, expect, page: thePage });
 })()"""

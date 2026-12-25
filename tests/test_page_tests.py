@@ -185,6 +185,57 @@ test('storage set before the page', async ({ page }) => {
     assert "page.test.js" not in again.content
 
 
+HASH_PAGE = """<!doctype html><meta charset=utf-8><select id=region><option value="">All<option value=east>East<option value=west>West</select>
+<p id=got></p><p id=how></p><div style="height:3000px"></div><p id=low>low</p><script>
+const region = document.getElementById('region');
+function show(how) { region.value = new URLSearchParams(location.hash.slice(1)).get('region') || ''; how && (document.getElementById('how').textContent = how);
+  document.getElementById('got').textContent = 'region ' + (region.value || 'all'); }
+region.onchange = () => setTimeout(() => { history.replaceState(null, '', '#region=' + region.value); show(); }, 150);
+onhashchange = () => show('changed'); show('opened ' + location.search);
+</script>"""
+
+
+@needs_browser
+def test_goto_opens_the_address_it_is_given(tmp_path: Path):
+    (tmp_path / "index.html").write_text(HASH_PAGE, encoding="utf-8")
+    (tmp_path / "other.html").write_text("<title>Other</title><p id=got>other</p>", "utf-8")
+    code = r"""const path = require('path');
+import { pathToFileURL } from 'node:url';
+const FILE = 'file://' + process.cwd() + '/index.html';
+const got = page => page.innerText('#got'), how = page => page.innerText('#how');
+test('a first address with its #part', async ({ page }) => {
+  await page.goto(FILE + '#region=east');
+  expect([await got(page), await how(page)]).toEqual(['region east', 'opened']);
+  expect(page.url()).toContain('index.html#region=east');
+  await page.goto(FILE + '#region=west');
+  expect([await got(page), await how(page)]).toEqual(['region west', 'changed']);
+  await page.goto(FILE + '#region=west');  // the same address: Chrome stays on the page
+  expect(await how(page)).toBe('changed');
+});
+test('the address follows the page', async ({ page }) => {
+  await page.goto(FILE); await page.selectOption('#region', 'east'); await page.waitForTimeout(300);
+  expect(page.url()).toMatch(/#region=east$/); await page.waitForURL(/east/); await page.reload();
+  expect(await got(page)).toBe('region east');
+  await page.selectOption('#region', 'west'); await page.waitForURL('**/index.html#region=west');
+});
+test('short and made-up addresses', async ({ page }) => {
+  await page.goto('/?a=1#region=west'); expect([await got(page), await how(page)]).toEqual(['region west', 'opened ?a=1']);
+  await page.goto('http://localhost:3000/#region=east'); expect(await got(page)).toBe('region east');
+  await page.goto(pathToFileURL(path.resolve(__dirname, 'index.html')).href); expect(await got(page)).toBe('region all');
+  await page.goto('other.html'); expect(await got(page)).toBe('other'); expect(await page.title()).toBe('Other');
+});
+test('outside the window', async ({ page }) => { const box = await page.locator('#low').boundingBox(); await page.mouse.move(box.x + 2, box.y + 2); });
+test('a function that is not called', async ({ page }) => { expect(page.url).toContain('index'); });
+test('no such page', async ({ page }) => { await page.goto('missing.html'); expect(await page.title()).toBe('x'); });
+"""
+    (result,) = run(tmp_path, {"url": "index.html", "code": code})
+    said = result.content
+    assert "3 of 6 page tests passed" in said, said
+    assert "is outside the window of" in said
+    assert "got a function: it is not called" in said
+    assert "missing.html: there is no such file" in said
+
+
 @needs_browser
 def test_a_failure_says_what_was_expected_and_where(tmp_path: Path):
     (tmp_path / "index.html").write_text(PAGE, encoding="utf-8")
@@ -216,6 +267,26 @@ test('good', async ({ page }) => { console.log('sum', await page.innerText('#sum
     assert 'FAILED "good"' not in said
     assert 'LOG "good": sum 0 items {"a":1}' in said
     assert result.meta["page_tests"] is False
+
+
+@needs_browser
+def test_a_test_that_has_failed_does_not_take_long_any_more(tmp_path: Path):
+    (tmp_path / "index.html").write_text(PAGE, encoding="utf-8")
+    code = r"""test('all wrong', async ({ page }) => {
+  const took = [];
+  for (let n = 1; n < 9; n++) {
+    const start = Date.now();
+    await expect.soft(page.locator('#sum')).toHaveText(n + ' things');
+    took.push(Date.now() - start);
+    console.log(n, 'done', n === 2 ? 'second is ' + (took[1] < took[0] - 500 ? 'shorter' : took) : '');
+  }
+});
+"""
+    (result,) = run(tmp_path, {"url": "index.html", "code": code})
+    assert "second is shorter" in result.content, result.content
+    assert "5 things" in result.content
+    assert "4 done" in result.content
+    assert "5 done" not in result.content  # five failures are told, so it ends there
 
 
 @needs_browser
