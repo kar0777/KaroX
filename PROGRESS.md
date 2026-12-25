@@ -2792,7 +2792,7 @@ are higher than a screen). The result now names the height of the page and what 
   time 1964 and 991 s. The time is lost after the page is written: own testing 671 s, read and look 292, repair 509, second look 102.
 - ease1: repairs with `--effort low` think half as much and take longer (4699 against 3896 s, more and smaller steps): NO-GO.
 - Replayed edit by edit, seven of eight pages hardly change between the first version and the read. The same read asked on the first versions names what the agent found by minutes of
-  testing (free probe, 8 of 8 pages, 74-237 s). So with `--fresh-early` read and look come after the first step that writes nothing, and only the comparison of pictures stays before the
+  testing (free probe, 74-237 s; 7 of 8 pages, once no answer). So with `--fresh-early` read and look come after the first step that writes nothing, and only the comparison of pictures stays before the
   end. A page that opens with a script error is left to the agent first (three tries): on two pages the reader spent all it had on what followed from one crash. A build that grew by half
   since the early read is read again before the end.
 - A reply "NOTHING" or "NO FAULTS" followed by an explanation counts as nothing found (dev36 handed one on as a claim).
