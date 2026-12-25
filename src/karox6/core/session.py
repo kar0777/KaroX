@@ -17,7 +17,7 @@ import json
 import shutil
 import time
 import uuid
-from collections.abc import AsyncGenerator, Callable
+from collections.abc import AsyncGenerator, Callable, Coroutine
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -122,7 +122,8 @@ MAX_RECOVERIES = 3  # refusals the session fixes and resends, per step
 MAX_SERVER_SHRINKS = 2  # per run: requests cut down after a server error on every retry
 
 
-NOTHING: tuple[str, list[dict[str, str]]] = ("", [])
+_Eyes = tuple[str, list[dict[str, str]]]  # a notice and the pictures it is about
+NOTHING: _Eyes = ("", [])
 _EDIT_TOOLS = frozenset({"edit", "write", "apply_patch"})
 
 
@@ -344,6 +345,7 @@ class Session:
         if fresh_read:
             built = await self._sources()
         early = fresh_read and self.config.fresh_early and built == {}
+        eyes: asyncio.Task[_Eyes] | None = None  # the early read and look, still out
         self._read_size = 0
         self._broken.clear()
         self._looked = None
@@ -444,12 +446,21 @@ class Session:
                         # The provider cut the reply; it is not the model's final answer.
                         status, reason = "error", "the provider stopped the reply (content_filter)"
                         break
+                    if eyes is not None:  # the claims are worth the wait
+                        told, seen = await eyes
+                        eyes = None
+                        if told:
+                            kept_text = message.content
+                            self._notice("fresh_read", told, emit, seen)
+                            final_text = ""
+                            continue
                     if early and await self._outgrew_the_read():
                         fresh_read = True
                     early = False
                     if fresh_read:
                         fresh_read = False  # once
-                        told, seen = await self._fresh_eyes(built, steps, started, emit) or NOTHING
+                        asked = await self._fresh_eyes(built, steps, started, emit)
+                        told, seen = await asked if asked else NOTHING
                         if told:
                             kept_text = message.content
                             self._notice("fresh_read", told, emit, seen)
@@ -492,17 +503,21 @@ class Session:
                 if stop or self._hook_halt:
                     status, reason = self._stopped(stop)
                     break
+                if eyes is not None and eyes.done():
+                    told, seen = eyes.result()
+                    eyes = None
+                    if told:
+                        self._notice("fresh_read", told, emit, seen)
                 if (
                     early
                     and fresh_read
                     # as long as it writes, there is more to come
                     and not any(call.name in _EDIT_TOOLS for call in message.tool_calls)
                 ):
-                    fresh = await self._fresh_eyes(built, steps, started, emit, early=True)
-                    if fresh is not None:
+                    asked = await self._fresh_eyes(built, steps, started, emit, early=True)
+                    if asked is not None:  # the agent goes on testing meanwhile
                         fresh_read = False
-                        if fresh[0]:
-                            self._notice("fresh_read", fresh[0], emit, fresh[1])
+                        eyes = asyncio.ensure_future(asked)
                 if progress_guard is not None and monitor is not None:
                     diff_hash = await asyncio.to_thread(monitor.diff_hash)
                     if monitor.disabled:
@@ -541,6 +556,9 @@ class Session:
             status, reason = "error", f"internal error: {type(exc).__name__}: {exc}"
             emit(ev.ErrorEvent(code="internal", message=reason))
         finally:
+            if eyes is not None:
+                eyes.cancel()
+                await asyncio.gather(eyes, return_exceptions=True)
             with contextlib.suppress(Exception):
                 await self.jobs.shutdown()
             if self._original is not None:
@@ -1179,12 +1197,12 @@ class Session:
         emit: Callable[[ev.Event], None],
         *,
         early: bool = False,
-    ) -> tuple[str, list[dict[str, str]]] | None:
-        """The notice with what a reader of the new files (core/freshread.py) and a viewer
-        of the new page (core/freshlook.py) hold for wrong, both asked at the same time, and
-        the pictures it is about; None when there was nothing new to read. ``early``: the
-        agent has only begun to test. A page that opens with an error is left to it first:
-        a reader names little more than what follows from that one error."""
+    ) -> Coroutine[Any, Any, _Eyes] | None:
+        """The question what a reader of the new files (core/freshread.py) and a viewer of
+        the new page (core/freshlook.py) hold for wrong, ready to be asked: the files are
+        read and the pictures taken now. None when there is nothing new to read. ``early``:
+        the agent has only begun to test. A page that opens with an error is left to it
+        first: a reader names little more than what follows from that one error."""
         seconds = self._time_aside(step, started)
         if not seconds:
             return None
@@ -1200,14 +1218,28 @@ class Session:
             return None
         if early:
             self._read_size = sum((now or {}).values())
+        # the agent changes the files next: keep them as they were
+        folder = self.store.dir / ("before-early-read" if early else "before-fresh-read")
+        await asyncio.to_thread(freshread.keep, self.workspace, list(files), folder)
+        return self._ask_eyes(files, opened, step, seconds, emit, early=early)
+
+    async def _ask_eyes(
+        self,
+        files: dict[str, str],
+        opened: _Looked | None,
+        step: int,
+        seconds: float,
+        emit: Callable[[ev.Event], None],
+        *,
+        early: bool,
+    ) -> _Eyes:
+        """The notice with what the two hold for wrong, both asked at the same time, and the
+        pictures it is about."""
         task = [m.content for m in _user_turns(self.messages)]
         read, look = await asyncio.gather(
             self._fresh_read(task, files, step, seconds, emit),
             self._fresh_look(task, opened, step, seconds, emit),
         )
-        if read or look:  # the agent changes the files next: keep them as they were
-            folder = self.store.dir / ("before-early-read" if early else "before-fresh-read")
-            await asyncio.to_thread(freshread.keep, self.workspace, list(files), folder)
         parts = []
         if read:
             parts.append((freshread.EARLY if early else freshread.NOTICE) + read)

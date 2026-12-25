@@ -20,8 +20,9 @@ WRITE = Turn(calls=[("write", {"file_path": "index.html", "content": STYLE + COD
 class Provider(ScriptedProvider):
     """The scripted conversation, with answers of their own for the two side requests."""
 
-    def __init__(self, turns, read="", look=""):
+    def __init__(self, turns, read="", look="", slow=0):
         super().__init__(turns)
+        self.slow = slow  # the side answers come after this many requests of the conversation
         self.aside = {"finished code": read, "pictures": look}
         self.looks = []
 
@@ -30,10 +31,13 @@ class Provider(ScriptedProvider):
             if word in request.system and len(request.messages) == 1:
                 answer = script.pop(0) if isinstance(script, list) else script
                 self.looks.append(request)
+                while len(self.requests) < self.slow:
+                    await asyncio.sleep(0.01)
                 if isinstance(answer, Exception):
                     raise answer
                 usage = Usage(input_tokens=10, output_tokens=5, requests=1)
                 return ModelResponse(Message("assistant", answer), usage, "stop", "scripted")
+        await asyncio.sleep(0.02)  # a side request that is out gets its turn
         return await super().complete(request, on_delta)
 
 
@@ -162,15 +166,57 @@ def test_early_both_come_with_the_first_step_that_writes_nothing(tmp_path):
     assert "Before you finish" not in said[0]
     assert "add() is wrong" in said[0]
     assert "The icon is huge" in said[0]
-    # the third request is the one after the reading step; at the end only the comparison
-    assert any(m.images for m in provider.requests[2].messages)
+    assert any(m.images for m in provider.requests[-1].messages)
+    # at the end only the comparison
     assert (len(seen), len(provider.looks)) == (2, 3)
     assert "BEFORE" in provider.looks[2].messages[0].content
     assert list((tmp_path / "home").rglob("before-early-read/index.html"))
 
 
+def notice_before_request(provider):
+    """The number of the first request of the conversation that holds the claims."""
+    for n, request in enumerate(provider.requests, 1):
+        if any(m.meta.get("kind") == "fresh_read" for m in request.messages):
+            return n
+    return None
+
+
+def test_early_the_agent_goes_on_while_it_is_read(tmp_path):
+    turns = [WRITE, READ, READ, READ, READ, READ, READ, Turn(text="built")]
+    provider = Provider(turns, read="1. add() is wrong", slow=4)
+    done, said, _seen = run(tmp_path, provider, fresh_read=True, fresh_early=True)
+    assert (done.final_text, len(said)) == ("built", 1)
+    # asked after the second request, answered only once the fourth was made
+    assert notice_before_request(provider) in (5, 6, 7)
+
+
+def test_early_an_answer_still_out_is_waited_for_at_the_end(tmp_path):
+    async def late(request):
+        await asyncio.sleep(0.3)
+
+    provider = Provider([WRITE, READ, Turn(text="built"), Turn(text="fixed")], read="1. x")
+    plain = provider.complete
+
+    async def complete(request, on_delta=None):
+        if len(request.messages) == 1 and "finished code" in request.system:
+            await late(request)
+        return await plain(request, on_delta)
+
+    provider.complete = complete
+    done, said, _seen = run(tmp_path, provider, fresh_read=True, fresh_early=True)
+    assert (done.final_text, len(said)) == ("fixed", 1)
+    assert notice_before_request(provider) == 4
+
+
+def test_early_a_run_that_ends_takes_its_question_back(tmp_path):
+    provider = Provider([WRITE, READ, Turn(error=ProviderError("auth", "no"))], read="1. x")
+    provider.slow = 99  # never answered
+    done, said, _seen = run(tmp_path, provider, fresh_read=True, fresh_early=True)
+    assert (done.status, said) == ("error", [])
+
+
 def test_early_a_page_that_breaks_off_is_left_to_the_agent_first(tmp_path):
-    turns = [WRITE, READ, READ, again("<p>"), READ, Turn(text="built")]
+    turns = [WRITE, READ, READ, again("<p>"), READ, READ, Turn(text="built")]
     provider = Provider(turns, read="1. add() is wrong", look=["NOTHING", "never asked"])
     done, said, seen = run(tmp_path, provider, broken=(1,), **BOTH)
     assert (done.final_text, len(said)) == ("built", 1)

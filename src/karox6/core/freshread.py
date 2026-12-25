@@ -51,8 +51,9 @@ NOTICE = (
 
 # the same while the agent begins to test (--fresh-early)
 EARLY = (
-    "While you test: a fresh reader saw only the task and your files as they are now, not your "
-    "reasoning, and claims the faults below. Some claims may be wrong. Compare each with the "
+    "While you test: a fresh reader saw only the task and your files as they were when you began "
+    "to test, not your reasoning, and claims the faults below. Some claims may be wrong, and some "
+    "you may have mended since. Compare each with the "
     "words of the task and with what the code really does, using an expected value worked out "
     "from the task by hand. Fix the true ones together now, leave the rest, then go on with "
     "your test.\n\n"

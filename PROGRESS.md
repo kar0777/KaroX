@@ -2832,3 +2832,11 @@ By the rule of D-021 (no measurable gain: removed), with what decided it:
   memory; that this was the cause there is not proven.
 - Four full runs on a busy PC failed in 7, 1, 1 (stopped, memory short) and 2 tests, other ones each time. Apart from the browser one they were tests that guessed at seconds or took the user's own switch to
   another window for KaroX's; the last run (4 parts) is clean: 2,229 tests, 0 failed, 333 s.
+
+## 2026-12-25: the early read runs in the background (dev41, branch finalcheck)
+- First pages of mem1 (KaroX with its memory back): its own work ends after 438, 634 and 783 s, then 420-850 s of reading, looking and repair follow; the read alone takes about 240 s, once it
+  used up its 420 s without an answer. The reads are worth it: on the calendar it named an event drawn in all seven days while it is dragged, which my checks had missed.
+- `--fresh-early` asks when the agent begins to test, as in dev37, but no longer stops it: the claims come between two steps once they are there; an answer still out at the end is waited for.
+- Computed from 21 finished runs (bench mem1, simbg.py): 0.83 of the time as an upper bound, 0.72 on the three dev39 pages. Not measured. The free lane answers one request at a time, so there it
+  cannot show in the clock.
+- The files as the reader saw them are now always kept in the session folder, not only when something was claimed.

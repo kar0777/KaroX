@@ -445,7 +445,8 @@ def _add_session_args(p: argparse.ArgumentParser, settings: dict[str, Any] | Non
         "--fresh-early",
         action="store_true",
         help="with --fresh-read and --fresh-look: ask as soon as the agent has written its "
-        "first version and begins to test it, not when it is about to finish (experimental)",
+        "first version and begins to test it, not when it is about to finish; it goes on "
+        "testing until the answers come (experimental)",
     )
     p.add_argument(
         "--final-check",
