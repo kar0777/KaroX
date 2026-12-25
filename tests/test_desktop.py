@@ -293,8 +293,8 @@ def test_a_real_app_is_used_in_the_background(tmp_path):
             assert stale.is_error
             assert "look again" in stale.content
             now = foreground()
-            # nothing was brought to the front (a window title says what was, if anything)
-            assert now == before, (win.title_of(before), win.title_of(now))
+            # the app was not brought to the front (the user may have gone to another window)
+            assert now == before or win.title_of(now) != title
             closed = await call(action="close")
             assert "is closed" in closed.content
         finally:

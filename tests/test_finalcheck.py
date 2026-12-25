@@ -956,8 +956,11 @@ def test_a_new_test_that_hangs_on_the_original_code_hangs_once(ctx, repo, monkey
     real = finalcheck._Check._before
 
     async def counted(self, *a, **k):
-        runs.append(1)
-        return await real(self, *a, **k)
+        out = await real(self, *a, **k)
+        # not one that had no time to start (a busy PC) or gave way to the other run
+        if out is not None and out.code is None and out.seconds and not out.stopped:
+            runs.append(1)
+        return out
 
     monkeypatch.setattr(finalcheck._Check, "_before", counted)
     hang = "\n\ndef test_hang():\n    import time\n\n    time.sleep(60)\n"

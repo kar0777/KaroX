@@ -2818,3 +2818,17 @@ By the rule of D-021 (no measurable gain: removed), with what decided it:
 - Three tests failed only on a busy PC. Two had guessed at seconds. The third led to a real gap: a process ran on when `taskkill` did not answer within
   its 15 s (shown by a test; that this was the cause in that run is likely, not proven).
 - early1 compares dev36 and dev37; none of this is in it.
+
+## 2026-12-25: KaroX forgot its own thinking on some servers (dev39, branch finalcheck)
+- Found in the logs of the desktop runs: KaroX planned a page in full before `ls` and once more before `write`; Claude Code plans once. After a step of 25,915 output tokens the next input
+  was 116 tokens longer. FreeInference sends the thinking as `reasoning` and reads only `reasoning_content`; KaroX answered with the name it had been sent, and the server dropped it silently.
+- Share of the thinking that shows up in the next input: `reasoning` 0.02-0.03 (391 steps of desk4, desk7, desk9, early1), `reasoning_content` 0.97-1.02 (nine sets of hard12 lanes: these
+  results stand). Asked to recall a number it had chosen in its thinking, the model gave the right one with the new code and invented another with the old.
+- Both names are sent now (`openai_chat.to_wire`); a name answered with a 400 is left out for the session (`no_reasoning_content`, `no_reasoning`). OpenRouter counts it once.
+- Consequence: desk4 to early1 (looks, checks, "twice the time of Claude Code") compared a KaroX without memory of its plan. early1 ended NO-GO by the checks (at best 125 of 132, time 0.80)
+  and says little for the same reason. bench data/prereg/mem1.md measures dev39 against dev36 and Claude Code.
+- To check on every new lane: input growth from one step to the next against the thinking of that step (bench desktop/probe/mem/carry2.py).
+- dev40: `kill_tree` ends the process itself also when `taskkill` answers with an error at once (it saw only the missing answer). Found while a test left its browser running on a PC short of
+  memory; that this was the cause there is not proven.
+- Four full runs on a busy PC failed in 7, 1, 1 (stopped, memory short) and 2 tests, other ones each time. Apart from the browser one they were tests that guessed at seconds or took the user's own switch to
+  another window for KaroX's; the last run (4 parts) is clean: 2,229 tests, 0 failed, 333 s.

@@ -1,9 +1,9 @@
 """OpenAI-compatible Chat Completions provider (streaming, tool calls, usage).
 
 Works with OpenAI, DeepSeek, OpenRouter, LiteLLM gateways, vLLM, llama.cpp and the
-Gemini OpenAI-compatible endpoint. Round-trips what such servers need back:
-``reasoning_content`` (DeepSeek thinking + tools) and ``extra_content`` on tool calls
-(Gemini ``thought_signature``).
+Gemini OpenAI-compatible endpoint. Round-trips what such servers need back: the model's
+thinking (``reasoning_content`` or ``reasoning``, see ``to_wire``) and ``extra_content``
+on tool calls (Gemini ``thought_signature``).
 """
 
 from __future__ import annotations
@@ -31,6 +31,8 @@ from karox6.providers.base import (
 from karox6.providers.leaked_calls import recover_leaked_calls
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     import httpx
 
 _REASONING_FIELDS = ("reasoning_content", "reasoning", "reasoning_text")
@@ -71,6 +73,7 @@ _QUIRKS = (
     ("no_temperature", "temperature"),
     ("no_stream_options", "stream_options"),
     ("no_reasoning_effort", "reasoning_effort"),
+    ("no_reasoning_content", "reasoning_content"),  # on the messages of the history
     ("no_thinking", "thinking"),
     ("no_reasoning", "reasoning"),
 )
@@ -151,7 +154,10 @@ class OpenAIChatProvider:
         messages: list[dict[str, Any]] = []
         if request.system:
             messages.append({"role": "system", "content": request.system})
-        messages.extend(to_wire(m) for m in request.messages)
+        refused = {"reasoning_content"} if "no_reasoning_content" in self.quirks else set()
+        if "no_reasoning" in self.quirks and not _openrouter_api(self.base_url):
+            refused.add("reasoning")  # (on OpenRouter that is the effort parameter)
+        messages.extend(to_wire(m, refused) for m in request.messages)
         body: dict[str, Any] = {"model": request.model, "messages": messages}
         if request.tools:
             body["tools"] = [
@@ -282,7 +288,12 @@ class OpenAIChatProvider:
         return response
 
 
-def to_wire(m: Message) -> dict[str, Any]:
+def to_wire(m: Message, refused: Collection[str] = ()) -> dict[str, Any]:
+    """One message as the API takes it. The thinking goes back under both common names: a
+    server drops the one it does not read without a word (vLLM read only ``reasoning`` for
+    a while, SGLang reads only ``reasoning_content``, and a gateway may send one name and
+    read the other), and the model would then plan anew at every step. ``refused`` are the
+    names this server answered with an error."""
     if m.role == "tool":
         return {"role": "tool", "tool_call_id": m.tool_call_id or "", "content": m.content}
     if m.role == "assistant":
@@ -304,7 +315,10 @@ def to_wire(m: Message) -> dict[str, Any]:
                     wire["extra_content"] = call.extra["extra_content"]
                 out["tool_calls"].append(wire)
         if m.reasoning:
-            out[str(m.extra.get("reasoning_field") or "reasoning_content")] = m.reasoning
+            used = str(m.extra.get("reasoning_field") or "reasoning_content")
+            for name in (used, "reasoning_content", "reasoning"):
+                if name not in refused:
+                    out[name] = m.reasoning
         return out
     if m.images:
         parts: list[dict[str, Any]] = [{"type": "text", "text": m.content}] if m.content else []

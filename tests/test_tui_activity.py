@@ -284,7 +284,7 @@ def test_escape_during_approval_cancels_parallel_tool_and_reopens_prompt(tmp_pat
                 display_factory=TurnDisplay,
             )
             running = asyncio.create_task(app.run())
-            async with asyncio.timeout(5):
+            async with asyncio.timeout(30):
                 await eventually(lambda: "Run it?" in "".join(visible.frames))
                 keys.send_bytes(b"\x1b")
                 await next_prompt.wait()

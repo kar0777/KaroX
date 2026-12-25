@@ -238,19 +238,64 @@ def test_dialects_of_openai_compatible_servers(name):
     assert reply.message.extra.get("reasoning_field") == field
 
 
-def test_reasoning_goes_back_in_the_field_the_server_used():
+def thinking_history(field="reasoning"):
     turn = Message(
         "assistant",
         "",
         tool_calls=[ToolCall("c1", "read", "{}")],
         reasoning="why",
-        extra={"reasoning_field": "reasoning"},
+        extra={"reasoning_field": field} if field != "reasoning_content" else {},
     )
     history = [Message("user", "hi"), turn, Message("tool", "result", tool_call_id="c1")]
-    _, bodies, _ = serve([OK], ModelRequest("m", "sys", history))
+    return ModelRequest("m", "sys", history)
+
+
+@pytest.mark.parametrize("field", ["reasoning", "reasoning_content", "reasoning_text"])
+def test_reasoning_goes_back_under_every_name_a_server_may_read(field):
+    """A server may send its thinking as ``reasoning`` and read only ``reasoning_content``
+    (or the reverse): it drops the other name without a word, and the model starts every
+    step having forgotten its plan."""
+    _, bodies, _ = serve([OK], thinking_history(field))
     assistant = bodies[0]["messages"][2]
-    assert assistant["reasoning"] == "why"
-    assert "reasoning_content" not in assistant
+    assert {assistant[name] for name in ("reasoning_content", "reasoning", field)} == {"why"}
+
+
+@pytest.mark.parametrize(
+    ("refused", "kept", "text"),
+    [
+        (
+            "reasoning_content",
+            "reasoning",
+            "messages.2.assistant.reasoning_content: property "
+            "'messages.2.assistant.reasoning_content' is unsupported",  # Cerebras
+        ),
+        (
+            "reasoning_content",
+            "reasoning",
+            "'messages.2' : for 'role:assistant' the following must be satisfied"
+            "[('messages.2' : property 'reasoning_content' is unsupported)]",  # Groq
+        ),
+        (
+            "reasoning",
+            "reasoning_content",
+            "body.messages.2.assistant.reasoning: Extra inputs are not permitted",
+        ),
+    ],
+)
+def test_a_refused_reasoning_name_is_left_out_and_the_other_kept(refused, kept, text):
+    reply, bodies, _ = serve([(400, text), OK], thinking_history(), calls=2)
+    assert not isinstance(reply, ProviderError)
+    assert len(bodies) == 3  # one refusal, then never again
+    for body in bodies[1:]:
+        assert body["messages"][2][kept] == "why"
+        assert refused not in body["messages"][2]
+
+
+def test_a_server_that_refuses_both_reasoning_names_still_answers():
+    refusals = [(400, f"property '{n}' is unsupported") for n in ("reasoning_content", "reasoning")]
+    reply, bodies, _ = serve([*refusals, OK], thinking_history())
+    assert not isinstance(reply, ProviderError)
+    assert not {"reasoning", "reasoning_content"} & set(bodies[-1]["messages"][2])
 
 
 # -- Anthropic: where the cache breakpoints sit ---------------------------------------

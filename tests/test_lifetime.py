@@ -137,11 +137,15 @@ def test_commands_run_below_normal_priority_unless_asked(monkeypatch, tmp_path: 
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="taskkill is Windows'")
-def test_a_process_ends_even_if_taskkill_does_not_answer(monkeypatch):
-    """On a busy PC taskkill took longer than its time, and the process ran on."""
+@pytest.mark.parametrize("answer", ["none in time", "an error"])
+def test_a_process_ends_even_if_taskkill_fails(monkeypatch, answer):
+    """On a busy PC taskkill took longer than its time, or could not run at all (no memory
+    left): the process ran on."""
     child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
 
     def stuck(*_args, **_kwargs):
+        if answer == "an error":
+            return subprocess.CompletedProcess("taskkill", 0xC0000142, b"", b"")
         raise subprocess.TimeoutExpired("taskkill", 15)
 
     try:

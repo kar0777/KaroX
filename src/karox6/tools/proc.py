@@ -254,15 +254,18 @@ def kill_tree(pid: int) -> None:
     """Kill a process and all of its descendants (best effort, all platforms)."""
     if sys.platform == "win32":
         try:
-            subprocess.run(
+            code = subprocess.run(
                 ["taskkill", "/F", "/T", "/PID", str(pid)],
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 timeout=15,
                 check=False,
-            )
+            ).returncode
         except (OSError, subprocess.SubprocessError):
-            # No answer in time (a busy PC): end at least the process itself.
+            code = 1  # no answer in time (a busy PC)
+        if code not in (0, 128):  # 128: there is no such process any more
+            # taskkill failed (it may not even start when memory is short): end at least
+            # the process itself.
             with contextlib.suppress(OSError):
                 os.kill(pid, signal.SIGTERM)
         return

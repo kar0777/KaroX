@@ -90,3 +90,8 @@ are marked **[user]** and are not revisited without asking the user.
   copies or unreachable git objects"): on the 8 dev tasks both arms ran, 7/8 vs 5/8 solved
   with 10% fewer LLM calls and 18% fewer input tokens. H1 (fix the cause everywhere)
   rejected: no score gain, +31% calls on its first 4 tasks.
+- **D-029** [user, 2026-12-25] Check the provider before KaroX. No conclusion "KaroX is worse", no feature built on such a
+  result and no long run until it is shown for that lane that the model gets everything KaroX sends: its own thinking
+  (bench `desktop/lane_check.py`, share near 1.0), tool results, pictures, effort and output limit. A 200 answer proves
+  nothing, servers drop unknown fields silently. Reason: on FreeInference KaroX forgot its plan at every step (fixed in
+  dev39), and dev29 to dev37 were tuned on such runs. If the lane is at fault: repair the connection, measure again, then judge.

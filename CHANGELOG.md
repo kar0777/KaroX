@@ -17,8 +17,9 @@
 - Desktop: a purchase is asked about once per action; the time limit no longer counts the time the user takes to answer; an action that closes the window is no error; a click in a list row presses the button in it.
 - Sessions: a line torn by a crash costs only itself; a picture attached after a compaction could overwrite an earlier one; tool results are placed right after their calls; `compact_at_tokens` no longer exceeds what the model takes; `/resume` names forks and sessions that began with a picture.
 - Providers: thinking or reasoning cut off before its signature is not sent back (the next request was refused); tool arguments that are no JSON object, and an empty Gemini turn, no longer make the next request fail; a stream ends with its last event even if the connection stays open.
+- Providers: on servers that send the model's thinking under one name and read it under another (`reasoning`, `reasoning_content`), the thinking never came back to the model, so it planned the work anew at every step. It is now sent under both names; a name the server refuses is left out.
 - Chat: Ctrl+O in a session of over 20,000 lines garbled the text; `/models` stayed empty after a wrong key was replaced; a message ending in a backslash lost it; a long paste sent while the agent works shows as its placeholder; a line starting with inline code in three backticks no longer turns the rest of the answer into code.
-- Windows: a command or browser that was stopped while the PC was very busy could run on (`taskkill` did not answer in time).
+- Windows: a command or browser that was stopped while the PC was very busy could run on (`taskkill` did not answer in time, or could not start).
 - Setup: a profile that names a key variable (`api_key_env`) keeps using it.
 - MCP: closing does not wait for a server that hangs; a failed Tailscale sign-in says why at once; unusable redirect addresses are refused.
 
