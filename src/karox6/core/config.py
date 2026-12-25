@@ -45,6 +45,7 @@ class SessionConfig:
     fresh_read: bool = False  # a fresh read of newly built files before finishing (A/B)
     fresh_look: bool = False  # the same with pictures of a newly built page (A/B)
     fresh_early: bool = False  # both as soon as the agent begins to test, not at the end (A/B)
+    page_tests: bool = False  # the browser tool runs a file of page tests again and again (A/B)
     progress_guard: bool = True  # wrap-up notice after prolonged steps without progress
     retry: RetryPolicy = field(default_factory=RetryPolicy)
 

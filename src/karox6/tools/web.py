@@ -69,8 +69,16 @@ ACTIONS = (
     "hide",
     "close",
 )
+PAGE_TESTS_NOTE = (
+    " test url=... code=... runs a file of page tests: test('name', async ({ page }) => "
+    "{...}) and expect() as in Playwright (page.click, fill, keyboard.press, mouse, "
+    "dragAndDrop, locator, getByText, getByRole, evaluate, reload, setViewportSize, "
+    "on('dialog'); expect.soft, toHaveText, toBeCloseTo, ...). Each test gets the page "
+    "freshly opened with empty storage. Only failures come back; the file is kept, and "
+    "action=test alone runs it again."
+)
 # Not single page actions: they do not go into a list of steps.
-_NOT_STEPS = ("steps", "show", "hide", "close")
+_NOT_STEPS = ("steps", "show", "hide", "close", "test")
 _REF = re.compile(r"^(f\d+)?e\d+$")
 # Buttons whose click may spend money or commit to something: asked first.
 _PAYMENT = re.compile(
@@ -165,7 +173,20 @@ class BrowserTool:
     }
     read_only = False
 
-    def __init__(self, executable: str, home: Path) -> None:
+    def __init__(self, executable: str, home: Path, *, page_tests: bool = False) -> None:
+        self.page_tests = page_tests
+        self.actions: tuple[str, ...] = ACTIONS
+        if page_tests:  # --page-tests (A/B)
+            self.actions = (*ACTIONS, "test")
+            self.description += PAGE_TESTS_NOTE
+            known = {**self.parameters["properties"]}
+            known["action"] = {"type": "string", "enum": list(self.actions)}
+            known["code"] = {
+                "type": "string",
+                "description": known["code"]["description"] + "; test: the test file",
+            }
+            self.parameters = {**self.parameters, "properties": known}
+        self._tested = ""  # the page of the last test action
         downloads = Path(os.environ.get("KAROX_DOWNLOADS") or Path.home() / "Downloads")
         self.chrome = Chrome(executable, home / "browser" / "profile", downloads)
         self._lock: asyncio.Lock | None = None
@@ -235,6 +256,8 @@ class BrowserTool:
             return await self._page(tab, said, full_page=True)
         if action == "steps":
             return await self._steps(args, ctx)
+        if action == "test" and self.page_tests:
+            return await self._test(args, ctx)
         tab = await chrome.tab()
         if tab.dialog is not None and action not in ("dialog", "tabs", "tab"):
             return ToolResult(
@@ -359,7 +382,7 @@ class BrowserTool:
             return await self._page(tab, "Answered the dialog.")
         if action == "upload":
             return await self._upload(tab, args, ctx)
-        return _error(f"unknown action {action!r}; one of: {', '.join(ACTIONS)}")
+        return _error(f"unknown action {action!r}; one of: {', '.join(self.actions)}")
 
     # -- actions ---------------------------------------------------------------------
 
@@ -429,30 +452,42 @@ class BrowserTool:
             body + (MADE_EVENTS_NOTE if made_events else ""), is_error=failed, meta=meta
         )
 
+    async def _test(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        """Run the session's file of page tests; ``code`` replaces the file."""
+        from karox6.browser.page_tests import PageTests
+
+        url = _address(args.get("url") or self._tested, ctx)
+        if isinstance(url, ToolResult):
+            return url
+        if not _on_this_computer(url):
+            return _error("tests act without asking: they run on local pages only")
+        file = ctx.session_dir / "page.test.js"
+        code = str(args.get("code") or "")
+        if code.strip():
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text(code, encoding="utf-8", newline="\n")
+            ctx.files.record_read(file)
+        elif not file.is_file():
+            return _error("test needs code= (the test file) the first time")
+        first = not self._tested or bool(code.strip())
+        self._tested = url
+
+        def allowed(address: str) -> bool:
+            return _on_this_computer(address) and _local_allowed(address, ctx)
+
+        report = await PageTests(self.chrome, url, file.read_text("utf-8"), allowed).run()
+        text = report.text()
+        if first:
+            text += (
+                f"\nThe tests are in {file.as_posix()}: change them there with edit, and run "
+                "them again with action=test alone after every change of the page."
+            )
+        return ToolResult(text, meta={"page_tests": report.ok, "seconds": report.seconds})
+
     async def _open(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        raw = str(args.get("url") or "").strip()
-        if not raw:
-            return _error("open needs url=")
-        url = raw
-        # Two letters at least: "C:" starts a Windows path, not a scheme. Digits after the
-        # colon are a port: localhost:3000.
-        scheme = re.match(r"^([a-z][a-z0-9+.-]+):(?!\d+(?:[/?#]|$))", raw, re.IGNORECASE)
-        if scheme and scheme.group(1).lower() == "file":
-            parts = urlsplit(raw)
-            if parts.netloc not in ("", "localhost"):
-                # \\host\share: another computer, which also gets the user's login
-                return _error("open takes files on this computer, not on a network share")
-            # outside the allowed root: refused like read
-            url = ctx.resolve(url2pathname(parts.path)).resolve().as_uri()
-            url += re.sub(r"^[^?#]*", "", raw)
-        elif scheme and scheme.group(1).lower() not in ("http", "https", "about"):
-            return _error(f"open takes http(s) addresses and files, not {scheme.group(1)}:")
-        if not scheme:
-            path = ctx.resolve(raw.split("#")[0].split("?")[0])
-            if path.is_file():
-                url = path.resolve().as_uri() + raw[len(raw.split("#")[0].split("?")[0]) :]
-            else:
-                url = ("http://" if _local_host(raw) else "https://") + raw
+        url = _address(args.get("url"), ctx)
+        if isinstance(url, ToolResult):
+            return url
         chrome = self.chrome
         if args.get("new_tab"):
             tab = await chrome.new_tab("about:blank")
@@ -990,6 +1025,42 @@ _SUBMITTER = """(() => {
     'button:not([type]), button[type=submit], input[type=submit], input[type=image]');
   return button ? window.__karox.describe(button) : '';
 })()"""
+
+
+def _address(wanted: Any, ctx: ToolContext) -> str | ToolResult:
+    """The full address of ``url=``: a web address, a local server or a file."""
+    raw = str(wanted or "").strip()
+    if not raw:
+        return _error("url= is missing")
+    url = raw
+    # Two letters at least: "C:" starts a Windows path, not a scheme. Digits after the
+    # colon are a port: localhost:3000.
+    scheme = re.match(r"^([a-z][a-z0-9+.-]+):(?!\d+(?:[/?#]|$))", raw, re.IGNORECASE)
+    if scheme and scheme.group(1).lower() == "file":
+        parts = urlsplit(raw)
+        if parts.netloc not in ("", "localhost"):
+            # \\host\share: another computer, which also gets the user's login
+            return _error("open takes files on this computer, not on a network share")
+        # outside the allowed root: refused like read
+        url = ctx.resolve(url2pathname(parts.path)).resolve().as_uri()
+        url += re.sub(r"^[^?#]*", "", raw)
+    elif scheme and scheme.group(1).lower() not in ("http", "https", "about"):
+        return _error(f"open takes http(s) addresses and files, not {scheme.group(1)}:")
+    if not scheme:
+        path = ctx.resolve(raw.split("#")[0].split("?")[0])
+        if path.is_file():
+            url = path.resolve().as_uri() + raw[len(raw.split("#")[0].split("?")[0]) :]
+        else:
+            url = ("http://" if _local_host(raw) else "https://") + raw
+    return url
+
+
+def _on_this_computer(url: str) -> bool:
+    parts = urlsplit(url)
+    if parts.scheme in ("file", "about"):
+        return True
+    host = parts.hostname or ""
+    return host in ("localhost", "127.0.0.1", "::1") or host.endswith(".localhost")
 
 
 def _local_allowed(url: str, ctx: ToolContext) -> bool:

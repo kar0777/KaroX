@@ -15,7 +15,11 @@ from karox6.tools.todo import TodoTool
 
 
 def build_tools(
-    shell: ShellInfo, *, apply_patch: bool = False, home: Path | None = None
+    shell: ShellInfo,
+    *,
+    apply_patch: bool = False,
+    home: Path | None = None,
+    page_tests: bool = False,
 ) -> list[Tool]:
     tools: list[Tool] = [
         ShellTool(shell),
@@ -41,7 +45,7 @@ def build_tools(
         from karox6.tools.web import BrowserTool
 
         tools.append(PageScreenshotTool(browser))
-        tools.append(BrowserTool(browser, home or default_home()))
+        tools.append(BrowserTool(browser, home or default_home(), page_tests=page_tests))
     if sys.platform == "win32" and os.environ.get("KAROX_DESKTOP", "").strip() != "0":
         from karox6.tools.desktop import DesktopTool
 

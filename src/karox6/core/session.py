@@ -49,7 +49,12 @@ from karox6.core.messages import (
     Usage,
     image_note,
 )
-from karox6.core.prompt import FINAL_CHECK_PROMPT, build_system_prompt
+from karox6.core.prompt import (
+    BASE_PROMPT,
+    FINAL_CHECK_PROMPT,
+    build_system_prompt,
+    with_page_tests,
+)
 from karox6.core.snapshot import write_snapshot
 from karox6.core.store import (
     CANCELLED_RESULT,
@@ -150,7 +155,12 @@ class Session:
             *(
                 tools
                 if tools is not None
-                else build_tools(self.shell, apply_patch=config.apply_patch, home=config.home)
+                else build_tools(
+                    self.shell,
+                    apply_patch=config.apply_patch,
+                    home=config.home,
+                    page_tests=config.page_tests,
+                )
             ),
             *(extra_tools or []),
         ]
@@ -209,6 +219,8 @@ class Session:
         base = config.system_prompt
         if base is None and "final_check" in self._tool_map:
             base = FINAL_CHECK_PROMPT
+        if config.page_tests and config.system_prompt is None and "browser" in self._tool_map:
+            base = with_page_tests(base or BASE_PROMPT)
         self.system_prompt = build_system_prompt(
             self.workspace, self.shell, base=base, append=append
         )

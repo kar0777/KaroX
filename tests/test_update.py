@@ -385,7 +385,7 @@ def test_remote_head_reads_the_version_of_a_non_github_repo(tmp_path: Path) -> N
     _git(repo, "add", "-A")
     _git(repo, "commit", "-q", "-m", "init")
     head = _git(repo, "rev-parse", "HEAD").strip()
-    version, commit = update.remote_head(update.Source(str(repo), "karox6/main"))
+    version, commit = update.remote_head(update.Source(str(repo), "karox6/main"), timeout=60)
     assert (version, commit) == ("9.9.dev1", head)
 
 

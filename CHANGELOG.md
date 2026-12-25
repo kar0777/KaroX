@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `--page-tests` (experimental, off by default): the `browser` tool runs a file of tests for a page being built. The model writes them once in Playwright's words (no Playwright or Node needed), KaroX runs them with real mouse and key events, three at a time, and only failures come back.
+
 ### Removed
 
 - Experimental options that did not prove themselves on the benchmark: `--review`, `--finish-gate`, `--wrap-up-steps`, `--deadline-notice`, `--command-wait-cap`, `--copy-notes`, `--code-mode`, `--baseline-check`, `--test-watch`. All were off by default. A `config.toml` that still sets one of them works as before; the setting is skipped.

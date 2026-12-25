@@ -455,6 +455,12 @@ def _add_session_args(p: argparse.ArgumentParser, settings: dict[str, Any] | Non
         "related tests in one call (experimental, pytest)",
     )
     p.add_argument(
+        "--page-tests",
+        action="store_true",
+        help="browser action=test: a file of tests for a page being built, kept and run "
+        "again after every change (experimental)",
+    )
+    p.add_argument(
         "--progress-guard",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -1183,6 +1189,7 @@ def _session_config(
         skills=_skills_on(args),
         hooks=_hooks_on(args),
         final_check=args.final_check,
+        page_tests=args.page_tests,
     )
 
 

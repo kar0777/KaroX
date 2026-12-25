@@ -18,6 +18,7 @@ import sys
 import tempfile
 import time
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -105,6 +106,7 @@ class Chrome:
         self.temporary_profile: Path | None = None
         self._download_names: dict[str, str] = {}
         self._tasks: set[asyncio.Future[Any]] = set()
+        self.bindings: dict[str, Callable[[str], None]] = {}  # session -> who its page calls
         self._worlds: dict[str, int] = {}  # session -> KaroX's world in its top frame
         self._top_frames: dict[str, str] = {}  # session -> its top frame id
 
@@ -262,9 +264,13 @@ class Chrome:
         assert self.current is not None
         return self.tabs[self.current]
 
-    async def new_tab(self, url: str) -> Tab:
+    async def new_tab(self, url: str, *, context: str = "") -> Tab:
+        """``context``: a browser context of its own (its cookies and storage)."""
         assert self.cdp is not None
-        made = await self.cdp.send("Target.createTarget", {"url": url, "background": True})
+        params = {"url": url, "background": True}
+        if context:
+            params["browserContextId"] = context
+        made = await self.cdp.send("Target.createTarget", params)
         target = made["targetId"]
         self.pages.setdefault(target, PageInfo(target, url))
         return await self.switch(target)
@@ -306,7 +312,7 @@ class Chrome:
 
     # -- events ----------------------------------------------------------------------
 
-    def _spawn(self, work: Any) -> None:
+    def spawn(self, work: Any) -> None:
         task = asyncio.ensure_future(work)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
@@ -352,7 +358,7 @@ class Chrome:
                 )
                 owner.frames[frame.session] = frame
                 owner.frames_changed = time.monotonic()
-                self._spawn(self._set_up(frame.session))
+                self.spawn(self._set_up(frame.session))
             return
         if method == "Target.detachedFromTarget":
             owner = self._tab_of(params.get("sessionId"))
@@ -388,6 +394,10 @@ class Chrome:
                 self.notes.append(f"downloaded: {self.downloads / name}")
             elif state == "canceled":
                 self.notes.append(f"download canceled: {name}")
+            return
+        if method == "Runtime.bindingCalled":
+            if session in self.bindings:
+                self.bindings[session](str(params.get("payload", "")))
             return
         if method == "Runtime.executionContextCreated" and session:
             context = params.get("context") or {}
@@ -425,7 +435,7 @@ class Chrome:
             message = str(params.get("message", ""))[:300]
             if kind in ("alert", "beforeunload"):
                 tab.notes.append(f"the page showed {kind} {message!r} (accepted)")
-                self._spawn(self.answer_dialog(tab, accept=True, session=session))
+                self.spawn(self.answer_dialog(tab, accept=True, session=session))
             else:
                 tab.dialog = {"type": kind, "message": message, "session": session}
         elif method == "Input.dragIntercepted":
