@@ -18,8 +18,6 @@ if TYPE_CHECKING:
     from karox6.tools.files import FileTracker
     from karox6.tools.jobs import JobManager
     from karox6.tools.shell import ShellInfo
-    from karox6.tools.testclock import TestClock
-    from karox6.tools.testwatch import PytestWatch
 
 
 @dataclass(slots=True)
@@ -58,15 +56,8 @@ class ToolContext:
     emit: Callable[[Event], None] = lambda _event: None
     env: dict[str, str] = field(default_factory=dict)
     deadline: float | None = None  # time.monotonic() at which the run's time limit ends
-    copy_notes: bool = False  # edit lists other copies of the code it replaced
-    command_wait_cap_s: int | None = None  # foreground commands become jobs after this
-    reported_copies: set[str] = field(default_factory=set)  # places already listed
-    baseline: Baseline | None = None  # failing tests re-run on the original code
     original: Baseline | None = None  # the code as the session found it (final_check)
     broad_runs: BroadRuns | None = None  # answers broad test runs with final_check
-    test_watch: PytestWatch | None = None  # which test a pytest run is in
-    test_clock: TestClock | None = None  # how long test commands take
-    syntax_check: bool = False  # edits say when they break a file's syntax
 
     def wait_cap_s(self, wanted_s: float) -> float:
         """``wanted_s`` cut to the time left in the run (never longer than asked)."""
@@ -210,3 +201,12 @@ def _coerce(val: Any, spec: dict[str, Any]) -> tuple[Any, bool]:
                 return val, False
             return (parsed, True) if isinstance(parsed, expected) else (val, False)
     return val, False
+
+
+def split_keys(combo: str) -> tuple[list[str], str]:
+    """The modifiers and the key of "Enter", "Control+S", "+" or "Control++"."""
+    combo = combo.replace(" ", "") or combo
+    if combo.endswith("+"):
+        return [part for part in combo[:-1].split("+") if part], "+"
+    *mods, key = [part for part in combo.split("+") if part] or [""]
+    return mods, key

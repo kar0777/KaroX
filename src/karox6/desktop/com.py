@@ -72,10 +72,6 @@ class VARIANT(ctypes.Structure):
     ]
 
 
-class RECT(ctypes.Structure):
-    _fields_ = [("left", w.LONG), ("top", w.LONG), ("right", w.LONG), ("bottom", w.LONG)]
-
-
 @cache
 def _prototype(argtypes: tuple[Any, ...]) -> Any:
     return ctypes.WINFUNCTYPE(ctypes.HRESULT, ctypes.c_void_p, *argtypes)
@@ -104,12 +100,6 @@ class Com:
         types = types or (ctypes.c_void_p,) * len(args)
         self.call(index, *args, ctypes.byref(out), types=(*types, ctypes.c_void_p))
         return Com(out.value) if out.value else None
-
-    def query(self, iid: GUID) -> Com | None:
-        try:
-            return self.get(0, ctypes.byref(iid))
-        except OSError:
-            return None
 
     def release(self) -> None:
         if self.ptr:
@@ -145,7 +135,8 @@ def create(clsid: str, iid: str) -> Com:
 
 def bstr(text: str) -> int:
     """A real BSTR (length-prefixed), for methods that marshal it to another process."""
-    return int(oleaut32.SysAllocStringLen(text, len(text)) or 0)
+    units = len(text.encode("utf-16-le", "surrogatepass")) // 2  # an emoji takes two
+    return int(oleaut32.SysAllocStringLen(text, units) or 0)
 
 
 def free_bstr(value: int) -> None:

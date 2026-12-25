@@ -390,7 +390,6 @@ def test_http_transport(tmp_path):
             # carried on; a malformed one is not.
             old = await client.post(f"/mcp/{TOKEN}", json=ping, headers={"Mcp-Session-Id": "x"})
             assert old.status_code == 200
-            assert http.sessions["x"] == LATEST
             bad = await client.post(
                 f"/mcp/{TOKEN}", json=ping, headers={"Mcp-Session-Id": "x" * 129}
             )
@@ -529,7 +528,6 @@ def test_http_body_limits_and_session_cap(tmp_path, monkeypatch):
             status, headers, _ = await http.respond("POST", target, {}, init)
             assert status == 200
             sids.append(headers["Mcp-Session-Id"])
-        assert list(http.sessions) == sids[1:]
         for sid in sids:
             assert (await http.respond("DELETE", target, {"mcp-session-id": sid}, b""))[0] == 200
         assert list(http.ended) == sids[1:]  # ended ids are remembered up to the cap too
@@ -552,17 +550,14 @@ def test_http_session_survives_a_restart(tmp_path):
         status, _, body = await after.respond("POST", target, {"mcp-session-id": sid}, ping)
         assert status == 200
         assert json.loads(body)["result"] == {}
-        assert after.sessions == {sid: LATEST}
         wrong = "/mcp/wrong-token-xxxxxxxx"
         assert (await after.respond("POST", wrong, {"mcp-session-id": "s2"}, ping))[0] == 401
-        assert "s2" not in after.sessions
         # A session the client ended stays ended, also one from before the restart.
         for ended in (sid, "from-the-old-process"):
             headers = {"mcp-session-id": ended}
             assert (await after.respond("DELETE", target, headers, b""))[0] == 200
             assert (await after.respond("POST", target, headers, ping))[0] == 404
             assert (await after.respond("DELETE", target, headers, b""))[0] == 404
-        assert after.sessions == {}
         bad = {"mcp-session-id": "has space"}
         assert (await after.respond("POST", target, bad, ping))[0] == 404
 
@@ -853,5 +848,31 @@ def test_replies_mask_secrets(tmp_path):
         said = await call(plain, "initialize", {"protocolVersion": LATEST})
         assert "secret removed" not in said["result"]["instructions"]
         await manager.shutdown()
+
+    asyncio.run(go())
+
+
+def test_cancelling_the_stdio_server_ends_its_open_requests():
+    """SIGTERM during a long poll: the request must not go on and write to a closed pipe."""
+    ended = []
+
+    class Slow:
+        async def handle(self, message, peer=""):
+            try:
+                await asyncio.sleep(30)
+            finally:
+                ended.append(message["id"])
+
+    async def lines():
+        yield b'{"id": 1}'
+        await asyncio.sleep(30)
+
+    async def go():
+        task = asyncio.create_task(serve_lines(Slow(), lines(), print))
+        await asyncio.sleep(0.05)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert ended == [1]
 
     asyncio.run(go())

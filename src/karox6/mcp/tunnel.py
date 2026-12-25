@@ -159,9 +159,9 @@ def open_tailscale(
         return isinstance(routes, dict) and routes.get(path) == {"Proxy": target}
 
     def still_usable(now: dict[str, Any]) -> bool:
-        if path == "/":
-            return usable(now, host, port, target, public=public)
-        return mount_free(now, host, path, target, public=public)
+        if usable(now, host, port, target, public=public):
+            return True  # also when the site beside our path is gone (`serve reset`)
+        return path != "/" and mount_free(now, host, path, target, public=public)
 
     # stop and keep run in threads: once stop has run, a keep still in flight or a later
     # one must not put the route back.

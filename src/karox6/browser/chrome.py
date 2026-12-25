@@ -11,7 +11,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import os
 import re
 import shutil
 import subprocess
@@ -23,10 +22,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from karox6.browser.cdp import CDP, CDPError
+from karox6.browser.cdp import CDP, BrowserError, CDPError
 from karox6.browser.page_js import PAGE_JS
 from karox6.browser.ws import ConnectionClosed
 from karox6.lifetime import join_karox_job
+from karox6.tools.base import split_keys
 from karox6.tools.proc import kill_tree
 
 START_TIMEOUT_S = 20.0
@@ -35,10 +35,6 @@ LONG_POLL_S = 4.0  # a request open longer than this (a stream, a long poll) is 
 QUIET_MS = 250  # the page has not changed for this long: settled
 MOVING_S = 1.2  # loaded, no request, only motion left (a clock, a game): waited for this long
 WORLD = "karox"  # the isolated world KaroX's page helpers run in
-
-
-class BrowserError(Exception):
-    pass
 
 
 def _checked(reply: dict[str, Any]) -> dict[str, Any]:
@@ -56,6 +52,7 @@ class Tab:
     session: str
     inflight: dict[str, float] = field(default_factory=dict)
     console: deque[str] = field(default_factory=lambda: deque(maxlen=40))
+    console_total: int = 0  # messages so far, also those no longer kept
     dialog: dict[str, Any] | None = None
     notes: list[str] = field(default_factory=list)  # said once with the next result
     lines: list[str] | None = None  # the last snapshot, for diffs
@@ -77,7 +74,6 @@ class Frame:
 
     session: str
     target_id: str
-    url: str
     prefix: str
     parent_session: str
     parent_ref: str = ""
@@ -91,7 +87,6 @@ class PageInfo:
     target_id: str
     url: str = ""
     title: str = ""
-    opener: str = ""
 
 
 class Chrome:
@@ -133,7 +128,6 @@ class Chrome:
         try:
             await self._launch(profile, urls)
         except BrowserError:
-            await self.stop()
             if not _profile_busy(profile):
                 raise  # a broken browser, not a busy profile: say so
             # The profile is held by another browser (another KaroX): a throwaway one.
@@ -181,6 +175,13 @@ class Chrome:
             )
         except OSError as exc:
             raise BrowserError(f"cannot start the browser: {exc}") from exc
+        try:
+            await self._connect(self.process, port_file)
+        except BaseException:
+            await self.stop()  # no browser is left running without KaroX
+            raise
+
+    async def _connect(self, process: subprocess.Popen[bytes], port_file: Path) -> None:
         deadline = time.monotonic() + START_TIMEOUT_S
         endpoint = ""
         while time.monotonic() < deadline:
@@ -189,7 +190,7 @@ class Chrome:
                 if len(lines) >= 2:
                     endpoint = f"ws://127.0.0.1:{int(lines[0])}{lines[1]}"
                     break
-            if self.process.poll() is not None:
+            if process.poll() is not None:
                 raise BrowserError("the browser exited at start")
             await asyncio.sleep(0.05)
         if not endpoint:
@@ -275,17 +276,8 @@ class Chrome:
                 "Target.attachToTarget", {"targetId": target, "flatten": True}
             )
             session = attached["sessionId"]
-            tab = Tab(target, session)
-            self.tabs[target] = tab
-            for method in ("Page.enable", "Runtime.enable", "Network.enable"):
-                with contextlib.suppress(CDPError):
-                    await self.cdp.send(method, session=session)
-            with contextlib.suppress(CDPError):
-                await self.cdp.send(
-                    "Page.addScriptToEvaluateOnNewDocument",
-                    {"source": PAGE_JS, "worldName": WORLD},
-                    session=session,
-                )
+            known = self.pages.get(target)
+            self.tabs[target] = Tab(target, session, url=known.url if known else "")
             if self.headless:
                 with contextlib.suppress(CDPError):
                     version = await self.cdp.send("Browser.getVersion")
@@ -293,9 +285,7 @@ class Chrome:
                     await self.cdp.send(
                         "Network.setUserAgentOverride", {"userAgent": agent}, session=session
                     )
-            await self._auto_attach(session)
-            with contextlib.suppress(CDPError):
-                await self.cdp.send("Runtime.runIfWaitingForDebugger", session=session)
+            await self._set_up(session)
         self.current = target
         if not self.headless:
             with contextlib.suppress(CDPError):
@@ -304,7 +294,11 @@ class Chrome:
 
     async def close_tab(self, target: str) -> None:
         assert self.cdp is not None
-        await self.cdp.send("Target.closeTarget", {"targetId": target})
+        try:
+            await self.cdp.send("Target.closeTarget", {"targetId": target})
+        except CDPError:
+            if self.running:
+                raise  # else it was the last tab, and the browser went with it
         self.pages.pop(target, None)
         self.tabs.pop(target, None)
         if self.current == target:
@@ -317,30 +311,24 @@ class Chrome:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
-    async def _auto_attach(self, session: str) -> None:
-        """Frames of other sites in this page (or frame) attach as their own sessions."""
+    async def _set_up(self, session: str) -> None:
+        """What KaroX needs from the session of a page or of a frame. Frames of other
+        sites in it attach as their own sessions."""
         assert self.cdp is not None
-        with contextlib.suppress(CDPError):
-            await self.cdp.send(
-                "Target.setAutoAttach",
-                {"autoAttach": True, "waitForDebuggerOnStart": False, "flatten": True},
-                session=session,
-            )
-
-    async def _frame_ready(self, frame: Frame) -> None:
-        assert self.cdp is not None
-        for method in ("Runtime.enable", "Network.enable", "Page.enable"):
-            with contextlib.suppress(CDPError):
-                await self.cdp.send(method, session=frame.session)
-        with contextlib.suppress(CDPError):
-            await self.cdp.send(
+        attach = {"autoAttach": True, "waitForDebuggerOnStart": False, "flatten": True}
+        for method, params in (
+            ("Page.enable", None),
+            ("Runtime.enable", None),
+            ("Network.enable", None),
+            (
                 "Page.addScriptToEvaluateOnNewDocument",
                 {"source": PAGE_JS, "worldName": WORLD},
-                session=frame.session,
-            )
-        await self._auto_attach(frame.session)
-        with contextlib.suppress(CDPError):
-            await self.cdp.send("Runtime.runIfWaitingForDebugger", session=frame.session)
+            ),
+            ("Target.setAutoAttach", attach),
+            ("Runtime.runIfWaitingForDebugger", None),
+        ):
+            with contextlib.suppress(CDPError):
+                await self.cdp.send(method, params, session=session)
 
     def _tab_of(self, session: str | None) -> Tab | None:
         if not session:
@@ -359,13 +347,12 @@ class Chrome:
                 frame = Frame(
                     params.get("sessionId", ""),
                     info.get("targetId", ""),
-                    info.get("url", ""),
                     f"f{owner.frame_count}",
                     session,
                 )
                 owner.frames[frame.session] = frame
                 owner.frames_changed = time.monotonic()
-                self._spawn(self._frame_ready(frame))
+                self._spawn(self._set_up(frame.session))
             return
         if method == "Target.detachedFromTarget":
             owner = self._tab_of(params.get("sessionId"))
@@ -379,9 +366,7 @@ class Chrome:
             info = params.get("targetInfo") or {}
             target = info.get("targetId") or params.get("targetId", "")
             if method == "Target.targetCreated" and info.get("type") == "page":
-                self.pages[target] = PageInfo(
-                    target, info.get("url", ""), info.get("title", ""), info.get("openerId", "")
-                )
+                self.pages[target] = PageInfo(target, info.get("url", ""), info.get("title", ""))
                 if info.get("openerId"):
                     self.new_tabs.append(target)
             elif method == "Target.targetInfoChanged" and target in self.pages:
@@ -429,18 +414,18 @@ class Chrome:
             if params.get("type") in ("error", "assert", "warning"):
                 parts = [_remote_text(arg) for arg in params.get("args", [])]
                 kind = "warning" if params.get("type") == "warning" else "error"
-                tab.console.append(f"{kind}: {' '.join(parts)[:300]}")
+                self._said(tab, f"{kind}: {' '.join(parts)[:300]}")
         elif method == "Runtime.exceptionThrown":
             details = params.get("exceptionDetails") or {}
             exc = details.get("exception") or {}
             text = exc.get("description") or details.get("text") or "uncaught exception"
-            tab.console.append(f"uncaught: {str(text).splitlines()[0][:300]}")
+            self._said(tab, f"uncaught: {str(text)[:300]}".splitlines()[0])
         elif method == "Page.javascriptDialogOpening":
             kind = params.get("type", "alert")
             message = str(params.get("message", ""))[:300]
             if kind in ("alert", "beforeunload"):
                 tab.notes.append(f"the page showed {kind} {message!r} (accepted)")
-                self._spawn(self._answer_dialog(tab, accept=True, session=session))
+                self._spawn(self.answer_dialog(tab, accept=True, session=session))
             else:
                 tab.dialog = {"type": kind, "message": message, "session": session}
         elif method == "Input.dragIntercepted":
@@ -460,18 +445,24 @@ class Chrome:
                 tab.url = info.get("url", "")
                 tab.inflight.clear()
 
-    async def _answer_dialog(
+    def _said(self, tab: Tab, line: str) -> None:
+        tab.console.append(line)
+        tab.console_total += 1
+
+    async def answer_dialog(
         self, tab: Tab, *, accept: bool, text: str = "", session: str | None = None
     ) -> None:
         if self.cdp is None:
             return
-        session = session or (tab.dialog or {}).get("session") or tab.session
+        answered = tab.dialog
+        session = session or (answered or {}).get("session") or tab.session
         params: dict[str, Any] = {"accept": accept}
         if text:
             params["promptText"] = text
         with contextlib.suppress(CDPError):
             await self.cdp.send("Page.handleJavaScriptDialog", params, session=session)
-        tab.dialog = None
+        if tab.dialog is answered:  # else the page has already opened the next one
+            tab.dialog = None
 
     # -- page ------------------------------------------------------------------------
 
@@ -486,10 +477,7 @@ class Chrome:
     ) -> dict[str, Any]:
         if self.cdp is None:
             raise BrowserError("the browser is not running")
-        try:
-            return await self.cdp.send(method, params, session=session or tab.session, **kw)
-        except CDPError as exc:
-            raise BrowserError(str(exc)) from exc
+        return await self.cdp.send(method, params, session=session or tab.session, **kw)
 
     async def call(
         self, tab: Tab, expression: str, *, timeout: float = 15.0, session: str | None = None
@@ -505,11 +493,7 @@ class Chrome:
             timeout=timeout,
             session=session,
         )
-        if reply.get("exceptionDetails"):
-            details = reply["exceptionDetails"]
-            text = (details.get("exception") or {}).get("description") or details.get("text")
-            raise BrowserError(f"page script failed: {str(text)[:300]}")
-        return (reply.get("result") or {}).get("value")
+        return _checked(reply).get("value")
 
     async def _in_world(
         self,
@@ -692,14 +676,16 @@ class Chrome:
         """The model's own JavaScript, as written. A promise it ends with is awaited: in
         REPL mode `awaitPromise` covers only the script's own top-level `await`, and the
         promise came back as an empty object."""
-        reply = _checked(
-            await self.send(
-                tab,
-                "Runtime.evaluate",
-                {"expression": expression, "awaitPromise": True, "replMode": True},
-                timeout=timeout,
+        script = {"expression": expression, "awaitPromise": True, "replMode": True}
+        answer = await self._unless_dialog(tab, "Runtime.evaluate", script, timeout=timeout)
+        if answer is None:
+            asked = tab.dialog or {}
+            raise BrowserError(
+                f"the script waits: the page opened a {asked.get('type')} dialog: "
+                f"{asked.get('message')!r}. Answer it with action=dialog accept=true|false; "
+                "the script then goes on, without its value here"
             )
-        )
+        reply = _checked(answer)
         if object_id := reply.get("objectId"):
             try:
                 if reply.get("subtype") == "promise":
@@ -786,7 +772,7 @@ class Chrome:
         for number in range(1, count + 1):
             for kind in ("mousePressed", "mouseReleased"):
                 params = {"type": kind, "x": x, "y": y, "button": button, "clickCount": number}
-                await self._input(tab, "Input.dispatchMouseEvent", params)
+                await self._unless_dialog(tab, "Input.dispatchMouseEvent", params)
 
     async def drag(self, tab: Tab, start: tuple[float, float], end: tuple[float, float]) -> bool:
         """Press at ``start``, move to ``end`` as a hand does, release. True when the page
@@ -805,16 +791,18 @@ class Chrome:
                 return  # the page is paused: nothing more is sent to it
             at = (x, y)
             if tab.dragged is None:
-                await self._input(
+                await self._unless_dialog(
                     tab, "Input.dispatchMouseEvent", {"type": "mouseMoved", "x": x, "y": y, **held}
                 )
                 return
             for kind in ("dragOver",) if entered else ("dragEnter", "dragOver"):
-                await self._input(tab, "Input.dispatchDragEvent", _drag_event(kind, at, tab))
+                await self._unless_dialog(
+                    tab, "Input.dispatchDragEvent", _drag_event(kind, at, tab)
+                )
             entered = True
 
         try:
-            await self._input(
+            await self._unless_dialog(
                 tab,
                 "Input.dispatchMouseEvent",
                 {"type": "mouseMoved", "x": start[0], "y": start[1]},
@@ -822,7 +810,7 @@ class Chrome:
             if tab.dialog is not None:
                 return False
             pressed = True
-            await self._input(
+            await self._unless_dialog(
                 tab,
                 "Input.dispatchMouseEvent",
                 {"type": "mousePressed", "x": start[0], "y": start[1], **held, "clickCount": 1},
@@ -850,9 +838,11 @@ class Chrome:
             if native:
                 if not entered:
                     await move(*end)
-                await self._input(tab, "Input.dispatchDragEvent", _drag_event("drop", at, tab))
+                await self._unless_dialog(
+                    tab, "Input.dispatchDragEvent", _drag_event("drop", at, tab)
+                )
             else:
-                await self._input(
+                await self._unless_dialog(
                     tab,
                     "Input.dispatchMouseEvent",
                     {
@@ -872,30 +862,33 @@ class Chrome:
                     up = {"type": "mouseReleased", "x": at[0], "y": at[1], "button": "left"}
                     left = ("Input.dispatchMouseEvent", {**up, "clickCount": 1})
                 with contextlib.suppress(BrowserError):
-                    await self._input(tab, *left)
+                    await self._unless_dialog(tab, *left)
             tab.dragged = None
             with contextlib.suppress(BrowserError):
-                await self._input(tab, "Input.setInterceptDrags", {"enabled": False})
+                await self._unless_dialog(tab, "Input.setInterceptDrags", {"enabled": False})
 
     async def key(self, tab: Tab, combo: str) -> None:
         for event in key_events(combo):
-            await self._input(tab, "Input.dispatchKeyEvent", event)
+            await self._unless_dialog(tab, "Input.dispatchKeyEvent", event)
 
     async def type_key(self, tab: Tab, char: str) -> None:
         """The key press that types ``char``, for whatever has the focus."""
         for event in typed_events(char):
-            await self._input(tab, "Input.dispatchKeyEvent", event)
+            await self._unless_dialog(tab, "Input.dispatchKeyEvent", event)
 
-    async def _input(self, tab: Tab, method: str, params: dict[str, Any]) -> None:
-        """An input event; one that opens a dialog gets its answer only once the dialog
-        is closed, so the wait ends when a dialog opens (the event is delivered)."""
-        sent = asyncio.ensure_future(self.send(tab, method, params))
+    async def _unless_dialog(
+        self, tab: Tab, method: str, params: dict[str, Any], **kw: Any
+    ) -> dict[str, Any] | None:
+        """An input event or a script; one that opens a dialog gets its answer only once
+        the dialog is closed, so the wait ends when a dialog opens (what was sent is
+        delivered): None."""
+        sent = asyncio.ensure_future(self.send(tab, method, params, **kw))
         while not sent.done():
             if tab.dialog is not None:
                 sent.add_done_callback(lambda f: f.cancelled() or f.exception())
-                return
+                return None
             await asyncio.wait({sent}, timeout=0.05)
-        sent.result()
+        return sent.result()
 
     async def screenshot(
         self, tab: Tab, *, clip: dict[str, float] | None = None, full: bool = False
@@ -903,8 +896,9 @@ class Chrome:
         import base64
 
         params: dict[str, Any] = {"format": "jpeg", "quality": 70}
-        if clip:
-            params["clip"] = {**clip, "scale": 1}
+        if clip:  # in the view; a picture's place counts from the top of the page
+            left, top = await self.call(tab, "[scrollX, scrollY]")
+            params["clip"] = {**clip, "x": clip["x"] + left, "y": clip["y"] + top, "scale": 1}
         elif full:
             size = await self.call(
                 tab, "[innerWidth, Math.min(document.documentElement.scrollHeight, 6000)]"
@@ -967,10 +961,7 @@ _COMMANDS = {"a": "selectAll", "c": "copy", "v": "paste", "x": "cut", "z": "undo
 
 def key_events(combo: str) -> list[dict[str, Any]]:
     """CDP key events for "Enter", "Control+A", "Shift+Tab", "F5", "a"."""
-    parts = [p for p in combo.replace(" ", "").split("+") if p]
-    if not parts:
-        raise BrowserError("empty key")
-    *mods, last = parts
+    mods, last = split_keys(combo)
     modifiers = 0
     for mod in mods:
         if mod.lower() not in _MODIFIERS:
@@ -984,13 +975,9 @@ def key_events(combo: str) -> list[dict[str, Any]]:
         number = int(lowered[1:])
         key, code, vk, text = f"F{number}", f"F{number}", 111 + number, ""
     elif len(last) == 1:
-        char = last
-        key = char
-        code = (
-            f"Key{char.upper()}" if char.isalpha() else (f"Digit{char}" if char.isdigit() else "")
-        )
-        vk = ord(char.upper()) if char.isalnum() else 0
-        text = "" if modifiers & (1 | 2 | 4) else char
+        key = last
+        code, vk = _key_code(last)
+        text = "" if modifiers & (1 | 2 | 4) else last
         if modifiers & (2 | 4) and lowered in _COMMANDS:
             commands = [_COMMANDS[lowered]]
     else:
@@ -1016,17 +1003,23 @@ def key_events(combo: str) -> list[dict[str, Any]]:
     return [down, up]
 
 
+def _key_code(char: str) -> tuple[str, int]:
+    """The code and number of the US keyboard's key for a letter or digit."""
+    if not (char.isascii() and char.isalnum()):
+        return "", 0
+    return f"{'Key' if char.isalpha() else 'Digit'}{char.upper()}", ord(char.upper())
+
+
 def typed_events(char: str) -> list[dict[str, Any]]:
     """The key press that types ``char``."""
     if char in ("\n", "\t", " "):
         return key_events({"\n": "Enter", "\t": "Tab", " ": "Space"}[char])
-    alnum = char.isascii() and char.isalnum()
-    code = (f"Key{char.upper()}" if char.isalpha() else f"Digit{char}") if alnum else ""
+    code, number = _key_code(char)
     press = {
         "key": char,
         "code": code,
-        "windowsVirtualKeyCode": ord(char.upper()) if alnum else 0,
-        "modifiers": 8 if alnum and char.isupper() else 0,
+        "windowsVirtualKeyCode": number,
+        "modifiers": 8 if number and char.isupper() else 0,
     }
     return [{"type": "keyDown", "text": char, **press}, {"type": "keyUp", **press}]
 
@@ -1049,12 +1042,3 @@ def _profile_busy(profile: Path) -> bool:
             return False
         return False
     return (profile / "SingletonLock").is_symlink()
-
-
-def default_profile(home: Path) -> Path:
-    return home / "browser" / "profile"
-
-
-def downloads_dir() -> Path:
-    raw = os.environ.get("KAROX_DOWNLOADS")
-    return Path(raw) if raw else Path.home() / "Downloads"

@@ -1544,14 +1544,6 @@ class FullScreenTui:
     def input_buffer(self) -> Buffer:
         return self._input_buffer
 
-    @property
-    def answer_buffer(self) -> Buffer:
-        return self._answer_buffer
-
-    @property
-    def secret_buffer(self) -> Buffer:
-        return self._secret_buffer
-
     def attach_app(self, chat_app: ChatApp) -> None:
         self._chat_app = chat_app
         chat_app.paint.mark_frames = True  # the conversation pane copies without the frames

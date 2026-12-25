@@ -209,35 +209,20 @@ def _scan_commands(root: Path, source: str) -> list[Skill]:
     return found
 
 
-def command_roots(
-    workspace: Path, home: Path | None, *, git_root: Path | None = None
+def _roots(
+    workspace: Path, home: Path | None, git_root: Path | None, kind: str
 ) -> list[tuple[Path, str]]:
-    roots: list[tuple[Path, str]] = []
-    for base in dict.fromkeys(p for p in (workspace, git_root) if p is not None):
-        roots += [(base / d, "project") for d in COMMAND_DIRS]
+    """Where ``kind`` ("skills" or "commands") are looked for, and whose they are."""
+    inside = PROJECT_DIRS if kind == "skills" else COMMAND_DIRS
+    own = (".agents", ".claude") if kind == "skills" else (".claude",)
+    bases = dict.fromkeys(p for p in (workspace, git_root) if p is not None)
+    roots = [(base / d, "project") for base in bases for d in inside]
     if home is not None:
         from karox6.plugins import plugin_dirs
 
-        roots += [(plugin / "commands", f"plugin:{plugin.name}") for plugin in plugin_dirs(home)]
-        roots.append((home / "commands", "user"))
-    roots.append((Path(os.path.expanduser("~")) / ".claude" / "commands", "user"))
-    return roots
-
-
-def skill_roots(
-    workspace: Path, home: Path | None, *, git_root: Path | None = None
-) -> list[tuple[Path, str]]:
-    roots: list[tuple[Path, str]] = []
-    for base in dict.fromkeys(p for p in (workspace, git_root) if p is not None):
-        roots += [(base / d, "project") for d in PROJECT_DIRS]
-    if home is not None:
-        from karox6.plugins import plugin_dirs
-
-        roots += [(plugin / "skills", f"plugin:{plugin.name}") for plugin in plugin_dirs(home)]
-        roots.append((home / "skills", "user"))
-    user = Path(os.path.expanduser("~"))
-    roots += [(user / ".agents" / "skills", "user"), (user / ".claude" / "skills", "user")]
-    return roots
+        roots += [(plugin / kind, f"plugin:{plugin.name}") for plugin in plugin_dirs(home)]
+        roots.append((home / kind, "user"))
+    return roots + [(Path(os.path.expanduser("~")) / folder / kind, "user") for folder in own]
 
 
 def discover(
@@ -251,11 +236,9 @@ def discover(
     first of each name winning (skills before commands of the same name)."""
     seen: dict[str, Skill] = {}
     done: set[str] = set()
-    roots = [(r, s, _scan) for r, s in skill_roots(workspace, home, git_root=git_root)]
+    roots = [(r, s, _scan) for r, s in _roots(workspace, home, git_root, "skills")]
     if commands:
-        roots += [
-            (r, s, _scan_commands) for r, s in command_roots(workspace, home, git_root=git_root)
-        ]
+        roots += [(r, s, _scan_commands) for r, s in _roots(workspace, home, git_root, "commands")]
     # the project before plugins before the user, whether skill or command (stable: a
     # skill before a command of the same scope)
     roots.sort(key=lambda item: _SCOPE_RANK.get(item[1].split(":", 1)[0], 3))

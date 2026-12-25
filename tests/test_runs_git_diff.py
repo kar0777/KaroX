@@ -53,3 +53,14 @@ def test_git_diff_with_start_head_includes_committed_changes(tmp_path):
     assert text2 is not None
     assert "+hello" in text2
     assert untracked2 == []
+
+
+@pytest.mark.parametrize("slow", ["diff", "ls-files", "hash-object"])
+def test_a_git_command_that_takes_too_long_gives_no_diff(tmp_path, monkeypatch, slow):
+    def run(argv, **_kwargs):
+        if slow in argv:
+            raise subprocess.TimeoutExpired(argv, 30)
+        return subprocess.CompletedProcess(argv, 0, "true\n", "")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert git_diff(tmp_path, None) == (None, [])

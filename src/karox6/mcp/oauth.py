@@ -20,6 +20,7 @@ import html
 import ipaddress
 import json
 import os
+import re
 import secrets
 import socket
 import threading
@@ -70,7 +71,6 @@ class _Pending:
     redirect_uri: str
     state: str | None
     challenge: str
-    resource: str
     expires: float
     tries: int = 0
 
@@ -80,7 +80,6 @@ class _Code:
     client_id: str
     redirect_uri: str
     challenge: str
-    resource: str
     expires: float
 
 
@@ -133,17 +132,17 @@ class OAuth:
         if path == "/oauth/register" and method == "POST":
             return self.register(body)
         if path == "/oauth/authorize" and method == "GET":
-            return self.authorize_page(parse_qs(split.query), base)
+            return self.authorize_page(parse_qs(split.query))
         if path == "/oauth/authorize" and method == "POST":
             return self.approve(parse_qs(body.decode("utf-8", "replace")))
         if path == "/oauth/token" and method == "POST":
-            return self.token(parse_qs(body.decode("utf-8", "replace")), base)
+            return self.token(parse_qs(body.decode("utf-8", "replace")))
         return _json(404, {"error": "not found"})
 
     def base_url(self, headers: dict[str, str]) -> str:
         # Behind Tailscale Funnel the Host header is the public name (with :8443 / :10000).
         host = headers.get("x-forwarded-host") or headers.get("host") or "localhost"
-        local = host.split(":")[0] in ("localhost", "127.0.0.1", "[::1]")
+        local = re.fullmatch(r"(localhost|127\.0\.0\.1|\[::1\])(:\d+)?", host) is not None
         proto = headers.get("x-forwarded-proto") or ("http" if local else "https")
         return f"{proto}://{host}{self.prefix}"
 
@@ -223,7 +222,7 @@ class OAuth:
 
     # -- authorization -------------------------------------------------------------------
 
-    def authorize_page(self, q: dict[str, list[str]], base: str) -> Response:
+    def authorize_page(self, q: dict[str, list[str]]) -> Response:
         def one(name: str) -> str | None:
             values = q.get(name)
             return values[0] if values else None
@@ -248,7 +247,6 @@ class OAuth:
             redirect_uri=redirect,
             state=one("state"),
             challenge=challenge,
-            resource=one("resource") or base + self.mcp_path,
             expires=time.time() + PENDING_TTL_S,
         )
         self._log(f"sign-in requested by {client.get('name', 'client')}: waiting for the code")
@@ -274,7 +272,6 @@ class OAuth:
             client_id=pending.client_id,
             redirect_uri=pending.redirect_uri,
             challenge=pending.challenge,
-            resource=pending.resource,
             expires=time.time() + CODE_TTL_S,
         )
         params = {"code": code}
@@ -286,7 +283,7 @@ class OAuth:
 
     # -- tokens --------------------------------------------------------------------------
 
-    def token(self, form: dict[str, list[str]], base: str) -> Response:
+    def token(self, form: dict[str, list[str]]) -> Response:
         def one(name: str) -> str:
             values = form.get(name)
             return values[0] if values else ""
@@ -306,7 +303,7 @@ class OAuth:
             if not verifier or not secrets.compare_digest(expected, code.challenge):
                 return _error("invalid_grant", "PKCE verification failed")
             self._log("access granted")
-            return self._issue(code.client_id, code.resource)
+            return self._issue(code.client_id)
         if grant == "refresh_token":
             old = self._data["refresh"].pop(_hash(one("refresh_token")), None)
             if old is None or old.get("expires", 0) < time.time():
@@ -314,10 +311,10 @@ class OAuth:
                 return _error("invalid_grant", "unknown or expired refresh token")
             if one("client_id") and one("client_id") != old.get("client_id"):
                 return _error("invalid_grant", "the token belongs to another client")
-            return self._issue(str(old.get("client_id")), str(old.get("resource") or base))
+            return self._issue(str(old.get("client_id")))
         return _error("unsupported_grant_type", f"grant_type {grant!r} is not supported")
 
-    def _issue(self, client_id: str, resource: str) -> Response:
+    def _issue(self, client_id: str) -> Response:
         now = time.time()
         access, refresh = secrets.token_urlsafe(32), secrets.token_urlsafe(32)
         self._data["access"][_hash(access)] = {
@@ -326,7 +323,6 @@ class OAuth:
         }
         self._data["refresh"][_hash(refresh)] = {
             "client_id": client_id,
-            "resource": resource,
             "expires": now + REFRESH_TTL_S,
         }
         self._prune()
@@ -375,9 +371,14 @@ class OAuth:
 
 
 def _redirect_ok(uri: object) -> bool:
-    if not isinstance(uri, str):
+    # it goes into the Location header as it is, and urlsplit drops line breaks silently
+    if not isinstance(uri, str) or not re.fullmatch(r"[!-~]+", uri):
         return False
-    parts = urlsplit(uri)
+    try:
+        parts = urlsplit(uri)
+        _ = parts.port
+    except ValueError:
+        return False
     if parts.scheme == "https" and parts.hostname:
         return not parts.fragment
     return parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1")
@@ -394,12 +395,12 @@ _NO_REDIRECTS = urllib.request.build_opener(_Refuse)
 def _public_https(url: str) -> bool:
     """An https URL whose host resolves only to public addresses: the server never fetches
     from this machine, the LAN or cloud metadata endpoints on a client's behalf."""
-    parts = urlsplit(url)
-    if parts.scheme != "https" or not parts.hostname:
-        return False
     try:
+        parts = urlsplit(url)
+        if parts.scheme != "https" or not parts.hostname:
+            return False
         infos = socket.getaddrinfo(parts.hostname, parts.port or 443, type=socket.SOCK_STREAM)
-    except (OSError, UnicodeError):
+    except (OSError, ValueError):  # ValueError: a malformed address or port
         return False
     addresses = {info[4][0] for info in infos}
     return bool(addresses) and all(ipaddress.ip_address(a).is_global for a in addresses)

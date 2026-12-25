@@ -117,7 +117,6 @@ class RunManager:
         any_workspace: bool = False,
         approval_mode: str = "ask",
         approval_timeout_s: float = 600.0,
-        home: Path | None = None,
         extra_tools: list[Tool] | None = None,
     ) -> None:
         self.config_factory = config_factory
@@ -126,7 +125,6 @@ class RunManager:
         self.any_workspace = any_workspace
         self.approval_mode = approval_mode
         self.approval_timeout_s = approval_timeout_s
-        self.home = home
         self.extra_tools = list(extra_tools or [])
         self.runs: dict[str, Run] = {}
         self.by_request: dict[str, str] = {}
@@ -454,19 +452,19 @@ def git_diff(workspace: Path, base: str | None = "HEAD") -> tuple[str | None, li
 
     try:
         inside = git("rev-parse", "--is-inside-work-tree")
+        if inside.returncode != 0 or inside.stdout.strip() != "true":
+            return None, []
+        ref = base
+        if ref is None:
+            empty = git("hash-object", "-t", "tree", "--stdin", input_text="")
+            ref = empty.stdout.strip() if empty.returncode == 0 and empty.stdout.strip() else "HEAD"
+        diff = git("diff", ref, "--no-color", "--", ".")
+        if diff.returncode != 0:  # no commits yet
+            diff = git("diff", "--no-color", "--", ".")
+        # -z: names as they are (core.quotePath would print "Ж.txt" as "\320\226.txt").
+        untracked = git("ls-files", "-z", "--others", "--exclude-standard", "--", ".")
     except (OSError, subprocess.TimeoutExpired):
         return None, []
-    if inside.returncode != 0 or inside.stdout.strip() != "true":
-        return None, []
-    ref = base
-    if ref is None:
-        empty = git("hash-object", "-t", "tree", "--stdin", input_text="")
-        ref = empty.stdout.strip() if empty.returncode == 0 and empty.stdout.strip() else "HEAD"
-    diff = git("diff", ref, "--no-color", "--", ".")
-    if diff.returncode != 0:  # no commits yet
-        diff = git("diff", "--no-color", "--", ".")
-    # -z: names as they are (core.quotePath would print "Ж.txt" as "\320\226.txt").
-    untracked = git("ls-files", "-z", "--others", "--exclude-standard", "--", ".")
     paths = [line for line in untracked.stdout.split("\0") if line and not is_generated(line)]
     return diff.stdout, paths[:500]
 

@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
 
-from karox6.tools.base import ApprovalRequest, ToolContext, ToolResult
+from karox6.tools.base import ApprovalRequest, ToolContext, ToolResult, split_keys
 from karox6.tools.web import _diff, _int
 
 LOOK_CHARS = 6000
@@ -152,13 +152,15 @@ class DesktopTool:
         self._listed: dict[str, int] = {}
         self._current: int | None = None
         self._allowed: set[tuple[int, int]] = set()  # (window, process)
+        self._paying: set[str] = set()  # purchases the user allowed for this one action
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         if self._lock is None:
             self._lock = asyncio.Lock()
         async with self._lock:
+            self._paying.clear()
             try:
-                return await asyncio.wait_for(self._run(args, ctx), ACTION_TIMEOUT_S)
+                return await self._run(args, ctx)
             except DesktopError as exc:
                 return _error(str(exc))
             except TimeoutError:
@@ -171,18 +173,20 @@ class DesktopTool:
         if self._auto is not None:
             auto, self._auto = self._auto, None
             nodes = [node for target in self._targets.values() for node in target.nodes]
-            await asyncio.to_thread(_shutdown, auto, nodes)
+            await asyncio.to_thread(auto.close, nodes)
             self._targets.clear()
 
     # -- plumbing ----------------------------------------------------------------------
 
     async def _on(self, work: Any, *args: Any) -> Any:
-        """Run on the automation thread (it owns the COM objects and is DPI-aware)."""
+        """Run on the automation thread (it owns the COM objects and is DPI-aware). The
+        time limit is here, not around a whole action: that may wait for the user."""
         if self._auto is None:
             from karox6.desktop.uia import Automation
 
             self._auto = Automation()
-        return await asyncio.to_thread(self._auto.run, work, *args)
+        done = asyncio.to_thread(self._auto.run, work, *args)
+        return await asyncio.wait_for(done, ACTION_TIMEOUT_S)
 
     async def _run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         action = str(args.get("action") or "")
@@ -217,13 +221,8 @@ class DesktopTool:
             from karox6.desktop import win
 
             await self._on(win.close_window, target.hwnd)
-            await asyncio.sleep(0.5)
-            if not await self._on(win.alive, target.hwnd):
-                await self._forget(target)
-                return ToolResult(f'The window "{target.title}" is closed.')
-            return ToolResult(
-                await self._show(target, "Asked the window to close; it is still open.")
-            )
+            await asyncio.sleep(0.4)
+            return ToolResult(await self._show(target, "Asked the window to close."))
         if action == "click":
             return await self._click(target, args, ctx)
         if action == "type":
@@ -331,7 +330,7 @@ class DesktopTool:
         )
 
     async def _payment(self, name: str, ctx: ToolContext, where: str = "") -> ToolResult | None:
-        if not _PAYMENT.search(name):
+        if name in self._paying or not _PAYMENT.search(name):
             return None
         request = ApprovalRequest(
             tool=self.name,
@@ -340,6 +339,7 @@ class DesktopTool:
             reason="it may spend money or commit to a purchase or subscription",
         )
         if await ctx.approve(request):
+            self._paying.add(name)
             return None
         return ToolResult(
             f'Not done: "{name}" may spend money or commit to a purchase. Ask the user '
@@ -477,8 +477,7 @@ class DesktopTool:
             raise DesktopError("press needs key=, e.g. Enter")
         node = self._node(target, args)
         # Ctrl+Enter reaches some apps as a plain Enter: the last key decides.
-        last = key.lower().split("+")[-1].strip() or key.lower()
-        presses = last in ("enter", "return", "numpadenter", "space", " ")
+        presses = split_keys(key)[1].lower() in ("enter", "return", "space")
         if presses and (blocked := await self._key_gate(target, node, ctx)):
             return blocked
         handle = (
@@ -529,9 +528,7 @@ class DesktopTool:
         from karox6.tools import screen
 
         try:
-            shot, window = await self._on(
-                partial(screen.capture_handle, screen_copy=False), target.hwnd, SHOT_WIDTH
-            )
+            shot, window = await self._on(screen.capture_handle, target.hwnd, SHOT_WIDTH)
         except screen.ScreenError as exc:
             raise DesktopError(str(exc)) from exc
         target.shot = (window.left, window.top, window.width, window.height, shot.width)
@@ -592,21 +589,21 @@ class DesktopTool:
         find: str = "",
         full: bool = False,
     ) -> str:
-        """``said``, then the window: whole on a look, else what changed since last."""
+        """``said``, then the window: whole on a look, else what changed since last. An
+        action may well have closed the window: that is an outcome, not an error."""
+        from karox6.desktop import win
+
         before = target.lines
-        if not whole:  # let the app react; stop when two reads agree
-            await asyncio.sleep(0.1)
-            header, lines = await self._read(target)
-            waited = 0.1
-            while waited < SETTLE_S:
-                await asyncio.sleep(0.2)
-                waited += 0.2
-                header, again = await self._read(target)
-                if again == lines:
-                    break
-                lines = again
-        else:
-            header, lines = await self._read(target, full=full)
+        try:
+            if whole:
+                header, lines = await self._read(target, full=full)
+            else:
+                header, lines = await self._settled(target)
+        except DesktopError:
+            if not said or await self._on(win.alive, target.hwnd):
+                raise
+            await self._forget(target)
+            return f'{said}\nThe window "{target.title}" is closed.'
         target.lines = lines
         parts = [said] if said else []
         if header != target.header or whole:
@@ -628,6 +625,20 @@ class DesktopTool:
         if _stuck(target) and lines and lines[-1] not in parts[-1]:
             parts.append(lines[-1])  # a suspended app: repeat why nothing happens
         return "\n".join(parts)
+
+    async def _settled(self, target: Target) -> tuple[str, list[str]]:
+        """The window once the app has reacted: two reads that agree."""
+        await asyncio.sleep(0.1)
+        header, lines = await self._read(target)
+        waited = 0.1
+        while waited < SETTLE_S:
+            await asyncio.sleep(0.2)
+            waited += 0.2
+            header, again = await self._read(target)
+            if again == lines:
+                break
+            lines = again
+        return header, lines
 
 
 def _stuck(target: Target) -> bool:
@@ -737,29 +748,21 @@ def _scroll_nodes(auto: Any, node: Any, nodes: list[Any], direction: str, pages:
     return True
 
 
-def _shutdown(auto: Any, nodes: list[Any]) -> None:
-    from karox6.desktop.uia import release
-
-    auto.run(release, nodes)
-    auto.close()
-
-
 # -- text ----------------------------------------------------------------------------------
 
 
 def _nodes_at(nodes: list[Any], x: int, y: int) -> list[Any]:
-    """What a click at screen point (x, y) hits: the smallest control there, and every
-    control around it that acts on a click (a button holding a price label)."""
+    """What a click at screen point (x, y) hits: the smallest control there, then every
+    control around it that acts on a click (a button holding a price label), inner first."""
     inside = [
         n
         for n in nodes
         if _has_area(n) and n.rect[0] <= x < n.rect[2] and n.rect[1] <= y < n.rect[3]
     ]
-    if not inside:
-        return []
-    smallest = min(inside, key=lambda n: (n.rect[2] - n.rect[0]) * (n.rect[3] - n.rect[1]))
+    inside.reverse()  # of two the same size, the inner one was read last
+    inside.sort(key=lambda n: (n.rect[2] - n.rect[0]) * (n.rect[3] - n.rect[1]))
     acting = (_HAS_INVOKE, _HAS_TOGGLE, _HAS_SELECTION_ITEM, _HAS_EXPAND)
-    return [smallest] + [n for n in inside if n is not smallest and any(n.prop(p) for p in acting)]
+    return inside[:1] + [n for n in inside[1:] if any(n.prop(p) for p in acting)]
 
 
 def _has_area(node: Any) -> bool:

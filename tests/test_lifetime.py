@@ -11,12 +11,13 @@ from pathlib import Path
 
 import pytest
 
-from karox6.lifetime import bind_to_karox, extended_limits
+from karox6.lifetime import _extended_limits, bind_to_karox
+from karox6.tools.proc import kill_tree
 
 
 @pytest.mark.skipif(sys.maxsize < 2**32, reason="64-bit layout")
 def test_job_limit_structure_has_the_windows_layout() -> None:
-    assert ctypes.sizeof(extended_limits()) == 144
+    assert ctypes.sizeof(_extended_limits()) == 144
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX")
@@ -133,3 +134,20 @@ def test_commands_run_below_normal_priority_unless_asked(monkeypatch, tmp_path: 
         return started.output_text()[0]
 
     assert "0x4000" in asyncio.run(run())  # BELOW_NORMAL_PRIORITY_CLASS, inherited
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="taskkill is Windows'")
+def test_a_process_ends_even_if_taskkill_does_not_answer(monkeypatch):
+    """On a busy PC taskkill took longer than its time, and the process ran on."""
+    child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+
+    def stuck(*_args, **_kwargs):
+        raise subprocess.TimeoutExpired("taskkill", 15)
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(subprocess, "run", stuck)
+            kill_tree(child.pid)
+        child.wait(5)
+    finally:
+        child.kill()

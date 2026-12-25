@@ -5,6 +5,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -376,10 +377,21 @@ def test_approved_harmless_command(tmp_path, monkeypatch):
     assert "safe" in results(session)[0].content
 
 
-def test_background_finish_notice(tmp_path):
+def _job_and_wait(code):
+    """A command for the background, and one that lasts until the first says it is over:
+    how long that takes on a busy PC is not guessed."""
     python = shlex.quote(sys.executable.replace("\\", "/"))
-    sleep = python + " -c " + shlex.quote("import time; time.sleep(0.3)")
-    wait = python + " -c " + shlex.quote("import time; time.sleep(0.8)")
+    wait = (
+        "import os, time\nend = time.time() + 60\n"
+        "while not os.path.exists('over.txt') and time.time() < end: time.sleep(0.1)\n"
+        "time.sleep(1)"
+    )
+    job = f"{python} -c {shlex.quote(code)}; echo over > over.txt"
+    return job, f"{python} -c {shlex.quote(wait)}"
+
+
+def test_background_finish_notice(tmp_path):
+    sleep, wait = _job_and_wait("import time; time.sleep(0.3)")
     provider = ScriptedProvider(
         [
             Turn(calls=[("bash", {"command": sleep, "run_in_background": True})]),
@@ -508,59 +520,6 @@ def test_snapshot_can_be_disabled(tmp_path):
     assert not (session.store.dir / "submissions").exists()
 
 
-def test_wrap_up_notices_on_long_runs(tmp_path, monkeypatch):
-    from karox6.core import session as session_module
-
-    monkeypatch.setattr(session_module, "FINAL_CALL_STEPS", 2)
-    # different files, so the loop guard stays quiet
-    turns = [Turn(calls=[("read", {"file_path": f"f{i}"})]) for i in range(6)] + [Turn(text="done")]
-    session = Session(config(tmp_path, wrap_up_steps=2), ScriptedProvider(turns))
-    events = run(session)
-    notices = [e for e in events if e.type == "notice" and e.kind == "wrap_up"]
-    assert [n.text.split(".")[0] for n in notices] == [
-        "This run has taken 2 steps, and every further step re-sends the whole conversation",
-        "This run has taken 4 steps",
-    ]
-    assert "without calling more tools" in notices[1].text
-    assert finish(events).status == "completed"
-    quiet = Session(config(tmp_path, wrap_up_steps=None), ScriptedProvider(list(turns)))
-    assert not [e for e in run(quiet) if e.type == "notice"]
-
-
-def test_deadline_notice_comes_once_near_the_time_limit(tmp_path, monkeypatch):
-    import time as real_time
-
-    from karox6.core import session as session_module
-
-    clock = [1000.0]
-
-    class FakeTime:  # the session's clock only; the event loop keeps the real one
-        def __getattr__(self, name):
-            return getattr(real_time, name)
-
-        def monotonic(self):
-            return clock[0]
-
-    monkeypatch.setattr(session_module, "time", FakeTime())
-
-    class Ticking(ScriptedProvider):
-        async def complete(self, request, on_delta=None):
-            clock[0] += 100.0  # every model call takes 100 s
-            return await super().complete(request, on_delta)
-
-    turns = [Turn(calls=[("read", {"file_path": f"f{i}"})]) for i in range(5)] + [Turn(text="done")]
-    cfg = config(tmp_path, max_seconds=1000.0, deadline_notice_s=750)
-    events = run(Session(cfg, Ticking(turns)))
-    notices = [e for e in events if e.type == "notice" and e.kind == "deadline"]
-    assert len(notices) == 1
-    assert notices[0].text.startswith(
-        "Time check: about 12 minutes remain of this run's 17-minute time limit"
-    )
-    assert finish(events).status == "completed"
-    quiet = Session(config(tmp_path, max_seconds=1000.0), Ticking(list(turns)))
-    assert not [e for e in run(quiet) if e.type == "notice"]
-
-
 def test_step_limits_by_command(tmp_path):
     from karox6 import cli
 
@@ -573,14 +532,7 @@ def test_step_limits_by_command(tmp_path):
     assert built("chat").max_steps is None
     assert built("run", "t", "--max-steps", "0").max_steps is None
     assert built("run", "t", "--max-steps", "7").max_steps == 7
-    assert built("chat").wrap_up_steps is None
-    assert built("run", "t").wrap_up_steps is None
-    assert built("run", "t", "--wrap-up-steps", "120").wrap_up_steps == 120
-    assert built("run", "t", "--wrap-up-steps", "0").wrap_up_steps is None
     assert built("run", "t", "--max-steps", "-1").max_steps is None
-    assert built("run", "t", "--wrap-up-steps", "-5").wrap_up_steps is None
-    assert built("run", "t").deadline_notice_s is None
-    assert built("run", "t", "--deadline-notice", "600").deadline_notice_s == 600
 
 
 def test_context_limit_caps_the_model_window(tmp_path):
@@ -710,9 +662,7 @@ def test_context_overflow_without_summary_drops_the_head(tmp_path):
 
 
 def test_background_finish_notice_carries_the_unread_output(tmp_path):
-    python = shlex.quote(sys.executable.replace("\\", "/"))
-    short = python + " -c " + shlex.quote("import time; time.sleep(0.3); print('FAILED x')")
-    wait = python + " -c " + shlex.quote("import time; time.sleep(0.8)")
+    short, wait = _job_and_wait("import time; time.sleep(0.3); print('FAILED x')")
     provider = ScriptedProvider(
         [
             Turn(calls=[("bash", {"command": short, "run_in_background": True})]),
@@ -730,10 +680,8 @@ def test_background_finish_notice_carries_the_unread_output(tmp_path):
 
 
 def test_background_finish_notice_tail_keeps_the_full_log(tmp_path):
-    python = shlex.quote(sys.executable.replace("\\", "/"))
     code = "import time; time.sleep(0.3); [print('line', i) for i in range(2000)]"
-    loud = python + " -c " + shlex.quote(code)
-    wait = python + " -c " + shlex.quote("import time; time.sleep(3.0)")
+    loud, wait = _job_and_wait(code)
     provider = ScriptedProvider(
         [
             Turn(calls=[("bash", {"command": loud, "run_in_background": True})]),
@@ -1023,3 +971,95 @@ def test_final_check_is_offered_only_where_pytest_is(tmp_path, name, offered):
     session = Session(config(ws, final_check=True), ScriptedProvider([]))
     assert ("final_check" in {t.name for t in session.tools}) is offered
     assert ("call final_check once" in session.system_prompt) is offered
+
+
+def test_switching_models_forgets_what_the_old_one_taught(tmp_path):
+    session = Session(
+        SessionConfig(model="m", workspace=tmp_path, home=tmp_path / "home"),
+        ScriptedProvider([]),
+        messages=[
+            Message("user", "task"),
+            Message(
+                "assistant",
+                "",
+                tool_calls=[ToolCall("c1", "glob", "{}", extra={"thought_signature": "s"})],
+                extra={"thinking_blocks": ["signed"]},
+            ),
+        ],
+    )
+    session._learned_window = 1000
+    session.forget_model_state(provider_changed=False)
+    assert session._learned_window is None
+    assert session.messages[1].extra  # same provider: signatures stay
+    session.forget_model_state(provider_changed=True)
+    assert session.messages[1].extra == {}
+    assert session.messages[1].tool_calls[0].extra == {}
+    assert [m.role for m in session.messages] == ["user", "assistant"]  # history stays
+
+
+def test_a_line_torn_by_a_crash_costs_only_itself(tmp_path):
+    store = SessionStore(tmp_path, "s1")
+    store.message(Message("user", "first"))
+    with store.path.open("ab") as fh:
+        fh.write('{"kind": "message", "message": {"content": "при'.encode()[:-1])
+    again = SessionStore(tmp_path, "s1")  # resumed: goes on in the same file
+    again.message(Message("user", "second"))
+    loaded = SessionStore.load(tmp_path, "s1")
+    assert [m.content for m in loaded.messages] == ["first", "second"]
+
+
+def _calls(*ids):
+    return Message("assistant", "", tool_calls=[ToolCall(i, "bash", "{}") for i in ids])
+
+
+def test_open_calls_are_answered_before_what_came_later(tmp_path):
+    session = Session(config(tmp_path), ScriptedProvider([Turn(text="ok")]))
+    done = Message("tool", "done", tool_call_id="a", name="bash")
+    note = Message("user", "files were restored", meta={"kind": "undo"})
+    session.messages = [Message("user", "task"), _calls("a", "b"), done, note]
+    session._close_dangling_calls()
+    assert [m.role for m in session.messages] == ["user", "assistant", "tool", "tool", "user"]
+    assert session.messages[3].tool_call_id == "b"
+    loaded = SessionStore.load(session.config.home, session.session_id).messages
+    assert [m.tool_call_id for m in loaded] == [m.tool_call_id for m in session.messages]
+
+
+def test_nothing_is_summarized_when_nothing_would_go(tmp_path):
+    provider = ScriptedProvider([Turn(text="a summary")])
+    session = Session(config(tmp_path), provider)
+    result = Message("tool", "x" * 900, tool_call_id="a", name="bash")
+    before = [Message("user", "task"), _calls("a"), result]
+    session.messages = list(before)
+
+    async def go():
+        assert not await session._summarize(1000, lambda e: None, retain_tokens=10)
+        assert not await session._drop_head(1000, lambda e: None, retain_tokens=10)
+
+    asyncio.run(go())
+    assert session.messages == before
+    assert provider.requests == []
+
+
+@pytest.mark.parametrize("finish_reason", ["tool_calls", "length"])
+def test_a_hook_that_ends_the_run_stops_the_other_calls_too(tmp_path, finish_reason):
+    home = tmp_path / "home"
+    home.mkdir()
+    halt = json.dumps({"continue": False, "stopReason": "budget spent"}).replace('"', "'")
+    script = tmp_path / "halt.py"
+    script.write_text(f"import json\nprint(json.dumps({halt.replace('false', 'False')}))\n")
+    command = f'"{Path(sys.executable).as_posix()}" "{script.as_posix()}"'
+    entry = {"matcher": "write", "hooks": [{"type": "command", "command": command}]}
+    (home / "hooks.json").write_text(json.dumps({"hooks": {"PostToolUse": [entry]}}))
+    calls = [("write", {"file_path": f"{n}.txt", "content": n}) for n in ("one", "two")]
+    provider = ScriptedProvider([Turn(calls=calls, finish_reason=finish_reason), Turn(text="on")])
+    end = finish(run(Session(config(tmp_path, hooks=True), provider)))
+    assert "budget spent" in end.reason
+    assert len(provider.requests) == 1
+    assert (tmp_path / "one.txt").exists()
+    assert not (tmp_path / "two.txt").exists()
+
+
+def test_compact_at_does_not_exceed_what_the_model_takes():
+    big = SessionConfig(model="m", workspace=Path(), home=Path(), compact_at_tokens=200_000)
+    assert big.compaction_threshold(32_000) < 32_000
+    assert big.compaction_threshold(1_000_000) == 200_000

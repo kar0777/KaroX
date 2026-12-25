@@ -44,7 +44,7 @@ class Plugin:
     version: str = ""
 
     def parts(self) -> list[str]:
-        """What it brings: "3 skills", "1 command", "MCP"."""
+        """What it brings: "3 skills", "1 command", "MCP", "hooks"."""
         out = []
         skills = _count(self.folder / "skills", "*/SKILL.md")
         commands = _count(self.folder / "commands", "**/*.md")
@@ -54,6 +54,8 @@ class Plugin:
             out.append(f"{commands} command{'s' if commands != 1 else ''}")
         if mcp_file(self.folder) is not None:
             out.append("MCP")
+        if (self.folder / "hooks" / "hooks.json").is_file():
+            out.append("hooks")
         return out
 
 
@@ -182,7 +184,8 @@ def install(home: Path, source: str, *, name: str | None = None) -> Plugin:
             shutil.copytree(here, fresh, ignore=shutil.ignore_patterns(".git"))
         if not Plugin(target_name, fresh, True).parts():
             raise PluginError(
-                f"{source} has no skills/, commands/ or MCP config: not a plugin (nothing kept)"
+                f"{source} has no skills/, commands/, hooks/ or MCP config: not a plugin "
+                "(nothing kept)"
             )
         try:
             os.rename(fresh, target)  # fails if the name was taken meanwhile

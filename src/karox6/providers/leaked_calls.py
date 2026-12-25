@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import re
+import secrets
 from collections.abc import Iterable
 from typing import Any
 
@@ -48,8 +49,9 @@ def recover_leaked_calls(text: str, tool_names: Iterable[str]) -> tuple[str, lis
         if found is None:
             continue
         start, raw = found
+        batch = secrets.token_hex(4)  # the ids stay unique across turns
         calls = [
-            ToolCall(id=f"call_leaked_{n}", name=name, arguments=json.dumps(args))
+            ToolCall(id=f"call_leaked_{batch}_{n}", name=name, arguments=json.dumps(args))
             for n, (name, args) in enumerate(raw)
             if name in names
         ]

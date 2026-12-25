@@ -14,7 +14,6 @@ taken again and compared with the first ones, once.
 
 from __future__ import annotations
 
-import re
 from pathlib import PurePosixPath
 
 from karox6.tools.browser import Shot
@@ -81,13 +80,3 @@ def compare_prompt(task: list[str], said: list[str]) -> str:
         for number, text in enumerate(said, 1)
     )
     return f"{COMPARE}\n\n{order}\n\n# Task\n{asked}"
-
-
-def claims(reply: str) -> str:
-    """The report, or nothing when nothing was found."""
-    text = reply.strip()
-    # the word alone on the first or last line; some explain beside it what they compared
-    for line in text.splitlines()[:1] + text.splitlines()[-1:]:
-        if re.fullmatch(r"[\W_]*nothing[\W_]*", line, re.IGNORECASE):
-            return ""
-    return text[:8_000]

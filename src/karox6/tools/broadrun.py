@@ -20,8 +20,6 @@ from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
-from karox6.tools.testclock import _NOT_A_RUN, _segment, _unredirected
-
 if TYPE_CHECKING:
     from karox6.tools.base import ToolContext
 
@@ -44,6 +42,39 @@ _REDIRECT = re.compile(r"(?:\d|&)?>[>|]?\s*([^\s;|&]*(?:&\d)?)")
 _SUBSTITUTION = re.compile(r"\$\(([^()]*)\)")
 _PYTHON = re.compile(r"(?:^|/)(?:python|pypy)[\d.]*(?:\.exe)?$", re.I)
 _WRAPPERS = {"timeout", "time", "nice", "stdbuf", "exec"}
+_RUNNERS = {"pytest", "py.test", "unittest", "tox", "nox"}
+# words that may come before the runner: wrappers and their options
+_BEFORE_A_RUNNER = {
+    "timeout",
+    "uv",
+    "run",
+    "poetry",
+    "pdm",
+    "hatch",
+    "pipenv",
+    "exec",
+    "time",
+    "env",
+    "nice",
+    "xvfb-run",
+    "coverage",
+    "-m",
+    "--",
+    "stdbuf",
+    "-oL",
+    "-eL",
+}
+_NOT_A_RUN = {
+    "--version",
+    "-V",
+    "--help",
+    "-h",
+    "--collect-only",
+    "--co",
+    "--fixtures",
+    "--markers",
+    "--setup-plan",
+}
 # pytest options. Reports: final_check has its own. Flags and values are passed on.
 _REPORT = {"--tb", "--durations", "--color", "--maxfail"}
 _REPORT_FLAGS = {"--no-header", "--no-summary", "--verbose", "--quiet", "--exitfirst"}
@@ -375,3 +406,46 @@ def _changed_code(ctx: ToolContext) -> bool:
     if base is None or base.broken:
         return False
     return any(p.endswith(".py") and not _TEST_PATH.search(p) for p in changed_paths(base))
+
+
+def _unredirected(words: list[str]) -> list[str]:
+    """``words`` without shell redirections (`2>&1`, `> out`, `&>out`)."""
+    kept: list[str] = []
+    target = False
+    for word in words:
+        if target:
+            target = False
+            continue
+        match = re.match(r"^(?:\d|&)?>>?(&\d)?(.*)$", word)
+        if match is None:
+            kept.append(word)
+        elif not match.group(1) and not match.group(2):
+            target = True  # `>` alone: the file follows
+    return kept
+
+
+def _runner(word: str) -> str | None:
+    name = word.replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
+    return name if name in _RUNNERS else None
+
+
+def _segment(words: list[str]) -> tuple[str, list[str]] | None:
+    """(runner, its arguments) when the command words run tests, else None."""
+    i = 0
+    while i < len(words):
+        word = words[i]
+        name = _runner(word)
+        if name is not None:
+            return name, words[i + 1 :]
+        base = word.replace("\\", "/").rsplit("/", 1)[-1].lower().removesuffix(".exe")
+        if re.fullmatch(r"python[\d.]*|py", base) or base in _BEFORE_A_RUNNER:
+            i += 1
+            continue
+        if "=" in word and not word.startswith("-"):  # VAR=value
+            i += 1
+            continue
+        if re.fullmatch(r"\d+[smh]?", word) or word.startswith("-"):  # timeout 900, -k 9
+            i += 1
+            continue
+        return None
+    return None

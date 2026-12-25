@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -153,32 +154,14 @@ def _resolve_image(raw: str, workspace: Path) -> Path | None:
         return None
 
 
-def store_image(session_dir: Path, source: Path, number: int) -> dict[str, str]:
+def store_image(session_dir: Path, source: Path) -> dict[str, str]:
     """Copy a picture into the session (so that every later request sends the same bytes,
     whatever happens to the original) and return its message attachment."""
     suffix = source.suffix.lower()
-    target = session_dir / "images" / f"{number:03d}{suffix}"
+    target = session_dir / "images" / f"user-{uuid.uuid4().hex[:12]}{suffix}"
     target.parent.mkdir(parents=True, exist_ok=True)
-    if source.resolve() != target.resolve():
-        shutil.copyfile(source, target)
+    shutil.copyfile(source, target)
     return {"path": str(target), "media_type": IMAGE_TYPES.get(suffix, "image/png")}
-
-
-def image_label(path: Path) -> str:
-    """``name (WxH, size)`` for the chat line that confirms an attachment."""
-    size = path.stat().st_size
-    shown = f"{size / 1024:.0f} KB" if size >= 1024 else f"{size} B"
-    dims = ""
-    if path.suffix.lower() == ".png":
-        from karox6.tools.screen import ScreenError, png_size
-
-        try:
-            with path.open("rb") as stream:
-                width, height = png_size(stream.read(32))
-            dims = f"{width}x{height}, "
-        except (OSError, ScreenError):
-            dims = ""
-    return f"{path.name} ({dims}{shown})"
 
 
 def picture_chip(path: Path, number: int) -> str:

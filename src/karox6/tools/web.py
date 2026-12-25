@@ -11,20 +11,24 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import difflib
+import ipaddress
 import json
+import os
 import re
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
-from karox6.browser.chrome import BrowserError, Chrome, Tab, default_profile, downloads_dir
+from karox6.browser.cdp import BrowserError
+from karox6.browser.chrome import Chrome, Tab
 from karox6.tools.base import (
     ApprovalRequest,
     ToolArgsError,
     ToolContext,
     ToolResult,
     parse_arguments,
+    split_keys,
 )
 from karox6.tools.browser import MADE_EVENTS, MADE_EVENTS_NOTE
 
@@ -162,7 +166,8 @@ class BrowserTool:
     read_only = False
 
     def __init__(self, executable: str, home: Path) -> None:
-        self.chrome = Chrome(executable, default_profile(home), downloads_dir())
+        downloads = Path(os.environ.get("KAROX_DOWNLOADS") or Path.home() / "Downloads")
+        self.chrome = Chrome(executable, home / "browser" / "profile", downloads)
         self._lock: asyncio.Lock | None = None
         self._idle: asyncio.TimerHandle | None = None
         self._console_seen: dict[str, int] = {}
@@ -206,9 +211,9 @@ class BrowserTool:
         return outside
 
     async def _idle_close(self) -> None:
-        if self._lock is not None:
-            async with self._lock:
-                await self.chrome.stop()
+        assert self._lock is not None
+        async with self._lock:
+            await self.chrome.stop()
 
     async def _run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         action = str(args.get("action") or "")
@@ -231,7 +236,7 @@ class BrowserTool:
         if action == "steps":
             return await self._steps(args, ctx)
         tab = await chrome.tab()
-        if tab.dialog is not None and action not in ("dialog", "tabs", "tab", "screenshot"):
+        if tab.dialog is not None and action not in ("dialog", "tabs", "tab"):
             return ToolResult(
                 f"Error: a {tab.dialog['type']} dialog is open: {tab.dialog['message']!r}. "
                 "Answer it with action=dialog accept=true|false (text= for a prompt).",
@@ -266,8 +271,7 @@ class BrowserTool:
             key = str(args.get("key") or "").strip()
             if not key:
                 return _error("press needs key=, e.g. Enter")
-            last = key.lower().split("+")[-1].strip() or key.lower()
-            if last in ("enter", "numpadenter", "space", " ") and (
+            if split_keys(key)[1].lower() in ("enter", "space") and (
                 blocked := await self._payment_gate(tab, "", f"press {key}", ctx)
             ):
                 return blocked
@@ -332,7 +336,7 @@ class BrowserTool:
             return ToolResult(f"Result: {text}" + self._extras(tab) + note)
         if action == "console":
             lines = list(tab.console)
-            self._console_seen[tab.target_id] = len(tab.console)
+            self._console_seen[tab.target_id] = tab.console_total
             return ToolResult("\n".join(lines) if lines else "No errors or warnings on this page.")
         if action == "dialog":
             if tab.dialog is None:
@@ -348,7 +352,7 @@ class BrowserTool:
                 )
             ):
                 return blocked
-            await chrome._answer_dialog(
+            await chrome.answer_dialog(
                 tab, accept=bool(args.get("accept")), text=str(args.get("text") or "")
             )
             await chrome.settle(tab)
@@ -430,8 +434,9 @@ class BrowserTool:
         if not raw:
             return _error("open needs url=")
         url = raw
-        # Two letters at least: "C:" starts a Windows path, not a scheme.
-        scheme = re.match(r"^([a-z][a-z0-9+.-]+):", raw, re.IGNORECASE)
+        # Two letters at least: "C:" starts a Windows path, not a scheme. Digits after the
+        # colon are a port: localhost:3000.
+        scheme = re.match(r"^([a-z][a-z0-9+.-]+):(?!\d+(?:[/?#]|$))", raw, re.IGNORECASE)
         if scheme and scheme.group(1).lower() == "file":
             parts = urlsplit(raw)
             if parts.netloc not in ("", "localhost"):
@@ -439,6 +444,7 @@ class BrowserTool:
                 return _error("open takes files on this computer, not on a network share")
             # outside the allowed root: refused like read
             url = ctx.resolve(url2pathname(parts.path)).resolve().as_uri()
+            url += re.sub(r"^[^?#]*", "", raw)
         elif scheme and scheme.group(1).lower() not in ("http", "https", "about"):
             return _error(f"open takes http(s) addresses and files, not {scheme.group(1)}:")
         if not scheme:
@@ -446,7 +452,7 @@ class BrowserTool:
             if path.is_file():
                 url = path.resolve().as_uri() + raw[len(raw.split("#")[0].split("?")[0]) :]
             else:
-                url = "https://" + raw
+                url = ("http://" if _local_host(raw) else "https://") + raw
         chrome = self.chrome
         if args.get("new_tab"):
             tab = await chrome.new_tab("about:blank")
@@ -878,9 +884,9 @@ class BrowserTool:
         notes = chrome.notes + tab.notes
         chrome.notes.clear()
         tab.notes.clear()
-        seen = self._console_seen.get(tab.target_id, 0)
-        fresh = list(tab.console)[seen:] if seen <= len(tab.console) else list(tab.console)
-        self._console_seen[tab.target_id] = len(tab.console)
+        new = tab.console_total - self._console_seen.get(tab.target_id, 0)
+        fresh = list(tab.console)[-new:] if new else []
+        self._console_seen[tab.target_id] = tab.console_total
         errors = [line for line in fresh if not line.startswith("warning:")]
         if errors:
             shown = errors[-5:]
@@ -996,6 +1002,18 @@ def _local_allowed(url: str, ctx: ToolContext) -> bool:
     try:
         ctx.resolve(url2pathname(parts.path))
     except Exception:  # outside the allowed root
+        return False
+    return True
+
+
+def _local_host(address: str) -> bool:
+    """An address without a scheme names a development server: localhost or an IP number."""
+    host = urlsplit(f"//{address}").hostname or ""
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
         return False
     return True
 

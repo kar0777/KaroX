@@ -57,11 +57,6 @@ def load_key(home: Path, name: str = "") -> str | None:
     return None
 
 
-def forget_key(home: Path, name: str = "") -> None:
-    with contextlib.suppress(OSError):
-        key_path(home, name).unlink()
-
-
 def _protect(data: bytes) -> bytes:
     if sys.platform == "win32":
         return b"dpapi:" + base64.b64encode(_dpapi(data, encrypt=True))

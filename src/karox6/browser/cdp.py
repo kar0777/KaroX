@@ -14,7 +14,11 @@ from karox6.browser.ws import ConnectionClosed, WebSocket
 Listener = Callable[[str, dict[str, Any], str | None], None]
 
 
-class CDPError(Exception):
+class BrowserError(Exception):
+    pass
+
+
+class CDPError(BrowserError):
     pass
 
 

@@ -9,6 +9,7 @@ model is picked from the provider's own list when the server has one.
 
 from __future__ import annotations
 
+import os
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
@@ -132,6 +133,7 @@ class Choice:
     model: str
     key: str | None
     name: str = ""  # the saved key's name (credentials-<name>); "" = the unnamed one
+    key_env: str = ""  # the variable the profile takes its key from instead
     bridge_only: bool = False  # no model here: ChatGPT or Claude works through /bridge
 
 
@@ -201,18 +203,20 @@ async def _saved(talk: _Talk, name: str, table: dict[str, Any]) -> Choice | None
     base_url = str(table.get("base_url") or "")
     # A profile written by hand has no key name: its own name, never the unnamed key.
     key_name = str(table.get("saved_key") or name)
-    key = load_key(home, key_name)
+    key_env = str(table.get("api_key_env") or "")
+    key = os.environ.get(key_env) or None if key_env else None
+    if key is None:
+        key, key_env = load_key(home, key_name), ""
     if key is None and not table.get("api_key_env") and not _on_this_computer(base_url):
         key = (await talk.read_secret("API key (hidden; Enter to skip): ")).strip() or None
         if key:
-            key_name = key_name or name
             save_key(home, key, key_name)
     model = await _model(talk, provider, base_url, key, str(table["model"]))
     if model is None:
         return None
     save_provider(name, {**table, "model": model, "saved_key": key_name})
     write(f"saved: {name}, model {model}. Next time just run: karox\n\n")
-    return Choice(provider, base_url, model, key, key_name)
+    return Choice(provider, base_url, model, key, key_name, key_env)
 
 
 async def _new(talk: _Talk, preset: Preset) -> Choice | None:

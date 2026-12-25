@@ -103,7 +103,7 @@ class OpenAIResponsesProvider(StreamProvider):
         finish: str | None = None
         model: str | None = None
 
-        def feed(event: dict[str, Any]) -> None:
+        def feed(event: dict[str, Any]) -> bool:
             nonlocal finish, model
             typ = event.get("type")
             if typ in ("error", "response.failed"):
@@ -147,6 +147,7 @@ class OpenAIResponsesProvider(StreamProvider):
                         str(reason), "other"
                     )
                 )
+            return finish is not None
 
         headers = {"content-type": "application/json", **self.headers}
         if self.api_key:
@@ -169,7 +170,13 @@ class OpenAIResponsesProvider(StreamProvider):
             for i, item in sorted(items.items())
             if item.get("type") == "function_call"
         ]
-        reasoning = [item for _, item in sorted(items.items()) if item.get("type") == "reasoning"]
+        reasoning = [
+            item
+            for _, item in sorted(items.items())
+            if item.get("type") == "reasoning"
+            # cut before its content came: the API would refuse the next request over it
+            and not (finish == "length" and not item.get("encrypted_content"))
+        ]
         msg = Message(
             "assistant",
             "".join(text),

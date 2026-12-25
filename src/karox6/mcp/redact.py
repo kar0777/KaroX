@@ -70,7 +70,13 @@ _PEM_HEAD = re.compile(
 # Key lines above an END line whose BEGIN is not in the text (`tail`, a read from an
 # offset, an output cut in the middle); a match is masked only if END follows it.
 _PEM_TAIL = re.compile(
-    r"(?:(?<![^\n])|(?<=\\n))(?:" + _LINE_NO + r"[ \t]*" + _B64 + "(?P<brk>" + _BREAK + "))+"
+    r"(?:(?<![^\n])|(?<=\\n)|(?<=[\"']))(?:"
+    + _LINE_NO
+    + r"[ \t]*"
+    + _B64
+    + "(?P<brk>"
+    + _BREAK
+    + "))+"
 )
 _PEM_END = re.compile(_LINE_NO + r"[ \t]*" + _END)
 _PRIVATE_KEY = MARK + "private key]"
@@ -134,7 +140,7 @@ def redact(text: str) -> str:
     text = _AUTH.sub(_credentials, text)
     text = _BEARER.sub(_credentials, text)
     if "://" in text:
-        text = _URL_CREDS.sub(_url_password, text)
+        text = _URL_CREDS.sub(lambda m: _credentials(m, "password"), text)
     return _ASSIGN.sub(_assignment, text)
 
 
@@ -235,16 +241,10 @@ def _key_tail(m: re.Match[str]) -> str:
     return _PRIVATE_KEY + m.group("brk") if _PEM_END.match(m.string, m.end()) else m.group()
 
 
-def _credentials(m: re.Match[str]) -> str:
+def _credentials(m: re.Match[str], kind: str = "credentials") -> str:
     if _TEMPLATE.search(m.group("cred")):
         return m.group()
-    return _swap(m, "cred", "credentials")
-
-
-def _url_password(m: re.Match[str]) -> str:
-    if _TEMPLATE.search(m.group("cred")):
-        return m.group()
-    return _swap(m, "cred", "password")
+    return _swap(m, "cred", kind)
 
 
 def _assignment(m: re.Match[str]) -> str:

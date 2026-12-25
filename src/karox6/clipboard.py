@@ -78,14 +78,8 @@ def grab_image(target: Path) -> Path:
     fake = _fake_dir()
     if fake is not None:
         source = fake / "image.png"
-        if not source.is_file():
-            raise ClipboardError(
-                "the clipboard holds no picture (copy an image or a screenshot first)"
-            )
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(source.read_bytes())
-        return target
-    if sys.platform == "win32":
+        data = source.read_bytes() if source.is_file() else None
+    elif sys.platform == "win32":
         data = _windows_png()
     elif sys.platform == "darwin":
         data = _mac_png(target)

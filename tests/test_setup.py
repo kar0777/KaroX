@@ -215,3 +215,25 @@ def test_a_saved_server_on_this_computer_asks_no_key(tmp_path, monkeypatch):
     read, _secret, out = _talk(["1", ""])  # the saved Ollama, its model
     choice = asyncio.run(run_setup(read, secret, out.append, home, lister=_no_list))
     assert (choice.name, choice.model, choice.key) == ("ollama", "qwen3-coder", None)
+
+
+def test_a_profile_that_names_a_key_variable_keeps_using_it(tmp_path, monkeypatch):
+    monkeypatch.setenv("KAROX_CONFIG", str(tmp_path / "config.toml"))
+    monkeypatch.setenv("WORK_API_KEY", "sk-work")
+    (tmp_path / "config.toml").write_text(
+        '[profiles.work]\nmodel = "q"\nbase_url = "https://llm.work/v1"\n'
+        'api_key_env = "WORK_API_KEY"\n',
+        encoding="utf-8",
+    )
+    keys = []
+
+    async def lister(kind, base_url, key):
+        keys.append(key)
+        return ["q"]
+
+    read, secret, out = _talk(["1", ""], key="")
+    choice = asyncio.run(run_setup(read, secret, out.append, tmp_path / "home", lister=lister))
+    assert keys == ["sk-work"]
+    assert choice.key == "sk-work"
+    assert choice.key_env == "WORK_API_KEY"  # the variable is read, not saved
+    assert load_key(tmp_path / "home", "work") is None

@@ -105,10 +105,10 @@ def test_http_server_with_bearer(tmp_path, monkeypatch):
                 assert all(n.startswith("mcp__karox__") for n in by_name)
                 assert by_name["mcp__karox__karox_runs"].read_only is True
                 handle = handles[0]
-                assert handle.connection.session_id in http.sessions
+                session_id = handle.connection.session_id
             finally:
                 await close_all(handles)
-            assert http.sessions == {}  # the client ended its MCP session
+            assert list(http.ended) == [session_id]  # the client ended its MCP session
 
     asyncio.run(go())
 
@@ -263,7 +263,7 @@ def test_http_starts_a_new_session_after_404(ctx):
         assert (await tool.run({}, ctx)).content == "ok s1"
         state["expire"] = True  # the server restarted and forgot s1
         assert (await tool.run({}, ctx)).content == "ok s2"
-        assert conn.sessions_started == 2
+        assert state["session"] == 2
         await conn.close()
 
     asyncio.run(go())
@@ -314,7 +314,7 @@ def test_http_concurrent_404s_renew_the_session_once(ctx):
         state["dead"].add("s1")
         results = await asyncio.gather(*(tool.run({}, ctx) for _ in range(4)))
         assert [r.content for r in results] == ["s2"] * 4
-        assert conn.sessions_started == 2
+        assert state["session"] == 2
         await conn.close()
 
     asyncio.run(go())
@@ -562,3 +562,23 @@ def test_media_from_calls_in_the_same_second_never_overwrite(tmp_path):
     two = render_result(result, save_dir=tmp_path, name="t")
     assert one != two
     assert len(list(tmp_path.iterdir())) == 2
+
+
+def test_closing_does_not_wait_for_a_server_that_hangs(monkeypatch):
+    import httpx
+
+    from karox6.mcp import client as mcp_client
+
+    async def hangs(request):
+        await asyncio.sleep(30)
+        return httpx.Response(200)
+
+    async def go():
+        conn = mcp_client.HttpConnection(
+            "http://mcp.test/mcp", transport=httpx.MockTransport(hangs)
+        )
+        conn.session_id = "s1"
+        await asyncio.wait_for(conn.close(), 5)
+
+    monkeypatch.setattr(mcp_client, "CLOSE_TIMEOUT_S", 0.05)
+    asyncio.run(go())

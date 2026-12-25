@@ -317,3 +317,29 @@ def test_client_metadata_is_never_fetched_from_private_addresses():
     ):
         assert not mod._public_https(url), url
         assert mod._fetch_client_metadata(url) is None
+
+
+def test_redirects_and_client_ids_that_cannot_be_used_are_refused(tmp_path):
+    bad = [
+        "https://example.com/cb\r\nX-Injected: 1",
+        "https://example.com/вход",
+        "https://[bad",
+        "https://example.com:99999/cb",
+    ]
+
+    async def steps(client, oauth):
+        for uri in bad:
+            r = await client.post("/oauth/register", json={"redirect_uris": [uri]})
+            assert (r.status_code, r.json()["error"]) == (400, "invalid_redirect_uri"), uri
+        for client_id in ("https://[bad", "https://example.com:99999/c"):
+            r = await client.get("/oauth/authorize", params={"client_id": client_id})
+            assert r.status_code == 400
+
+    serve(tmp_path, steps)
+
+
+def test_an_ipv6_loopback_host_is_http(tmp_path):
+    oauth = OAuth(tmp_path / "oauth.json")
+    for host in ("[::1]:8765", "[::1]", "127.0.0.1:8765", "localhost"):
+        assert oauth.base_url({"host": host}) == f"http://{host}"
+    assert oauth.base_url({"host": "box.ts.net:8443"}) == "https://box.ts.net:8443"

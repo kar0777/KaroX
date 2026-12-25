@@ -101,8 +101,6 @@ class WebSocket:
                 continue
             if opcode == 0x8:
                 self.closed = True
-                with contextlib.suppress(Exception):
-                    await self._send_frame(0x8, payload[:2])
                 raise ConnectionClosed("closed by the browser")
             if opcode in (0x1, 0x2):
                 kind, parts = opcode, [payload]

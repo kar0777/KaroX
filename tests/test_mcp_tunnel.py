@@ -430,3 +430,11 @@ def test_the_server_checks_its_tunnel_in_the_background(
     asyncio.run(scenario())
     assert events[:2] == ["keep", "keep"]
     assert events.count("stop") == 1  # the route is removed on exit
+
+
+def test_the_karox_path_comes_back_after_serve_reset() -> None:
+    """`tailscale serve reset` empties the whole configuration, the listener on 443 too."""
+    fake = FakeTailscale(serve=merged(busy(443, "http://127.0.0.1:3001"), busy(8443, TARGET[:-1])))
+    tunnel = open_tailscale(8765, exe="ts", run=fake)
+    fake.serve = {}
+    assert "put it back" in (tunnel.keep() or "")

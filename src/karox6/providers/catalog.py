@@ -52,14 +52,6 @@ class ModelEntry:
         return out
 
 
-async def list_models(
-    kind: str, base_url: str | None, api_key: str | None, *, timeout_s: float = TIMEOUT_S
-) -> list[str]:
-    """Model ids the provider lists for this key, sorted; CatalogError when it cannot say."""
-    entries = await list_entries(kind, base_url, api_key, timeout_s=timeout_s)
-    return [e.id for e in entries]
-
-
 async def list_entries(
     kind: str, base_url: str | None, api_key: str | None, *, timeout_s: float = TIMEOUT_S
 ) -> list[ModelEntry]:
@@ -241,10 +233,6 @@ _NOT_CHAT = re.compile(
     r"embed|moderation|\bocr\b|-ocr|tts|transcri|whisper|realtime|dall-e|image-gen|rerank",
     re.IGNORECASE,
 )
-
-
-def chat_models(models: list[str]) -> list[str]:
-    return [m for m in models if not _NOT_CHAT.search(m)]
 
 
 def chat_entries(entries: Sequence[ModelEntry]) -> list[ModelEntry]:

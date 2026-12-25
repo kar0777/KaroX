@@ -6,13 +6,17 @@ nothing here calls SendInput, SetForegroundWindow, SetFocus or similar.
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import sys
 import time
+from collections.abc import Iterator
 from ctypes import wintypes as w
 from functools import cache
 from pathlib import PureWindowsPath
 from typing import Any
+
+from karox6.tools.base import split_keys
 
 if sys.platform != "win32":  # pragma: no cover - imported only on Windows
     raise ImportError("Windows-only")
@@ -57,6 +61,7 @@ VK = {
     "insert": 0x2D,
     "delete": 0x2E,
     "del": 0x2E,
+    "+": 0x6B,  # the number block's: no Shift needed
     **{f"f{n}": 0x6F + n for n in range(1, 13)},
 }
 EXTENDED = {0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2D, 0x2E}
@@ -181,34 +186,38 @@ def child_at(hwnd: int, x: int, y: int) -> tuple[int, int, int]:
     user32 = _api()[0]
     target = hwnd
     for _ in range(32):  # nesting depth: bounded against odd parent loops
-        local = _client_point(target, x, y)
-        child = user32.ChildWindowFromPointEx(
-            target, w.POINT(*local), CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT
-        )
+        with _scale_of(target):
+            local = _client_point(target, x, y)
+            child = user32.ChildWindowFromPointEx(
+                target, w.POINT(*local), CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT
+            )
         if not child or int(child) == int(target):
             return target, *local
         target = int(child)
-    return target, *_client_point(target, x, y)
+    with _scale_of(target):
+        return target, *_client_point(target, x, y)
 
 
-def _client_point(hwnd: int, x: int, y: int) -> tuple[int, int]:
-    """Physical screen pixels to client coordinates as the window itself counts them: a
-    DPI-unaware window on a 150% display counts in smaller, scaled pixels."""
+@contextlib.contextmanager
+def _scale_of(hwnd: int) -> Iterator[None]:
+    """This thread counts pixels as the window does: a DPI-unaware window on a 150%
+    display counts in smaller, scaled ones."""
     user32 = _api()[0]
-    point = w.POINT(x, y)
     getter = getattr(user32, "GetWindowDpiAwarenessContext", None)
     setter = getattr(user32, "SetThreadDpiAwarenessContext", None)
-    convert = getattr(user32, "PhysicalToLogicalPointForPerMonitorDPI", None)
-    previous = None
-    if getter and setter:
-        previous = setter(getter(hwnd))
+    previous = setter(getter(hwnd)) if getter and setter else None
     try:
-        if convert is not None:
-            convert(hwnd, ctypes.byref(point))
-        user32.ScreenToClient(hwnd, ctypes.byref(point))
+        yield
     finally:
         if previous and setter:
             setter(previous)
+
+
+def _client_point(hwnd: int, x: int, y: int) -> tuple[int, int]:
+    """Physical screen pixels to client coordinates, within ``_scale_of`` the window."""
+    user32 = _api()[0]
+    point = w.POINT(*_logical_screen(hwnd, x, y))
+    user32.ScreenToClient(hwnd, ctypes.byref(point))
     return point.x, point.y
 
 
@@ -267,19 +276,18 @@ def type_text(target: int, text: str) -> None:
 
 def key_codes(combo: str) -> tuple[list[int], int]:
     """("Control+S") -> ([VK_CONTROL], VK_S); raises ValueError for an unknown key."""
-    parts = [part.strip() for part in combo.split("+") if part.strip()]
-    if not parts:
-        raise ValueError("no key given")
-    *mods, key = parts
+    mods, key = split_keys(combo)
     modifiers = []
     for mod in mods:
-        code = VK.get(mod.lower().replace("meta", "win"))
+        code = VK.get(mod.lower())
         if code not in (0x10, 0x11, 0x12):
             raise ValueError(f"unknown modifier {mod!r} (use Control, Alt or Shift)")
         modifiers.append(code)
     lower = key.lower()
     if lower in VK:
         return modifiers, VK[lower]
+    if len(key) == 1 and key.isascii() and key.isalnum():
+        return modifiers, ord(key.upper())  # these keys have one number on every layout
     if len(key) == 1:
         scan = _api()[0].VkKeyScanW(key)
         if scan != -1:

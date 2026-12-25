@@ -373,21 +373,7 @@ def _add_session_args(p: argparse.ArgumentParser, settings: dict[str, Any] | Non
         default=None,
         help="model calls per turn (default: no limit)",
     )
-    p.add_argument(
-        "--wrap-up-steps",
-        type=int,
-        default=None,
-        help="ask the model to wrap up after this many steps, and for its final answer 30 "
-        "steps later (default: never)",
-    )
     p.add_argument("--max-seconds", type=float, default=None)
-    p.add_argument(
-        "--deadline-notice",
-        type=int,
-        default=None,
-        help="with --max-seconds: tell the model this many seconds before the limit to "
-        "make sure its deliverables exist (default: never)",
-    )
     p.add_argument("--max-cost", type=float, default=None, help="USD, needs --price-*")
     p.add_argument(
         "--context-window",
@@ -444,12 +430,6 @@ def _add_session_args(p: argparse.ArgumentParser, settings: dict[str, Any] | Non
         help="offer the agent tool: delegate investigations to child sessions (experimental)",
     )
     p.add_argument(
-        "--review",
-        action="store_true",
-        help="before finishing, an independent reviewer checks the change against the task "
-        "and the agent fixes what it reproduced (experimental)",
-    )
-    p.add_argument(
         "--fresh-read",
         action="store_true",
         help="when the run built something new, the model reads the finished files once more "
@@ -468,78 +448,16 @@ def _add_session_args(p: argparse.ArgumentParser, settings: dict[str, Any] | Non
         "first version and begins to test it, not when it is about to finish (experimental)",
     )
     p.add_argument(
-        "--code-mode",
-        action="store_true",
-        help="offer run_code: one Python program makes several tool calls (experimental)",
-    )
-    p.add_argument(
-        "--baseline-check",
-        action="store_true",
-        help="when a test run reports failing tests, re-run them on the code as the session "
-        "found it and say which were failing before (experimental, pytest)",
-    )
-    p.add_argument(
-        "--test-watch",
-        action="store_true",
-        help="track which test a pytest run is in, show it while the run is silent and end a "
-        "wait early when one test hangs (experimental)",
-    )
-    p.add_argument(
         "--final-check",
         action="store_true",
         help="offer final_check: new tests on the change and on the original code plus the "
         "related tests in one call (experimental, pytest)",
     )
     p.add_argument(
-        "--test-clock",
-        action="store_true",
-        help="time test commands, keep the times per project and say how long slow runs "
-        "take (experimental)",
-    )
-    p.add_argument(
-        "--syntax-check",
-        action="store_true",
-        help="after an edit, say when a Python, JSON or TOML file that parsed no longer "
-        "does (experimental)",
-    )
-    p.add_argument(
-        "--copy-notes",
-        action="store_true",
-        help="after an edit, list other places that still hold the replaced code (experimental)",
-    )
-    p.add_argument(
-        "--command-wait-cap",
-        type=int,
-        default=None,
-        metavar="SECONDS",
-        help="wait at most this long for a foreground command; it then keeps running as a "
-        "background job (experimental; default: the tool's own maximum)",
-    )
-    p.add_argument(
-        "--finish-gate",
-        action=argparse.BooleanOptionalAction,
-        default=False,
-        help="check changes once before finishing in a git repo (default: off)",
-    )
-    p.add_argument(
         "--progress-guard",
         action=argparse.BooleanOptionalAction,
         default=True,
         help="inject a wrap-up notice after prolonged steps without progress (default: on)",
-    )
-    p.add_argument(
-        "--finish-after-green",
-        action=argparse.BooleanOptionalAction,
-        default=False,
-        help="once, when the changed code first passes a test run, ask the model to finish "
-        "unless a named requirement is still open (git repos; experimental, default: off)",
-    )
-    p.add_argument(
-        "--batch-steps",
-        action=argparse.BooleanOptionalAction,
-        default=False,
-        help="after several steps that each made one read, search or same-file edit, ask the "
-        "model to batch them into one step (experimental, default: off)",
     )
     if settings:
         p.set_defaults(**settings)
@@ -1065,7 +983,9 @@ async def _chat_async(args: argparse.Namespace, splash: Any = None) -> int:
             choice.model,
         )
         args.saved_key = choice.name
-        if choice.key:  # what was just typed, not a variable set for another server
+        if choice.key_env:
+            args.api_key_env = choice.key_env
+        elif choice.key:  # what was just typed, not a variable set for another server
             args.api_key_env = None
         elif stashed_key is not None and args.api_key_env:
             os.environ[args.api_key_env] = stashed_key  # _provider() takes it out again
@@ -1256,26 +1176,13 @@ def _session_config(
         system_prompt=system_prompt,
         system_append=args.append_system_prompt,
         subagents=args.subagents,
-        review=args.review,
         fresh_read=args.fresh_read,
         fresh_look=args.fresh_look,
         fresh_early=args.fresh_early,
-        finish_gate=args.finish_gate,
         progress_guard=args.progress_guard,
-        finish_after_green=args.finish_after_green,
-        batch_steps=args.batch_steps,
-        code_mode=args.code_mode,
         skills=_skills_on(args),
         hooks=_hooks_on(args),
-        copy_notes=args.copy_notes,
-        baseline_check=args.baseline_check,
-        test_watch=args.test_watch,
         final_check=args.final_check,
-        test_clock=args.test_clock,
-        syntax_check=args.syntax_check,
-        command_wait_cap_s=_positive(args.command_wait_cap),
-        wrap_up_steps=_positive(args.wrap_up_steps),
-        deadline_notice_s=_positive(args.deadline_notice),
     )
 
 
@@ -1305,8 +1212,6 @@ def default_provider(model: str | None, base_url: str | None) -> str:
     """The native Messages API for Claude models on Anthropic's own endpoint: it keeps signed
     thinking blocks across turns (the OpenAI-compatible path drops them, which measured ~1.7x
     the output tokens per call). Everything else defaults to the OpenAI-compatible protocol."""
-    from urllib.parse import urlsplit
-
     url = urlsplit(base_url or "")
     native = not base_url or (url.hostname == "api.anthropic.com" and url.path.rstrip("/") == "")
     if native and (model or "").lower().startswith("claude"):

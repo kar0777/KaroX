@@ -9,7 +9,6 @@ punctuation) is tried; a fallback is used only when it matches exactly one place
 
 from __future__ import annotations
 
-import asyncio
 import re
 import stat
 import unicodedata
@@ -20,8 +19,6 @@ from typing import Any
 from karox6.core.messages import IMAGE_MAX_BYTES, IMAGE_TYPES
 from karox6.tools.atomic import write_atomic
 from karox6.tools.base import ToolContext, ToolResult
-from karox6.tools.clones import TIME_BUDGET_S, copies_note, find_copies
-from karox6.tools.syntaxcheck import syntax_note
 
 READ_LIMIT = 2000
 READ_MAX_LINE = 2000
@@ -268,12 +265,8 @@ class WriteTool:
         ctx.files.record_write(path)
         lines = content.count("\n") + (0 if content.endswith("\n") or not content else 1)
         verb = "Updated" if existed else "Created"
-        broke = ""
-        if ctx.syntax_check:
-            before = old.decode("utf-8", "replace") if existed else None
-            broke = syntax_note(path, before, content, shown)
         return ToolResult(
-            f"{verb} {shown} ({lines} lines).{_outside_note(ctx, path)}{broke}",
+            f"{verb} {shown} ({lines} lines).{_outside_note(ctx, path)}",
             meta={"path": str(path)},
         )
 
@@ -377,16 +370,13 @@ class EditTool:
         snippet = (
             _shown_text(changed_snippet(text, updated.replace("\r\n", "\n"))) if count == 1 else ""
         )
-        copies = await _copies_note(ctx, path, old_n, new_n) if ctx.copy_notes else ""
-        if ctx.syntax_check:
-            copies += syntax_note(path, text, updated.replace("\r\n", "\n"), shown)
         meta: dict[str, Any] = {"path": str(path), "match": how}
         if count == 1 and how == "exactly":
             # 1-based line where the replaced text began (the chat numbers its preview)
             meta["line"] = text.count("\n", 0, text.find(old_n)) + 1
         return ToolResult(
             f"Edited {shown}: replaced {count} occurrence{plural}{note}."
-            f"{_outside_note(ctx, path)}{snippet}{copies}",
+            f"{_outside_note(ctx, path)}{snippet}",
             meta=meta,
         )
 
@@ -399,25 +389,6 @@ def _outside_note(ctx: ToolContext, path: Path) -> str:
     except ValueError:
         return " (outside the workspace)"
     return ""
-
-
-async def _copies_note(ctx: ToolContext, path: Path, old: str, new: str) -> str:
-    """Other places that still hold the replaced code; never fails the edit."""
-    try:
-        path.relative_to(ctx.workspace)
-    except ValueError:
-        return ""
-    budget = ctx.wait_cap_s(TIME_BUDGET_S)  # never past the run's time limit
-    if budget < 0.2:
-        return ""
-    try:
-        found = await asyncio.wait_for(
-            asyncio.to_thread(find_copies, ctx.workspace, path, old, new, budget_s=budget),
-            timeout=budget + 1.0,
-        )
-    except Exception:  # includes the wait timing out: the edit itself already succeeded
-        return ""
-    return copies_note(found, ctx.reported_copies)
 
 
 SNIPPET_CONTEXT = 3

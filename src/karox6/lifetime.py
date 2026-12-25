@@ -25,6 +25,7 @@ from typing import Any
 
 _KILL_ON_JOB_CLOSE = 0x2000
 _BREAKAWAY_OK = 0x0800
+_JOB_MEMORY = 0x0200
 _EXTENDED_LIMIT_INFORMATION = 9
 _PROCESS_SET_QUOTA = 0x0100
 _PROCESS_TERMINATE = 0x0001
@@ -81,16 +82,51 @@ def bind_to_karox(pid: int) -> bool:
             kernel32 = _kernel32()
             if not _ensure_job(kernel32):
                 return False
-            access = _PROCESS_SET_QUOTA | _PROCESS_TERMINATE
-            process = kernel32.OpenProcess(access, False, pid)
-            if not process:
-                return False
-            try:
-                return bool(kernel32.AssignProcessToJobObject(_held["job"], process))
-            finally:
-                kernel32.CloseHandle(process)
+            return _assign(kernel32, _held["job"], pid)
     except (OSError, AttributeError, ValueError):
         return False
+
+
+class Job:
+    """A Windows job object of its own around a child: closing it ends the child's whole
+    process tree, also what outlived its parent, and also when KaroX itself is killed."""
+
+    def __init__(self, kernel32: Any, handle: Any) -> None:
+        self._kernel32, self._handle = kernel32, handle
+
+    @classmethod
+    def holding(cls, pid: int, memory_mb: int = 0) -> Job | None:
+        """Around the just started process ``pid``, whose tree may then not commit more
+        than ``memory_mb``. None elsewhere than on Windows, or when it cannot be made."""
+        if sys.platform != "win32":
+            return None
+        try:
+            kernel32 = _kernel32()
+            handle = _new_job(kernel32, _KILL_ON_JOB_CLOSE, memory_mb)
+            if not handle:
+                return None
+            if _assign(kernel32, handle, pid):
+                return cls(kernel32, handle)
+            kernel32.CloseHandle(handle)
+        except (OSError, AttributeError, ValueError):
+            pass
+        return None
+
+    def close(self) -> None:
+        handle, self._handle = self._handle, None
+        if handle:
+            self._kernel32.TerminateJobObject(handle, 1)
+            self._kernel32.CloseHandle(handle)
+
+
+def _assign(kernel32: Any, job: Any, pid: int) -> bool:
+    process = kernel32.OpenProcess(_PROCESS_SET_QUOTA | _PROCESS_TERMINATE, False, pid)
+    if not process:
+        return False
+    try:
+        return bool(kernel32.AssignProcessToJobObject(job, process))
+    finally:
+        kernel32.CloseHandle(process)
 
 
 def _kernel32() -> Any:
@@ -109,31 +145,38 @@ def _kernel32() -> Any:
     kernel32.OpenProcess.restype = wintypes.HANDLE
     kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
     kernel32.GetCurrentProcess.restype = wintypes.HANDLE
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     return kernel32
 
 
 def _ensure_job(kernel32: Any) -> bool:
+    if "job" not in _held:
+        job = _new_job(kernel32, _KILL_ON_JOB_CLOSE | _BREAKAWAY_OK)
+        if job:
+            _held["job"] = job
+    return "job" in _held
+
+
+def _new_job(kernel32: Any, flags: int, memory_mb: int = 0) -> Any:
     import ctypes
 
-    if "job" in _held:
-        return True
     job = kernel32.CreateJobObjectW(None, None)  # default security: not inheritable
     if not job:
-        return False
-    limits = extended_limits()
-    limits.BasicLimitInformation.LimitFlags = _KILL_ON_JOB_CLOSE | _BREAKAWAY_OK
+        return None
+    limits = _extended_limits()
+    limits.BasicLimitInformation.LimitFlags = flags | (_JOB_MEMORY if memory_mb else 0)
+    limits.JobMemoryLimit = memory_mb * 1024 * 1024
     if not kernel32.SetInformationJobObject(
         job, _EXTENDED_LIMIT_INFORMATION, ctypes.byref(limits), ctypes.sizeof(limits)
     ):
         kernel32.CloseHandle(job)
-        return False
-    _held["job"] = job
-    return True
+        return None
+    return job
 
 
-def extended_limits() -> Any:
+def _extended_limits() -> Any:
     """A zeroed JOBOBJECT_EXTENDED_LIMIT_INFORMATION (144 bytes on 64-bit Windows)."""
     import ctypes
 

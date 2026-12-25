@@ -375,10 +375,10 @@ def _win_capture(query: str | None, max_width: int) -> Shot:
             user32.ReleaseDC(None, screen)
 
 
-def capture_handle(hwnd: int, max_width: int, *, screen_copy: bool = True) -> tuple[Shot, Window]:
-    """One window by handle, and where it is on the screen (physical pixels).
-    ``screen_copy=False``: only what the window paints itself, never the screen
-    area (where other windows on top of it would show)."""
+def capture_handle(hwnd: int, max_width: int) -> tuple[Shot, Window]:
+    """One window by handle, and where it is on the screen (physical pixels). Only what
+    the window paints itself, never the screen area (where other windows on top of it
+    would show)."""
     api = _win32()
     user32 = api.user32
     with _dpi_aware(api):
@@ -393,7 +393,7 @@ def capture_handle(hwnd: int, max_width: int, *, screen_copy: bool = True) -> tu
         if not screen:
             raise ScreenError("Windows gave no screen to capture (no interactive desktop?)")
         try:
-            return _window_png(api, screen, window, max_width, screen_copy), window
+            return _window_png(api, screen, window, max_width, False), window
         finally:
             user32.ReleaseDC(None, screen)
 

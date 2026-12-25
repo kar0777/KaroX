@@ -252,7 +252,7 @@ function snapshot(opts) {
   for (const candidate of document.querySelectorAll('dialog[open], [aria-modal="true"]')) {
     if (visible(candidate) && candidate.getBoundingClientRect().width > 0) modal = candidate;
   }
-  if (modal && !opts.all) {
+  if (modal) {
     lines.push({ text: '(a modal dialog covers the page; only the dialog is shown)', y: 0 });
     flush(); block = modal; walk(modal); flush();
   } else if (root) { walk(root); flush(); }
@@ -264,6 +264,7 @@ function snapshot(opts) {
     const words = String(opts.find).toLowerCase();
     shown = lines.filter(l => l.text.toLowerCase().includes(words));
   }
+  const matches = shown.length;
   const total = shown.reduce((n, l) => n + l.text.length + 1, 0);
   if (total > max) {
     let start = 0;
@@ -277,13 +278,7 @@ function snapshot(opts) {
     above = start; below = shown.length - end;
     shown = shown.slice(start, end);
   }
-  const doc = document.documentElement;
-  return {
-    title: document.title, url: location.href, lines: shown.map(l => l.text),
-    above, below, matches: opts.find ? lines.filter(l => l.text.toLowerCase().includes(String(opts.find).toLowerCase())).length : null,
-    scrollY: Math.round(scrollY), height: Math.round(Math.max(doc.scrollHeight, document.body ? document.body.scrollHeight : 0)),
-    viewport: [innerWidth, innerHeight], modal: !!modal,
-  };
+  return { title: document.title, url: location.href, lines: shown.map(l => l.text), above, below, matches };
 }
 
 function element(ref) {
@@ -351,7 +346,7 @@ function select(css) {
   let all;
   try { all = [...document.querySelectorAll(css)]; } catch (e) { return { error: 'not a valid CSS selector' }; }
   if (!all.length) return { error: 'nothing on the page matches it' };
-  return { ref: refFor(all.find(visible) || all[0]), count: all.length };
+  return { ref: refFor(all.find(visible) || all[0]) };
 }
 
 // Where an element is now, without scrolling to it.
@@ -359,7 +354,7 @@ function box(ref) {
   const el = element(ref);
   if (!el) return null;
   const r = el.getBoundingClientRect(); const [ox, oy] = frameOffset(el);
-  return { x: r.left + ox, y: r.top + oy, width: r.width, height: r.height, view: [innerWidth, innerHeight] };
+  return { x: r.left + ox, y: r.top + oy, width: r.width, height: r.height };
 }
 
 function near(ref) {

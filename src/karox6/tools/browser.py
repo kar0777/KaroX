@@ -29,7 +29,7 @@ from typing import Any
 
 from karox6.browser.cdp import CDP, CDPError
 from karox6.browser.ws import ConnectionClosed
-from karox6.lifetime import join_karox_job
+from karox6.lifetime import Job, join_karox_job
 from karox6.tools.base import ToolContext, ToolResult
 from karox6.tools.proc import kill_tree
 
@@ -520,7 +520,7 @@ async def _run(
         )
     except OSError as exc:
         return 1, f"cannot start the browser: {exc}"
-    job = _Job.attach(proc.pid) if sys.platform == "win32" else None
+    job = Job.holding(proc.pid, JOB_MEMORY_MB)
     tail = _Tail()
     reader = asyncio.ensure_future(tail.pump(proc.stderr))
     try:
@@ -582,7 +582,7 @@ async def _settle(cleanup: Any) -> None:
 
 
 async def _stop(
-    proc: asyncio.subprocess.Process, job: _Job | None, reader: asyncio.Future[Any]
+    proc: asyncio.subprocess.Process, job: Job | None, reader: asyncio.Future[Any]
 ) -> None:
     if job is not None:
         job.close()  # kills every process of the tree, the ones that outlived the leader too
@@ -636,92 +636,6 @@ def _remove(folder: Path) -> None:
         if not folder.exists():
             return
         time.sleep(0.2 * (attempt + 1))
-
-
-class _Job:
-    """A Windows job object holding the browser: closing it ends the whole process tree
-    (JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE), and the tree may not commit more than
-    JOB_MEMORY_MB. Children are put in the job as they start, since the browser itself
-    is assigned a few milliseconds after it starts, before it spawns any."""
-
-    def __init__(self, handle: int) -> None:
-        self.handle = handle
-
-    @classmethod
-    def attach(cls, pid: int) -> _Job | None:
-        try:
-            import ctypes
-            from ctypes import wintypes
-        except ImportError:  # pragma: no cover
-            return None
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined,unused-ignore]
-        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
-        kernel32.OpenProcess.restype = wintypes.HANDLE
-        job = kernel32.CreateJobObjectW(None, None)
-        if not job:
-            return None
-
-        class _Basic(ctypes.Structure):
-            _fields_ = [
-                ("PerProcessUserTimeLimit", ctypes.c_int64),
-                ("PerJobUserTimeLimit", ctypes.c_int64),
-                ("LimitFlags", wintypes.DWORD),
-                ("MinimumWorkingSetSize", ctypes.c_size_t),
-                ("MaximumWorkingSetSize", ctypes.c_size_t),
-                ("ActiveProcessLimit", wintypes.DWORD),
-                ("Affinity", ctypes.c_size_t),
-                ("PriorityClass", wintypes.DWORD),
-                ("SchedulingClass", wintypes.DWORD),
-            ]
-
-        class _Io(ctypes.Structure):
-            _fields_ = [(name, ctypes.c_uint64) for name in ("r", "w", "o", "rb", "wb", "ob")]
-
-        class _Extended(ctypes.Structure):
-            _fields_ = [
-                ("BasicLimitInformation", _Basic),
-                ("IoInfo", _Io),
-                ("ProcessMemoryLimit", ctypes.c_size_t),
-                ("JobMemoryLimit", ctypes.c_size_t),
-                ("PeakProcessMemoryUsed", ctypes.c_size_t),
-                ("PeakJobMemoryUsed", ctypes.c_size_t),
-            ]
-
-        info = _Extended()
-        kill_on_close, job_memory = 0x2000, 0x200
-        info.BasicLimitInformation.LimitFlags = kill_on_close | job_memory
-        info.JobMemoryLimit = JOB_MEMORY_MB * 1024 * 1024
-        extended_limit_information = 9
-        ok = kernel32.SetInformationJobObject(
-            wintypes.HANDLE(job),
-            extended_limit_information,
-            ctypes.byref(info),
-            ctypes.sizeof(info),
-        )
-        process_set_quota_terminate = 0x0100 | 0x0001
-        process = kernel32.OpenProcess(process_set_quota_terminate, False, pid)
-        if not ok or not process:
-            kernel32.CloseHandle(wintypes.HANDLE(job))
-            if process:
-                kernel32.CloseHandle(wintypes.HANDLE(process))
-            return None
-        assigned = kernel32.AssignProcessToJobObject(wintypes.HANDLE(job), wintypes.HANDLE(process))
-        kernel32.CloseHandle(wintypes.HANDLE(process))
-        if not assigned:
-            kernel32.CloseHandle(wintypes.HANDLE(job))
-            return None
-        return cls(job)
-
-    def close(self) -> None:
-        if not self.handle:
-            return
-        import ctypes
-        from ctypes import wintypes
-
-        kernel32 = ctypes.WinDLL("kernel32")  # type: ignore[attr-defined,unused-ignore]
-        kernel32.TerminateJobObject(wintypes.HANDLE(self.handle), 1)
-        kernel32.CloseHandle(wintypes.HANDLE(self.handle))
-        self.handle = 0
 
 
 async def _exited(proc: asyncio.subprocess.Process) -> int:

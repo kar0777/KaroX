@@ -118,6 +118,9 @@ def test_partial_private_keys():
     assert lines[-1] in redact(numbered_tail)
     cut_json = json.dumps({"text": "\n".join(lines[:3])})
     assert json.loads(redact(cut_json)) == {"text": PRIVATE_KEY}
+    tail_json = json.dumps({"text": numbered_tail})  # the first key line follows the quote
+    assert "MIIBOg" not in redact(tail_json)
+    assert lines[-1] in json.loads(redact(tail_json))["text"]
 
 
 @pytest.mark.parametrize(

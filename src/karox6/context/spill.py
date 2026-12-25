@@ -34,7 +34,7 @@ def write_spill(spill_dir: Path, name: str, text: str) -> Path | None:
     try:
         spill_dir.mkdir(parents=True, exist_ok=True)
         path = spill_dir / f"{secrets.token_hex(6)}-{_safe(name)}.txt"
-        path.write_text(text, encoding="utf-8", newline="")
+        path.write_text(text, encoding="utf-8", errors="replace", newline="")
     except OSError:
         return None
     return path

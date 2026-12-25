@@ -17,7 +17,6 @@ from typing import Any
 from urllib.parse import urlsplit
 
 UNIVERSAL_EFFORTS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
-STANDARD_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 OFF_VALUES = frozenset({"off", "default", "none"})
 
 
@@ -535,15 +534,6 @@ def configured_efforts(
     return clean_levels(list(found)) if found is not None else None
 
 
-def builtin_efforts(
-    provider_name: str, model: str, base_url: str | None = None
-) -> tuple[str, ...] | None:
-    """Documented native levels for ``model``; None where any string may go through."""
-    del provider_name  # matching is by model family; the adapter decides the wire shape
-    family = family_for_model(model, base_url)
-    return family.native_levels if family is not None else None
-
-
 def _effort_facts(
     provider_name: str,
     model: str,
@@ -558,16 +548,6 @@ def _effort_facts(
     if family is None:
         return None, None, provider_name
     return family.native_levels, family, family.label
-
-
-def supported_efforts(
-    provider_name: str,
-    model: str,
-    rules: Mapping[str, Sequence[str]] | None = None,
-    base_url: str | None = None,
-) -> tuple[str, ...] | None:
-    """Configured per-model levels, else documented native levels, else unknown."""
-    return _effort_facts(provider_name, model, rules, base_url)[0]
 
 
 def parse_effort(
@@ -658,17 +638,6 @@ def resolve_effort(
     if effort is None:
         return None, None
     return _canonical_effort(effort, provider_name, model, rules, base_url)
-
-
-def validate_effort(
-    value: str,
-    provider_name: str,
-    model: str,
-    rules: Mapping[str, Sequence[str]] | None = None,
-    base_url: str | None = None,
-) -> str:
-    """Canonical lowercase effort, or ValueError listing the universal scale."""
-    return _canonical_effort(value, provider_name, model, rules, base_url)[0]
 
 
 def builtin_wire_effort(value: str | None, model: str, base_url: str | None = None) -> str | None:

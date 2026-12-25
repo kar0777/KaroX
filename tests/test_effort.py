@@ -3,15 +3,27 @@ import pytest
 from karox6.effort import (
     FAMILIES,
     UNIVERSAL_EFFORTS,
+    _canonical_effort,
+    _effort_facts,
     allowed_text,
-    builtin_efforts,
     clean_levels,
     configured_efforts,
     family_for_model,
     resolve_effort,
-    supported_efforts,
-    validate_effort,
 )
+
+
+def builtin_efforts(_provider, model, base_url=None):
+    family = family_for_model(model, base_url)
+    return family.native_levels if family is not None else None
+
+
+def supported_efforts(provider, model, rules):
+    return _effort_facts(provider, model, rules)[0]
+
+
+def validate_effort(value, provider, model, rules=None):
+    return _canonical_effort(value, provider, model, rules)[0]
 
 
 def test_clean_levels_normalizes_and_rejects_bad_lists():

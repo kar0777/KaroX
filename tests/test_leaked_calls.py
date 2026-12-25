@@ -115,3 +115,9 @@ def test_provider_keeps_text_without_tools_or_when_cut():
     result, _ = run_response(sse(chunk({"content": REFORMBOSS}, "length")), req=_req(TOOLS))
     assert result.finish_reason == "length"
     assert not result.message.tool_calls
+
+
+def test_calls_of_two_turns_have_different_ids():
+    text = '<tool_call>{"name": "read", "arguments": {}}</tool_call>'
+    first, second = (recover_leaked_calls(text, ["read"])[1][0].id for _ in range(2))
+    assert first != second

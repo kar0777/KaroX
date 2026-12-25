@@ -208,27 +208,28 @@ def _answers_version(path: str) -> bool:
     return proc.returncode == 0 and b"Python 3" in proc.stdout + proc.stderr
 
 
-def git_summary(workspace: Path) -> str:
-    def git(*args: str) -> str | None:
-        try:
-            proc = subprocess.run(
-                ["git", *args],
-                cwd=workspace,
-                stdin=subprocess.DEVNULL,
-                capture_output=True,
-                timeout=10,
-                check=False,
-            )
-        except (OSError, subprocess.SubprocessError):
-            return None
-        if proc.returncode != 0:
-            return None
-        return proc.stdout.decode("utf-8", "replace").strip()
+def _git(workspace: Path, *args: str) -> str | None:
+    try:
+        proc = subprocess.run(
+            ["git", *args],
+            cwd=workspace,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout.decode("utf-8", "replace").strip()
 
-    if git("rev-parse", "--is-inside-work-tree") != "true":
+
+def git_summary(workspace: Path) -> str:
+    if _git(workspace, "rev-parse", "--is-inside-work-tree") != "true":
         return "Git: not a git repository"
-    branch = git("branch", "--show-current") or "(detached HEAD)"
-    status = git("status", "--porcelain=v1") or ""
+    branch = _git(workspace, "branch", "--show-current") or "(detached HEAD)"
+    status = _git(workspace, "status", "--porcelain=v1") or ""
     dirty = len([ln for ln in status.splitlines() if ln.strip()])
     state = f"{dirty} changed/untracked paths" if dirty else "clean working tree"
     return f"Git: repository on branch {branch}, {state}"
@@ -270,17 +271,5 @@ def project_instructions(workspace: Path) -> str:
 
 
 def _git_root(workspace: Path) -> Path | None:
-    try:
-        proc = subprocess.run(
-            ["git", "rev-parse", "--show-toplevel"],
-            cwd=workspace,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=10,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if proc.returncode != 0:
-        return None
-    return Path(proc.stdout.decode("utf-8", "replace").strip())
+    root = _git(workspace, "rev-parse", "--show-toplevel")
+    return Path(root) if root else None

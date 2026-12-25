@@ -109,11 +109,14 @@ def _child_pid(tmp_path: Path) -> int:
 
 
 def test_a_browser_that_hangs_is_killed_with_its_children(monkeypatch, tmp_path):
-    monkeypatch.setattr(browser, "TIME_LIMIT_S", 2.0)
-    began = time.monotonic()
-    code, _ = asyncio.run(browser._run(_spawner(tmp_path, wait=True), tmp_path))
-    assert code is None
-    assert time.monotonic() - began < 30
+    for limit in (2.0, 25.0):  # a busy computer may not start it within the first
+        monkeypatch.setattr(browser, "TIME_LIMIT_S", limit)
+        began = time.monotonic()
+        code, _ = asyncio.run(browser._run(_spawner(tmp_path, wait=True), tmp_path))
+        assert code is None
+        assert time.monotonic() - began < limit + 28
+        if (tmp_path / "child.pid").exists():
+            break
     pid = _child_pid(tmp_path)
     deadline = time.monotonic() + 5
     while _alive(pid) and time.monotonic() < deadline:

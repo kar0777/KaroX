@@ -20,7 +20,6 @@ from karox6.providers.base import (
     is_empty,
 )
 
-EFFORT_LEVELS = ("low", "medium", "high", "max")
 _THINKING_LEVEL_MODEL = re.compile(r"gemini-[34](?:\.\d+)?-")
 _PRO_BUDGETS = {
     "none": 128,
@@ -39,8 +38,6 @@ def _thinking_budget(model: str, effort: str) -> int | None:
     name = model.lower()
     if "gemini-2.5-pro" in name:
         return _PRO_BUDGETS.get(effort)
-    if "gemini-2.5-flash-lite" in name:
-        return _FLASH_BUDGETS.get(effort)
     if "gemini-2.5-flash" in name:
         return _FLASH_BUDGETS.get(effort)
     return _LEGACY_BUDGETS.get(effort)
@@ -89,14 +86,12 @@ class GeminiProvider(StreamProvider):
                     parts.append(part)
                 for call in m.tool_calls:
                     names[call.id] = call.name
-                    try:
-                        args = json.loads(call.arguments)
-                    except (ValueError, TypeError):
-                        args = {}
-                    part = {"functionCall": {"name": call.name, "args": args}}
+                    part = {"functionCall": {"name": call.name, "args": call.input()}}
                     if call.extra.get("thought_signature"):
                         part["thoughtSignature"] = call.extra["thought_signature"]
                     parts.append(part)
+            if not parts:
+                continue  # the API rejects a message without parts
             if contents and contents[-1]["role"] == role:
                 contents[-1]["parts"].extend(parts)
             else:

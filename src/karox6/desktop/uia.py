@@ -12,19 +12,18 @@ import ctypes
 import sys
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from ctypes import wintypes
 from dataclasses import dataclass, field
 from typing import Any, TypeVar
 
 from karox6.desktop import com
-from karox6.desktop.com import GUID, RECT, VARIANT, Com
+from karox6.desktop.com import GUID, VARIANT, Com
 
 if sys.platform != "win32":  # pragma: no cover - imported only on Windows
     raise ImportError("UI Automation is Windows-only")  # (mypy elsewhere skips the rest)
 
 CLSID_CUIAUTOMATION8 = "{E22AD333-B25F-460C-83D0-0581107395C9}"
-CLSID_CUIAUTOMATION = "{FF48DBA4-60EF-4201-AA87-54103EEF594E}"
 IID_IUIAUTOMATION2 = "{34723AFF-0C9D-49D0-9896-7AB52DF8CD8A}"
-IID_IUIAUTOMATION = "{30CBE57D-D9D0-452A-AB13-7AC5AC4825EE}"
 
 # IUIAutomation(2) methods
 ELEMENT_FROM_HANDLE_BUILD_CACHE = 10
@@ -93,13 +92,10 @@ DEPENDS = {
 PATTERNS = {  # pattern id, interface id
     "invoke": (10000, "{FB377FBE-8EA6-46D5-9C73-6499642D3059}"),
     "value": (10002, "{A94CD8B1-0844-4CD6-9D2D-640537AB39E9}"),
-    "range": (10003, "{59213F4F-7346-49E5-B120-80555987A148}"),
     "scroll": (10004, "{88F4D42A-E881-459D-A77C-73BBBB7E02DC}"),
     "expand": (10005, "{619BE086-1F4E-4EE4-BAFA-210128738730}"),
     "select": (10010, "{A8EFA66A-0FDA-421A-9194-38021F3578EA}"),
     "toggle": (10015, "{94CF8058-9B8D-4AB9-8BFD-4CD0A33C8C70}"),
-    "scroll_item": (10017, "{B488300F-D015-4F19-9C29-BB595E3645EF}"),
-    "legacy": (10018, "{828055AD-355B-4435-86D5-3B51C14A9B1B}"),
     "text": (10014, "{32EBA289-3583-42C9-9C59-3B6D9A1E9B6A}"),
 }
 
@@ -153,7 +149,7 @@ MAX_TEXTS = 4  # documents whose text is read per window
 MAX_TEXT_CHILDREN = 50
 TEXT_CHARS = 20_000
 # TextPattern / range methods
-GET_VISIBLE_RANGES, DOCUMENT_RANGE, RANGE_GET_TEXT = 6, 7, 12
+GET_VISIBLE_RANGES, RANGE_GET_TEXT = 6, 12
 UIA_TIMEOUT_MS = 4000
 
 T = TypeVar("T")
@@ -203,8 +199,9 @@ class Automation:
         thread, e.g. via asyncio.to_thread)."""
         return self._pool.submit(work, *args).result()
 
-    def close(self) -> None:
-        def release() -> None:
+    def close(self, nodes: list[Node]) -> None:
+        def clean_up() -> None:
+            release(nodes)
             for obj in (self._request, self._auto):
                 if obj:
                     obj.release()
@@ -212,7 +209,7 @@ class Automation:
 
         # A provider stuck in a call holds the thread: do not hang the exit on it.
         with contextlib.suppress(TimeoutError):
-            self._pool.submit(release).result(timeout=CLOSE_TIMEOUT_S)
+            self._pool.submit(clean_up).result(timeout=CLOSE_TIMEOUT_S)
         self._pool.shutdown(wait=False)
 
     # -- on the automation thread --------------------------------------------------
@@ -281,19 +278,15 @@ class Automation:
                 node.props[TEXT] = text
                 found += 1
 
-    def text(self, node: Node, *, whole: bool = False) -> str:
-        """The text on screen (``whole``: all of it), at most TEXT_CHARS."""
+    def text(self, node: Node) -> str:
+        """The text on screen, at most TEXT_CHARS."""
         pattern = self.pattern(node, "text")
         if pattern is None:
             return ""
         parts: list[str] = []
         ranges: list[Com] = []
         try:
-            if whole:
-                found = pattern.get(DOCUMENT_RANGE)
-                ranges = [found] if found else []
-            else:
-                ranges = _array(pattern.get(GET_VISIBLE_RANGES))
+            ranges = _array(pattern.get(GET_VISIBLE_RANGES))
             for text_range in ranges:
                 out = ctypes.c_void_p()
                 text_range.call(
@@ -386,7 +379,7 @@ def _build(root: Com) -> Node:
 
 def _node(element: Com) -> Node:
     props = {prop: _cached(element, prop) for prop in PROPERTIES if prop != BOUNDS}
-    rect = RECT()
+    rect = wintypes.RECT()
     with contextlib.suppress(OSError):
         element.call(CACHED_BOUNDING_RECTANGLE, ctypes.byref(rect))
     props = clean(props)

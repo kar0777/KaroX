@@ -488,3 +488,168 @@ def test_actions_on_a_suspended_store_app_are_refused(monkeypatch, tmp_path):
     assert result.is_error
     assert "suspended" in result.content
     assert reads  # it looked again first: the user may have brought the app back
+
+
+def _asking(tmp_path, answer=True, wait=0.0):
+    asked: list[str] = []
+
+    async def approve(request: ApprovalRequest) -> bool:
+        asked.append(request.summary)
+        await asyncio.sleep(wait)
+        return answer
+
+    ctx = ToolContext(
+        workspace=tmp_path,
+        session_dir=tmp_path / "s",
+        files=FileTracker(tmp_path),
+        jobs=JobManager(),
+        shell=detect_shell(),
+        approve=approve,
+    )
+    return ctx, asked
+
+
+def test_one_purchase_is_asked_about_once_per_action(tmp_path):
+    ctx, asked = _asking(tmp_path)
+    tool = DesktopTool()
+    shop = Target(5, "Shop", "shop.exe", 10)
+    buy = node("button", "Buy now", invoke=True)
+    buy.props[30008] = True  # focused, a button, and the one that was named
+    shop.nodes = [node("window", "Shop"), buy, node("text", "Buy now")]
+    tool._current, tool._targets[5] = 5, shop
+
+    async def act(args, ctx):
+        assert await tool._key_gate(shop, buy, ctx) is None
+        assert await tool._payment("Buy now", ctx, "Shop") is None
+
+    tool._run = act
+    asyncio.run(tool.run({"action": "press"}, ctx))
+    assert asked == ['press "Buy now" in "Shop"']
+    asyncio.run(tool.run({"action": "press"}, ctx))  # another action: asked again
+    assert len(asked) == 2
+
+
+def test_the_time_limit_is_for_the_window_not_for_the_users_answer(monkeypatch, tmp_path):
+    from karox6.tools import desktop
+
+    monkeypatch.setattr(desktop, "ACTION_TIMEOUT_S", 0.1)
+    ctx, _asked = _asking(tmp_path, wait=0.4)
+    tool = DesktopTool()
+
+    async def act(args, ctx):
+        assert await tool._payment("Buy now", ctx) is None
+        return "done"
+
+    tool._run = act
+    assert asyncio.run(tool.run({}, ctx)) == "done"
+
+    async def stuck(args, ctx):
+        await tool._on(time.sleep, 0.5)
+
+    tool._auto = SimpleNamespace(run=lambda work, *args: work(*args))
+    tool._run = stuck
+    late = asyncio.run(tool.run({}, ctx))
+    assert "did not answer" in late.content
+
+
+def test_a_click_in_a_row_hits_the_button_in_it():
+    from karox6.tools.desktop import _nodes_at
+
+    row = node("listitem", "Report")
+    row.props[30036] = True
+    row.rect = (0, 0, 800, 40)
+    delete = node("button", "Delete", invoke=True)
+    delete.rect = (700, 5, 750, 35)
+    label = node("text", "Delete")
+    label.rect = (705, 10, 745, 30)
+    assert _nodes_at([row, delete, label], 720, 20) == [label, delete, row]
+
+
+def test_an_action_that_closes_the_window_is_no_error(monkeypatch):
+    from karox6.desktop import win
+    from karox6.tools.desktop import DesktopError
+
+    tool = DesktopTool()
+    target = Target(9, "Save as", "app.exe", 1)
+    tool._targets[9], tool._current = target, 9
+
+    async def on(work, *args):
+        return work(*args)
+
+    async def read(target, *, full=False):
+        raise DesktopError("the window did not answer UI Automation (0x80040201)")
+
+    monkeypatch.setattr(tool, "_on", on)
+    monkeypatch.setattr(tool, "_read", read)
+    monkeypatch.setattr(win, "alive", lambda hwnd: False)
+    said = asyncio.run(tool._show(target, "Clicked e1."))
+    assert said == 'Clicked e1.\nThe window "Save as" is closed.'
+    assert tool._targets == {}
+    assert tool._current is None
+    monkeypatch.setattr(win, "alive", lambda hwnd: True)
+    with pytest.raises(DesktopError):
+        asyncio.run(tool._show(target, "Clicked e1."))
+
+
+@windows_only
+def test_letters_and_plus_are_keys_on_every_keyboard_layout(monkeypatch):
+    from karox6.desktop import win
+
+    russian = SimpleNamespace(VkKeyScanW=lambda key: -1)
+    monkeypatch.setattr(win, "_api", lambda: (russian, None))
+    assert win.key_codes("Control+S") == ([0x11], ord("S"))
+    assert win.key_codes("a") == ([], ord("A"))
+    assert win.key_codes("7") == ([], ord("7"))
+    assert win.key_codes("+") == ([], 0x6B)
+    assert win.key_codes("Control++") == ([0x11], 0x6B)
+
+
+@windows_only
+def test_text_with_emoji_keeps_its_end():
+    from karox6.desktop import com
+
+    for text in ("Hello \U0001f600!", "plain", ""):
+        assert com.take_bstr(com.bstr(text)) == text
+
+
+@windows_only
+def test_a_child_window_is_looked_up_in_its_parents_scale(monkeypatch):
+    from karox6.desktop import win
+
+    state = {"context": "physical", "looked": []}
+
+    def set_context(context):
+        old, state["context"] = state["context"], context
+        return old
+
+    user32 = SimpleNamespace(
+        GetWindowDpiAwarenessContext=lambda hwnd: "scaled",
+        SetThreadDpiAwarenessContext=set_context,
+        PhysicalToLogicalPointForPerMonitorDPI=lambda hwnd, point: True,
+        ScreenToClient=lambda hwnd, point: True,
+        ChildWindowFromPointEx=lambda hwnd, point, flags: state["looked"].append(state["context"]),
+    )
+    monkeypatch.setattr(win, "_api", lambda: (user32, None))
+    assert win.child_at(3, 30, 40) == (3, 30, 40)
+    assert state == {"context": "physical", "looked": ["scaled"]}
+
+
+@windows_only
+def test_closing_does_not_wait_for_a_stuck_window(monkeypatch):
+    import threading
+
+    from karox6.desktop import uia
+
+    monkeypatch.setattr(uia, "CLOSE_TIMEOUT_S", 0.2)
+    tool = DesktopTool()
+    auto = tool._auto = uia.Automation()
+    free = threading.Event()
+    auto._pool.submit(free.wait, 20)
+    tool._targets[1] = Target(1, "Stuck", "x.exe", 1)
+    tool._targets[1].nodes = [SimpleNamespace(element=SimpleNamespace(release=lambda: None))]
+    began = time.monotonic()
+    threading.Timer(5, free.set).start()
+    asyncio.run(tool.close())
+    took = time.monotonic() - began
+    free.set()
+    assert took < 3

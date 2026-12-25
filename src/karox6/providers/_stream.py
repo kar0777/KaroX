@@ -41,37 +41,32 @@ class StreamProvider:
         url: str,
         body: dict[str, Any],
         headers: dict[str, str],
-        feed: Callable[[dict[str, Any]], None],
+        feed: Callable[[dict[str, Any]], bool | None],
         flowing: Callable[[], bool] = lambda: False,
     ) -> None:
-        """POST ``body`` and feed every SSE data event to ``feed``. ``flowing`` says
-        whether answer tokens have started (see :func:`stream_lines`)."""
+        """POST ``body`` and feed every SSE data event to ``feed`` until it says that this
+        was the last one (the connection may stay open after it, or break). ``flowing``
+        says whether answer tokens have started (see :func:`stream_lines`)."""
         import httpx
 
         try:
             async with self._http().stream("POST", url, json=body, headers=headers) as resp:
                 if resp.status_code >= 400:
                     await resp.aread()
-                    raise _mapped_error(resp.status_code, resp.text, resp.headers)
+                    raise _http_error(resp.status_code, resp.text, resp.headers)
                 async for line in stream_lines(resp, self.stream_idle_s, flowing):
                     if line.startswith("data:"):
                         data = line[5:].strip()
                         if data == "[DONE]":
                             break  # a proxy may keep the connection open after it
-                        if data:
-                            feed(json.loads(data))
+                        if data and feed(json.loads(data)):
+                            break
         except httpx.TimeoutException as exc:
             raise ProviderError("timeout", f"request timed out: {exc!r}") from exc
         except httpx.TransportError as exc:
             raise ProviderError("transport", f"connection failed: {exc!r}") from exc
         except json.JSONDecodeError as exc:
             raise ProviderError("server", f"invalid JSON from server: {exc}") from exc
-
-
-def _mapped_error(status: int, text: str, headers: Any) -> ProviderError:
-    if status == 400 and "prompt is too long" in text.lower():
-        return ProviderError("context_window", text[:500], status=status)
-    return _http_error(status, text, headers)
 
 
 # What the providers call an error sent inside a stream, as the HTTP status of the same
@@ -102,11 +97,11 @@ def stream_error(error: Any) -> ProviderError:
     ("rate_limit_exceeded"). The names stay in the message: quota and context-window
     wording is recognised there, and the user sees what the provider called it."""
     if not isinstance(error, dict):
-        return _mapped_error(500, str(error), {})
+        return _http_error(500, str(error), {})
     names = [str(error[key]) for key in ("code", "type", "status") if error.get(key) is not None]
     labels = [name for name in names if not name.isdigit()]
     numbers = [int(name) for name in names if name.isdigit() and 400 <= int(name) < 600]
     named = [_NAMED_STATUS[label.lower()] for label in labels if label.lower() in _NAMED_STATUS]
     status = (numbers or named or [_sse_error_status(None, " ".join(labels))])[0]
     text = ": ".join([*labels, str(error.get("message") or error)])
-    return _mapped_error(status, text, {})
+    return _http_error(status, text, {})

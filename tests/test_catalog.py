@@ -6,7 +6,11 @@ import httpx
 import pytest
 
 from karox6.providers import catalog
-from karox6.providers.catalog import CatalogError, list_models, pick
+from karox6.providers.catalog import CatalogError, ModelEntry, list_entries, pick
+
+
+async def model_ids(*args):
+    return [e.id for e in await list_entries(*args)]
 
 
 def _serve(monkeypatch, handler):
@@ -26,7 +30,7 @@ def test_openai_compatible_list(monkeypatch):
         return httpx.Response(200, json={"data": [{"id": "b-model"}, {"id": "A-model"}]})
 
     _serve(monkeypatch, handler)
-    models = asyncio.run(list_models("openai-chat", "https://x.test/v1/", "sk-1"))
+    models = asyncio.run(model_ids("openai-chat", "https://x.test/v1/", "sk-1"))
     assert models == ["A-model", "b-model"]
     assert seen == {"url": "https://x.test/v1/models", "auth": "Bearer sk-1"}
 
@@ -47,15 +51,15 @@ def test_anthropic_pages_and_gemini_names(monkeypatch):
         return httpx.Response(200, json={"models": models})
 
     _serve(monkeypatch, handler)
-    assert asyncio.run(list_models("anthropic", None, "k")) == ["claude-a", "claude-b", "claude-c"]
-    assert asyncio.run(list_models("gemini", None, "k")) == ["gemini-3-pro"]
+    assert asyncio.run(model_ids("anthropic", None, "k")) == ["claude-a", "claude-b", "claude-c"]
+    assert asyncio.run(model_ids("gemini", None, "k")) == ["gemini-3-pro"]
 
 
 @pytest.mark.parametrize(("status", "text"), [(401, "refused the key"), (404, "has no model list")])
 def test_errors_say_what_went_wrong(monkeypatch, status, text):
     _serve(monkeypatch, lambda request: httpx.Response(status, text="nope"))
     with pytest.raises(CatalogError, match=text):
-        asyncio.run(list_models("openai-chat", "http://x.test/v1", None))
+        asyncio.run(model_ids("openai-chat", "http://x.test/v1", None))
 
 
 def test_pick():
@@ -68,7 +72,7 @@ def test_pick():
 
 
 def test_chat_models_and_columns():
-    from karox6.providers.catalog import chat_models, columns
+    from karox6.providers.catalog import chat_entries, columns
 
     names = [
         "codestral-2508",
@@ -79,7 +83,10 @@ def test_chat_models_and_columns():
         "mistral-moderation-2603",
         "mistral-large-4",
     ]
-    assert chat_models(names) == ["codestral-2508", "mistral-large-4"]
+    assert [e.id for e in chat_entries([ModelEntry(n) for n in names])] == [
+        "codestral-2508",
+        "mistral-large-4",
+    ]
     lines = columns([f"m{i}" for i in range(1, 8)], width=40, mark="m2")
     assert lines[0].split() == ["1.", "m1", "4.", "m4", "7.", "m7"]  # numbers go down
     assert "2. m2 *" in lines[1]
@@ -160,7 +167,7 @@ def test_a_redirect_to_another_server_is_not_followed(monkeypatch):
 
     _serve(monkeypatch, handler)
     with pytest.raises(CatalogError, match="another server"):
-        asyncio.run(list_models("anthropic", "https://x.test", "secret"))
+        asyncio.run(model_ids("anthropic", "https://x.test", "secret"))
     assert seen == ["https://x.test/v1/models?limit=1000", "https://x.test/v1/models/"]
 
 
@@ -176,7 +183,7 @@ def test_a_redirect_to_another_server_is_not_followed(monkeypatch):
 def test_odd_lists_do_not_crash(monkeypatch, body):
     _serve(monkeypatch, lambda request: httpx.Response(200, content=body))
     try:
-        models = asyncio.run(list_models("openai-chat", "http://x.test/v1", None))
+        models = asyncio.run(model_ids("openai-chat", "http://x.test/v1", None))
     except CatalogError:
         return
     assert models == ["m"]

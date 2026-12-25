@@ -9,11 +9,19 @@ import json
 import struct
 import time
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from karox6.browser import ws
-from karox6.browser.chrome import BrowserError, _jpeg_width, key_events, typed_events
+from karox6.browser.cdp import CDP, BrowserError, CDPError
+from karox6.browser.chrome import (
+    Chrome,
+    Tab,
+    _jpeg_width,
+    key_events,
+    typed_events,
+)
 from karox6.tools.base import ApprovalRequest, ToolContext, ToolResult
 from karox6.tools.browser import MADE_EVENTS, find_browser
 from karox6.tools.files import FileTracker
@@ -38,6 +46,13 @@ def test_keys_become_cdp_key_events():
     assert key_events("F5")[0]["windowsVirtualKeyCode"] == 116
     with pytest.raises(Exception, match="unknown"):
         key_events("Hyper+X")
+    # a key that is no ASCII letter or digit has no code on a US keyboard
+    for char in ("\u00df", "\u0436", "\u00b2"):
+        down, _ = key_events(char)
+        assert (down["key"], down["code"], down["windowsVirtualKeyCode"]) == (char, "", 0)
+    assert key_events("+")[0]["text"] == "+"
+    plus = key_events("Control++")[0]
+    assert (plus["key"], plus["modifiers"]) == ("+", 2)
 
 
 def test_a_small_change_is_one_line_and_the_rest_is_plus_and_minus():
@@ -523,7 +538,7 @@ def test_a_drag_scrolls_only_when_it_must_and_lets_go_after_an_error(monkeypatch
             assert "scroll first" in mixed.content
             assert await js("scrollY") == "Result: 0"
             # a drag that breaks half way does not leave the button pressed
-            real = tool.chrome._input
+            real = tool.chrome._unless_dialog
             for source, left in (("#held", "buttons 0"), ("#top1", "ended")):
                 sent = 0
 
@@ -534,9 +549,9 @@ def test_a_drag_scrolls_only_when_it_must_and_lets_go_after_an_error(monkeypatch
                         raise BrowserError("lost")
                     await real(tab, method, params)
 
-                monkeypatch.setattr(tool.chrome, "_input", breaks)
+                monkeypatch.setattr(tool.chrome, "_unless_dialog", breaks)
                 broken = await call(action="drag", ref=source, to_ref="#first")
-                monkeypatch.setattr(tool.chrome, "_input", real)
+                monkeypatch.setattr(tool.chrome, "_unless_dialog", real)
                 assert broken.is_error
                 if source == "#held":
                     await call(action="hover", ref="#ask")
@@ -686,3 +701,144 @@ def test_a_throwaway_profile_only_when_the_real_one_is_busy(tmp_path):
     assert not _profile_busy(tmp_path)
     (tmp_path / "lockfile").write_text("")  # a stale lock left by a crash
     assert not _profile_busy(tmp_path)
+
+
+def test_open_knows_an_address_with_a_port_and_keeps_the_query_of_a_file(monkeypatch, tmp_path):
+    (tmp_path / "app.html").write_text("<p>app", encoding="utf-8")
+    ctx, _asked = _context(tmp_path)
+    tool = BrowserTool("no-browser", tmp_path / "home")
+    opened: list[str] = []
+
+    async def tab() -> Tab:
+        return Tab("t", "s")
+
+    async def goto(_tab: Tab, url: str) -> None:
+        opened.append(url)
+        raise BrowserError("not loaded here")
+
+    monkeypatch.setattr(tool.chrome, "tab", tab)
+    monkeypatch.setattr(tool.chrome, "goto", goto)
+    file = (tmp_path / "app.html").resolve().as_uri()
+    for typed, wanted in (
+        ("localhost:3000", "http://localhost:3000"),
+        ("localhost:5173/app?x=1", "http://localhost:5173/app?x=1"),
+        ("127.0.0.1:8000/", "http://127.0.0.1:8000/"),
+        ("example.com:8443/a", "https://example.com:8443/a"),
+        ("example.com", "https://example.com"),
+        (f"{file}?view=1#sec", f"{file}?view=1#sec"),
+        ("app.html?view=1#sec", f"{file}?view=1#sec"),
+    ):
+        asyncio.run(tool.run({"action": "open", "url": typed}, ctx))
+        assert opened[-1:] == [wanted], typed
+    refused = asyncio.run(tool.run({"action": "open", "url": "javascript:alert(1)"}, ctx))
+    assert "not javascript:" in refused.content
+
+
+def test_a_browser_that_fails_while_it_starts_is_not_left_running(monkeypatch, tmp_path):
+    monkeypatch.delenv("KAROX_BROWSER", raising=False)
+    found = find_browser()
+    if found is None:
+        pytest.skip("no Chromium-family browser installed")
+    chrome = Chrome(found, tmp_path / "profile")
+    started: list[Any] = []
+
+    async def broken(self: CDP, method: str, *args: Any, **kw: Any) -> dict[str, Any]:
+        started.append(chrome.process)
+        raise CDPError(f"{method} failed")
+
+    monkeypatch.setattr(CDP, "send", broken)
+    with pytest.raises(BrowserError, match="failed"):
+        asyncio.run(chrome.start())
+    started[0].wait(10)
+    assert chrome.process is None
+
+
+def _context(workspace: Path) -> tuple[ToolContext, list[ApprovalRequest]]:
+    asked: list[ApprovalRequest] = []
+
+    async def approve(request: ApprovalRequest) -> bool:
+        asked.append(request)
+        return True
+
+    return ToolContext(
+        workspace=workspace,
+        session_dir=workspace / "session",
+        files=FileTracker(workspace),
+        jobs=JobManager(),
+        shell=detect_shell(),
+        approve=approve,
+    ), asked
+
+
+TALL = """<!doctype html><title>Tall</title><body style="margin:0;height:3000px">
+<button onclick="alert('Notice'); out.textContent = confirm('Proceed?')">Two</button>
+<button onclick="for (let i = 0; i < 45; i++) console.warn('w' + i)">Many</button>
+<button onclick="null.boom()">Break</button> <p id="out">-</p>
+<button id="red" style="position:absolute;top:1900px;left:200px;width:300px;height:200px;
+background:rgb(255,0,0);border:0"></button></body>"""
+
+_MIDDLE = """(async () => { const im = new Image(); im.src = 'data:image/jpeg;base64,%s';
+await im.decode(); const c = document.createElement('canvas'); c.width = c.height = 1;
+const g = c.getContext('2d'); g.drawImage(im, -(im.width >> 1), -(im.height >> 1));
+return [im.width, im.height, ...g.getImageData(0, 0, 1, 1).data].join(); })()"""
+
+
+def test_dialogs_errors_pictures_and_tabs_of_a_real_page(monkeypatch, tmp_path):
+    monkeypatch.delenv("KAROX_BROWSER", raising=False)
+    found = find_browser()
+    if found is None:
+        pytest.skip("no Chromium-family browser installed")
+    (tmp_path / "tall.html").write_text(TALL, encoding="utf-8")
+    ctx, asked = _context(tmp_path)
+    tool = BrowserTool(found, tmp_path / "home")
+
+    async def go() -> None:
+        async def call(**args: Any) -> ToolResult:
+            return await tool.run(args, ctx)
+
+        try:
+            page = await call(action="open", url="tall.html")
+            # a picture of an element far down the page shows that element
+            shot = await call(action="screenshot", ref="#red")
+            data = base64.b64encode(shot.meta["image_jpeg"]).decode()
+            seen = (await call(action="js", code=_MIDDLE % data)).content
+            wide, high, red, green, blue, _ = map(int, seen.split(": ")[1].split(","))
+            assert (wide, high) == (300, 200)
+            assert red > 240, seen
+            assert max(green, blue) < 20, seen
+            # an error after more messages than are kept is still told
+            await call(action="click", ref=_ref(page.content, 'button "Many"'))
+            broke = await call(action="click", ref=_ref(page.content, 'button "Break"'))
+            assert "page errors: uncaught: TypeError" in broke.content
+            again = await call(action="snapshot")
+            assert "page errors" not in again.content
+            # a second dialog right after the first is there to be answered
+            two = await call(action="click", ref=_ref(page.content, 'button "Two"'))
+            assert "'Proceed?'" in two.content
+            start = time.monotonic()
+            pictured = await call(action="screenshot")
+            assert "dialog is open" in pictured.content
+            assert time.monotonic() - start < 3
+            answered = await call(action="dialog", accept=True)
+            assert "true" in answered.content
+            # a script that opens a dialog does not wait for the answer
+            start = time.monotonic()
+            script = await call(action="js", code="confirm('Sure?')")
+            assert "'Sure?'" in script.content
+            assert time.monotonic() - start < 5
+            await call(action="dialog", accept=False)
+            # a tab KaroX did not open itself is known by its address
+            other = tool.chrome.current
+            await tool.chrome.new_tab("about:blank")
+            tool.chrome.tabs.pop(other)
+            await call(action="close_tab", index=2)
+            asked.clear()
+            tool._js_allowed.clear()
+            await call(action="js", code="1")
+            assert "tall.html" in asked[0].summary
+            closed = await call(action="close_tab", index=1)
+            assert not closed.is_error, closed.content
+        finally:
+            await tool.close()
+
+    asyncio.run(go())

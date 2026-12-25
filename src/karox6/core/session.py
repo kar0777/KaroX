@@ -36,18 +36,10 @@ from karox6.core import freshread
 from karox6.core.config import SessionConfig as SessionConfig  # noqa: PLC0414
 from karox6.core.digest import is_tool_failure
 from karox6.core.loopguard import (
-    FINISH_GATE_CAP_NOTICE,
-    FINISH_GATE_MAX_STEPS,
-    FINISH_GATE_MIN_SECONDS,
-    FINISH_GATE_MIN_STEPS,
-    BatchGuard,
     LoopGuard,
     ProgressGuard,
     WorkspaceMonitor,
-    all_tests_green,
     canonical_arguments,
-    finish_after_green_notice,
-    finish_gate_message,
 )
 from karox6.core.messages import (
     IMAGE_TOKENS,
@@ -58,19 +50,6 @@ from karox6.core.messages import (
     image_note,
 )
 from karox6.core.prompt import FINAL_CHECK_PROMPT, build_system_prompt
-from karox6.core.review import (
-    REVIEW_APPEND,
-    REVIEW_MAX_SECONDS,
-    REVIEW_MAX_STEPS,
-    REVIEW_STEP_NOTICES,
-    Finding,
-    FindingTool,
-    Guard,
-    git_diff,
-    review_prompt,
-    verified,
-)
-from karox6.core.review import notice as review_notice
 from karox6.core.snapshot import write_snapshot
 from karox6.core.store import (
     CANCELLED_RESULT,
@@ -100,12 +79,10 @@ from karox6.tools.base import (
 )
 from karox6.tools.baseline import Baseline
 from karox6.tools.broadrun import BroadRuns
-from karox6.tools.files import FileTracker, _git_dirty
+from karox6.tools.files import FileTracker
 from karox6.tools.jobs import JobManager
 from karox6.tools.registry import build_tools, tool_specs
 from karox6.tools.shell import ShellInfo, detect_shell
-from karox6.tools.testclock import TestClock
-from karox6.tools.testwatch import PytestWatch
 
 if TYPE_CHECKING:
     from karox6.tools.browser import PageScreenshotTool, Shot
@@ -142,23 +119,6 @@ MAX_EMPTY_REPLIES = 3  # per run; after that the run ends with the provider's er
 MAX_STOP_BLOCKS = 3  # a Stop hook may send the model back this many times per run
 MAX_RECOVERIES = 3  # refusals the session fixes and resends, per step
 MAX_SERVER_SHRINKS = 2  # per run: requests cut down after a server error on every retry
-FINAL_CALL_STEPS = 30  # after the wrap-up notice, ask for the final answer
-WRAP_UP_NOTICE = (
-    "This run has taken {steps} steps, and every further step re-sends the whole "
-    "conversation. Wrap up: keep the changes that work, run the most relevant tests once, "
-    "and reply with your final summary. Continue past that only for a concrete fix you "
-    "can name."
-)
-DEADLINE_NOTICE = (
-    "Time check: about {left} minutes remain of this run's {total}-minute time limit. This "
-    "is not a signal to stop or to summarize: keep working on the task. Only if an output "
-    "file the task requires does not exist yet, write your best current result to it now "
-    "(the run is cut off at the limit, and a partial result beats none)."
-)
-FINAL_NOTICE = (
-    "This run has taken {steps} steps. Stop now: reply with your final summary (what you "
-    "changed, what is verified, what remains) without calling more tools."
-)
 
 
 NOTHING: tuple[str, list[dict[str, str]]] = ("", [])
@@ -181,7 +141,6 @@ class Session:
         cost_usd: float = 0.0,
     ) -> None:
         self.config = config
-        self._notice_count = 0  # notices given so far (a step with one gives no batch notice)
         self.provider = provider
         self.workspace = config.workspace.resolve()
         self.shell = shell or detect_shell()
@@ -197,10 +156,6 @@ class Session:
             from karox6.tools.agent import AgentTool
 
             self.tools.append(AgentTool(self._spawn_subagent))
-        if config.code_mode and tools is None:
-            from karox6.tools.code import RunCodeTool
-
-            self.tools.append(RunCodeTool(lambda: self._tool_map))
         if config.final_check and tools is None:
             from karox6.tools.finalcheck import FinalCheckTool, has_pytest
 
@@ -240,18 +195,11 @@ class Session:
         self.cost_usd = cost_usd
         self.files = FileTracker(self.workspace, ignore=_inside(config.home, self.workspace))
         self.jobs = JobManager()
-        self._baseline: Baseline | None = None
-        self._baseline_taken = False
+        self._original: Baseline | None = None  # the code before this session (final_check)
         self._broad_runs: BroadRuns | None = None
-        self._test_watch: PytestWatch | None = None
-        self._test_clock: TestClock | None = None
         self.guard = LoopGuard(hard_stop=config.loop_hard_stop)
         self.approver = approver
         append = config.system_append
-        if "run_code" in self._tool_map:
-            from karox6.tools.code import CODE_MODE_APPEND
-
-            append = "\n\n".join(p for p in (append, CODE_MODE_APPEND) if p)
         if "skill" in self._tool_map:
             from karox6.skills import listing
 
@@ -286,11 +234,7 @@ class Session:
         self, prompt: str, images: list[dict[str, str]] | None = None
     ) -> AsyncGenerator[ev.Event, None]:
         """Run one user turn; yields events until (and including) ``RunFinished``.
-        ``images`` are pictures attached to the prompt (``core.messages.Message.images``).
-
-        Each ``run()`` call is one user task (including in the REPL): when ``finish_gate``
-        is enabled, it fires at most once per ``run()`` call and never re-arms during that
-        run (even after compaction)."""
+        ``images`` are pictures attached to the prompt (``core.messages.Message.images``)."""
         queue: asyncio.Queue[ev.Event | None] = asyncio.Queue()
 
         def emit(event: ev.Event) -> None:
@@ -334,27 +278,15 @@ class Session:
             approve=self._make_approver(emit),
             emit=emit,
             deadline=self._deadline,
-            copy_notes=self.config.copy_notes,
-            command_wait_cap_s=self.config.command_wait_cap_s,
-            syntax_check=self.config.syntax_check,
         )
-        check = "final_check" in self._tool_map
-        if (self.config.baseline_check or check) and not self._baseline_taken:
-            self._baseline_taken = True  # the code as the session found it, once
-            self._baseline = await asyncio.to_thread(
-                Baseline.snapshot, self.workspace, self.store.dir, self.shell
-            )
-        ctx.baseline = self._baseline if self.config.baseline_check else None
-        ctx.original = self._baseline
         if "final_check" in self._tool_map:
-            self._broad_runs = self._broad_runs or BroadRuns()
+            if self._broad_runs is None:  # the code as the session found it, once
+                self._broad_runs = BroadRuns()
+                self._original = await asyncio.to_thread(
+                    Baseline.snapshot, self.workspace, self.store.dir, self.shell
+                )
+            ctx.original = self._original
             ctx.broad_runs = self._broad_runs
-        if self.config.test_watch and self._test_watch is None:
-            self._test_watch = PytestWatch.create(self.store.dir)
-        ctx.test_watch = self._test_watch
-        if self.config.test_clock and self._test_clock is None:
-            self._test_clock = TestClock.create(self.config.home, self.workspace)
-        ctx.test_clock = self._test_clock
         emit(
             ev.RunStarted(
                 session_id=self.session_id,
@@ -394,15 +326,7 @@ class Session:
         truncations = 0
         empties = 0  # empty replies answered with EMPTY_REPLY_NOTICE
         shrinks = 0  # requests made smaller after a server error that kept coming back
-        reminded = 0  # wrap-up notices sent (a truncated step may skip the exact count)
-        warned = False  # deadline notice sent
-        reviewed = False  # the independent review ran (once per run)
-        # Finish gate fires at most once per run() call (per user task) and never re-arms
-        # within a run, even if compaction summarizes away the notice.
-        gate_fired = False
-        gate_cap: int | None = None  # max step after finish_gate fires
-        gate_cap_notified = False
-        gate_text = ""  # pre-gate answer preserved across every exit path
+        kept_text = ""  # the answer before a repair, kept if a limit ends that
         start_output_tokens = self.usage.output_tokens
         start_usage = self.usage.to_dict()
         start_cost = self.cost_usd
@@ -421,19 +345,13 @@ class Session:
         early = fresh_read and self.config.fresh_early and built == {}
         self._read_size = 0
         self._broken.clear()
-        green_watch = self.config.finish_after_green and not self._is_read_only()
-        batch_guard = BatchGuard() if self.config.batch_steps and not self._is_read_only() else None
-        need_monitor = (
-            self.config.progress_guard
-            or green_watch
-            or (self.config.finish_gate and not self.config.review and not self._is_read_only())
-        )
+        self._looked = None
         monitor: WorkspaceMonitor | None = None
         progress_guard: ProgressGuard | None = None
-        if need_monitor:
+        if self.config.progress_guard:
             monitor = WorkspaceMonitor(self.workspace, self.files.ignore, self.files.changed_files)
             start_diff_hash = await asyncio.to_thread(monitor.initialize)
-            if self.config.progress_guard and not monitor.disabled:
+            if not monitor.disabled:
                 progress_guard = ProgressGuard()
                 progress_guard.reset(start_diff_hash, self.files.read_count, 0)
         status, reason, final_text = "completed", "", ""
@@ -450,22 +368,12 @@ class Session:
                 if limit:
                     status, reason = "limit", limit
                     break
-                if gate_cap is not None and steps >= gate_cap:
-                    reason = "finish_gate cap"
-                    break
                 await self._maybe_compact(emit)
-                cap_final = gate_cap is not None and steps == gate_cap - 1
-                if cap_final and not gate_cap_notified:
-                    self._notice("finish_gate_cap", FINISH_GATE_CAP_NOTICE, emit)
-                    gate_cap_notified = True
                 steps += 1
-                step_notices = self._notice_count
                 empty_again = overflowed = False
                 for recovery in range(MAX_RECOVERIES + 1):
                     try:
-                        response = await self._call_model(
-                            steps, started, emit, allow_tools=not cap_final
-                        )
+                        response = await self._call_model(steps, started, emit)
                         break
                     except ProviderError as exc:
                         if exc.code == "empty_response" and empties < MAX_EMPTY_REPLIES:
@@ -509,13 +417,6 @@ class Session:
                         finish_reason=response.finish_reason,
                     )
                 )
-                if cap_final:
-                    if response.finish_reason == "content_filter":
-                        status, reason = "error", "the provider stopped the reply (content_filter)"
-                    else:
-                        final_text = message.content if not message.tool_calls else ""
-                        reason = "finish_gate cap"
-                    break
                 if response.finish_reason == "length":
                     truncations += 1
                     if truncations > 3:
@@ -524,7 +425,10 @@ class Session:
                     if message.tool_calls:
                         # Calls cut mid-arguments are answered as errors below; tell the
                         # model why so it does not resend the same oversized call.
-                        await self._run_calls(message.tool_calls, ctx, emit)
+                        stop = await self._run_calls(message.tool_calls, ctx, emit)
+                        if stop or self._hook_halt:
+                            status, reason = self._stopped(stop)
+                            break
                     if not message.content.strip() and not message.tool_calls:
                         self._ease_effort(emit)
                         self._notice("truncated", THINKING_CUT_NOTICE, emit)
@@ -546,49 +450,15 @@ class Session:
                         fresh_read = False  # once
                         told, seen = await self._fresh_eyes(built, steps, started, emit) or NOTHING
                         if told:
-                            gate_text = message.content  # kept if a limit ends the repair
+                            kept_text = message.content
                             self._notice("fresh_read", told, emit, seen)
                             final_text = ""
                             continue
                     elif self._looked is not None:
                         told, seen = await self._second_look(steps, started, emit)
                         if told:
-                            gate_text = message.content
+                            kept_text = message.content
                             self._notice("fresh_read", told, emit, seen)
-                            final_text = ""
-                            continue
-                    if self.config.review and not reviewed:
-                        reviewed = True
-                        found = await self._review(started, ctx, emit)
-                        if found:
-                            self._notice("review", review_notice(found), emit)
-                            final_text = ""
-                            continue
-                    if (
-                        self.config.finish_gate
-                        and not self.config.review
-                        and not gate_fired
-                        and gate_cap is None
-                        and monitor is not None
-                        and not self._is_read_only()
-                        and self._has_finish_gate_budget(steps, started)
-                    ):
-                        changes = await asyncio.to_thread(monitor.changes_since_start)
-                        if changes is not None:
-                            gate_fired = True
-                            gate_text = message.content
-                            gate_cap = steps + FINISH_GATE_MAX_STEPS
-                            self.store.append(
-                                "finish_gate",
-                                fired=True,
-                                step=steps,
-                                files=changes.changed,
-                            )
-                            self._notice(
-                                "finish_gate",
-                                finish_gate_message(changes.changed, changes.modified_tests),
-                                emit,
-                            )
                             final_text = ""
                             continue
                     if (
@@ -618,11 +488,8 @@ class Session:
                     break
                 tool_events.clear()
                 stop = await self._run_calls(message.tool_calls, ctx, record_tool_events)
-                if stop:
-                    status, reason = "loop", stop
-                    break
-                if self._hook_halt:
-                    status, reason = "error", f"stopped by a hook: {self._hook_halt}"
+                if stop or self._hook_halt:
+                    status, reason = self._stopped(stop)
                     break
                 if (
                     early
@@ -635,7 +502,7 @@ class Session:
                         fresh_read = False
                         if fresh[0]:
                             self._notice("fresh_read", fresh[0], emit, fresh[1])
-                if progress_guard is not None and monitor is not None and gate_cap is None:
+                if progress_guard is not None and monitor is not None:
                     diff_hash = await asyncio.to_thread(monitor.diff_hash)
                     if monitor.disabled:
                         progress_guard = None
@@ -663,64 +530,6 @@ class Session:
                         )
                         if progress_notice is not None:
                             self._notice("progress_guard", progress_notice, emit)
-                if (
-                    green_watch
-                    and monitor is not None
-                    and gate_cap is None
-                    # an edit in the same step may come after the passing run
-                    and not any(call.name in _EDIT_TOOLS for call in message.tool_calls)
-                    and all_tests_green(
-                        [
-                            (
-                                _command_text(call.arguments),
-                                tool_events[call.id].output,
-                                tool_events[call.id].is_error,
-                            )
-                            for call in message.tool_calls
-                            if call.id in tool_events
-                        ]
-                    )
-                ):
-                    changes = await asyncio.to_thread(monitor.changes_since_start)
-                    if changes is not None and changes.has_source_change():
-                        green_watch = False  # once per run
-                        self._notice(
-                            "finish_after_green", finish_after_green_notice(changes.changed), emit
-                        )
-                if steps in self.config.step_notices:
-                    self._notice("step", self.config.step_notices[steps], emit)
-                if not warned and self._deadline_near(started):
-                    self._notice("deadline", self._deadline_text(started), emit)
-                    warned = True
-                wrap = self.config.wrap_up_steps
-                if wrap and reminded == 0 and steps >= wrap:
-                    self._notice("wrap_up", WRAP_UP_NOTICE.format(steps=steps), emit)
-                    reminded = 1
-                elif wrap and reminded == 1 and steps >= wrap + FINAL_CALL_STEPS:
-                    self._notice("wrap_up", FINAL_NOTICE.format(steps=steps), emit)
-                    reminded = 2
-                if batch_guard is not None and reminded:
-                    batch_guard = None  # the model was asked to wrap up; no more batching advice
-                if batch_guard is not None and gate_cap is None:
-                    from karox6.tools.shell import ShellTool
-
-                    observed = []
-                    for call in message.tool_calls:
-                        tool = self._lookup(call.name)
-                        result = tool_events.get(call.id)
-                        observed.append(
-                            (
-                                tool.name if tool is not None else call.name,
-                                call.arguments,
-                                isinstance(tool, ShellTool),
-                                result is not None and not is_tool_failure(result),
-                            )
-                        )
-                    batch_text = batch_guard.observe(
-                        steps, observed, quiet=self._notice_count != step_notices
-                    )
-                    if batch_text is not None:
-                        self._notice("batch_steps", batch_text, emit)
         except ProviderError as exc:
             status, reason = "error", str(exc)
             emit(ev.ErrorEvent(code=exc.code, message=str(exc)))
@@ -733,12 +542,8 @@ class Session:
         finally:
             with contextlib.suppress(Exception):
                 await self.jobs.shutdown()
-            if self._baseline is not None:
-                self._baseline.cleanup()
-                if "final_check" in self._tool_map:
-                    self._baseline.drop_tree()
-            if self._test_watch is not None:
-                self._test_watch.cleanup()
+            if self._original is not None:
+                self._original.drop_tree()
             files_changed: list[str] = []
             with contextlib.suppress(Exception):
                 files_changed = await asyncio.to_thread(self.files.changed_files)
@@ -752,7 +557,7 @@ class Session:
                         step=steps,
                         status=status,
                     )
-            final_text = final_text or gate_text
+            final_text = final_text or kept_text
             run_files: list[str] | None = None
             with contextlib.suppress(Exception):
                 now_files = await asyncio.to_thread(self._file_stamps, files_changed)
@@ -796,27 +601,6 @@ class Session:
     def _is_read_only(self) -> bool:
         return bool(self.tools) and all(t.read_only for t in self.tools)
 
-    def _has_finish_gate_budget(self, steps: int, started: float) -> bool:
-        """True when at least 2 steps and 90 s remain for the post-finish check."""
-        cfg = self.config
-        if cfg.max_steps is not None and cfg.max_steps - steps < FINISH_GATE_MIN_STEPS:
-            return False
-        return not (
-            cfg.max_seconds is not None
-            and cfg.max_seconds - (time.monotonic() - started) < FINISH_GATE_MIN_SECONDS
-        )
-
-    def _deadline_near(self, started: float) -> bool:
-        cfg = self.config
-        if not cfg.deadline_notice_s or cfg.max_seconds is None:
-            return False
-        return cfg.max_seconds - (time.monotonic() - started) <= cfg.deadline_notice_s
-
-    def _deadline_text(self, started: float) -> str:
-        total = self.config.max_seconds or 0.0
-        left = max(total - (time.monotonic() - started), 0.0)
-        return DEADLINE_NOTICE.format(left=max(round(left / 60), 1), total=round(total / 60))
-
     def _limit_reached(self, steps: int, started: float) -> str | None:
         cfg = self.config
         if cfg.max_steps is not None and steps >= cfg.max_steps:
@@ -832,10 +616,8 @@ class Session:
         step: int,
         started: float,
         emit: Callable[[ev.Event], None],
-        *,
-        allow_tools: bool = True,
     ) -> ModelResponse | None:
-        request = self._request(allow_tools=allow_tools)
+        request = self._request()
         timing = _CallTiming()
 
         def on_delta(delta: Delta) -> None:
@@ -916,9 +698,9 @@ class Session:
         a provider that refuses is remembered (_images_refused) and the request goes
         again without them, while withholding them blinds a model that sees."""
         messages = self._replay_view(messages)
-        blind = self.model().vision is False
-        messages = _without_images(messages) if blind else self._recent_pictures(messages)
-        return _tool_pictures(messages, show=not blind)
+        if self.model().vision is False:
+            return _without_images(messages)
+        return _tool_pictures(self._recent_pictures(messages))
 
     def _effort_family(self) -> EffortFamily | None:
         base_url = getattr(self.provider, "base_url", None)
@@ -1035,6 +817,10 @@ class Session:
 
     # -- tools --------------------------------------------------------------------
 
+    def _stopped(self, loop: str | None) -> tuple[str, str]:
+        """The status and reason of a run ended after a step's calls."""
+        return ("loop", loop) if loop else ("error", f"stopped by a hook: {self._hook_halt}")
+
     async def _run_calls(
         self, calls: list[ToolCall], ctx: ToolContext, emit: Callable[[ev.Event], None]
     ) -> str | None:
@@ -1132,7 +918,11 @@ class Session:
                     True,
                 )
             else:
-                denied, args, notes = await self._pre_tool_hook(tool, args, emit)
+                notes: list[str] = []
+                if self._hook_halt:  # by an earlier call of this step
+                    denied: str | None = f"Error: not run: a hook ended the run: {self._hook_halt}"
+                else:
+                    denied, args, notes = await self._pre_tool_hook(tool, args, emit)
                 try:
                     if denied is not None:
                         result = ToolResult(denied, is_error=True, meta={"hook": "blocked"})
@@ -1152,7 +942,10 @@ class Session:
                     )
                 if tool.name != "read":
                     content, spill = limit_output(
-                        content, spill_dir=ctx.spill_dir, name=tool.name, max_chars=GENERIC_TOOL_CAP
+                        content,
+                        spill_dir=ctx.session_dir / "spill",
+                        name=tool.name,
+                        max_chars=GENERIC_TOOL_CAP,
                     )
                     if spill is not None:
                         meta = {**meta, "spill_path": str(spill)}
@@ -1317,9 +1110,7 @@ class Session:
             subagents=False,
             fresh_read=False,
             fresh_look=False,
-            finish_gate=False,
             progress_guard=False,
-            batch_steps=False,
             snapshot_on_finish=False,
             stream_deltas=False,
             max_steps=min(cfg.max_steps or SUBAGENT_MAX_STEPS, SUBAGENT_MAX_STEPS),
@@ -1499,7 +1290,7 @@ class Session:
         text = freshlook.prompt(task, [said for _shot, said in opened.views])
         message = Message(role="user", content=text, images=opened.pictures)
         reply, cut = await self._ask_aside(freshlook.SYSTEM, message, step, seconds, emit)
-        told = "" if cut else freshlook.claims(reply)
+        told = "" if cut else freshread.claims(reply, "nothing")
         self.store.append("fresh_look", page=opened.page, claims=told, cut=cut)
         if not told and reply:
             emit(ev.Notice(kind="fresh_read", text="the fresh look found nothing"))
@@ -1531,7 +1322,7 @@ class Session:
         text = freshlook.compare_prompt(task, [said for _shot, said in looked.views])
         message = Message(role="user", content=text, images=pairs)
         reply, cut = await self._ask_aside(freshlook.SYSTEM, message, step, seconds, emit)
-        told = "" if cut else freshlook.claims(reply)
+        told = "" if cut else freshread.claims(reply, "nothing")
         self.store.append("second_look", page=looked.page, claims=told, cut=cut)
         if not told and reply:
             emit(ev.Notice(kind="fresh_read", text="the second look found nothing worse"))
@@ -1584,83 +1375,6 @@ class Session:
             return "", False
         self._account(step, response, emit, measures_context=False, timing=timing)
         return response.message.content, response.finish_reason in ("length", "content_filter")
-
-    async def _review(
-        self, started: float, ctx: ToolContext, emit: Callable[[ev.Event], None]
-    ) -> list[Finding]:
-        """Run the independent review (core/review.py); the reproduced findings."""
-        from karox6.tools.fs import ReadTool
-        from karox6.tools.search import GlobTool, GrepTool
-        from karox6.tools.shell import ShellTool
-
-        files = await asyncio.to_thread(self.files.changed_files)
-        seconds = REVIEW_MAX_SECONDS
-        if self.config.max_seconds is not None:
-            left = self.config.max_seconds - (time.monotonic() - started)
-            if left < 300:
-                return []  # no time to review and then fix
-            seconds = min(seconds, left * 0.4)
-        if not files:
-            return []
-        dirty = await asyncio.to_thread(_git_dirty, self.workspace)
-        guard = Guard(self.workspace)
-        await asyncio.to_thread(guard.save, files, dirty)
-        diff = await asyncio.to_thread(git_diff, self.workspace, files, self.files.git_base)
-        prompt = review_prompt([m.content for m in _user_turns(self.messages)], diff, files)
-        reporter = FindingTool()
-        cfg = self.config
-        config = replace(
-            cfg,
-            subagents=False,
-            review=False,
-            fresh_read=False,
-            fresh_look=False,
-            finish_gate=False,
-            progress_guard=False,
-            batch_steps=False,
-            snapshot_on_finish=False,
-            stream_deltas=False,
-            max_steps=REVIEW_MAX_STEPS,
-            step_notices=REVIEW_STEP_NOTICES,
-            max_seconds=seconds,
-            max_cost_usd=None,
-            system_append="\n\n".join(p for p in (cfg.system_append, REVIEW_APPEND) if p),
-        )
-        child = Session(
-            config,
-            self.provider,
-            shell=self.shell,
-            tools=[ShellTool(self.shell), ReadTool(), GrepTool(), GlobTool(), reporter],
-            session_id=f"{self.session_id}.review",
-        )
-        emit(ev.Notice(kind="review", text=f"independent review of {len(files)} changed files"))
-        try:
-            async for event in child.run(prompt):
-                if isinstance(event, ev.ToolStarted | ev.ToolFinished):
-                    tagged = f"review:{event.call_id}"
-                    emit(replace(event, call_id=tagged, name=f"review/{event.name}"))
-                elif isinstance(event, ev.Retry):
-                    emit(event)
-        finally:
-            restored = await asyncio.to_thread(
-                guard.restore, await asyncio.to_thread(_git_dirty, self.workspace)
-            )
-            self.usage.add(child.usage)
-            self.cost_usd += child.cost_usd
-            with contextlib.suppress(Exception):
-                self.store.append(
-                    "usage",
-                    step=0,
-                    usage=child.usage.to_dict(),
-                    cost_usd=child.cost_usd,
-                    source="review",
-                )
-        found = verified(reporter.findings, _shell_runs(child.messages))
-        note = f"review: {len(reporter.findings)} reported, {len(found)} reproduced"
-        if restored:
-            note += f"; put back {len(restored)} file(s) the review touched"
-        emit(ev.Notice(kind="review", text=note))
-        return found
 
     def take_history(
         self, messages: list[Message], usage: Usage, cost_usd: float, source: str
@@ -1777,7 +1491,13 @@ class Session:
         last = max((i for i, m in enumerate(self.messages) if m.role == "assistant"), default=-1)
         if last < 0 or not self.messages[last].tool_calls:
             return
-        answered = {m.tool_call_id for m in self.messages[last + 1 :] if m.role == "tool"}
+        end = last + 1
+        while end < len(self.messages) and self.messages[end].role == "tool":
+            end += 1
+        answered = {m.tool_call_id for m in self.messages[last + 1 : end]}
+        # An API takes results only right after their calls: a note (/undo) stays behind.
+        later = self.messages[end:]
+        del self.messages[end:]
         for call in self.messages[last].tool_calls:
             if call.id not in answered:
                 self._append(
@@ -1789,6 +1509,9 @@ class Session:
                         is_error=True,
                     )
                 )
+        if later:
+            self.messages += later
+            self.store.reset(self.messages)
 
     def _append(self, message: Message) -> None:
         self.messages.append(message)
@@ -1807,7 +1530,6 @@ class Session:
         emit: Callable[[ev.Event], None],
         images: list[dict[str, str]] | None = None,
     ) -> None:
-        self._notice_count += 1
         self._append(Message("user", text, meta={"kind": kind}, images=list(images or [])))
         emit(ev.Notice(kind=kind, text=text))
 
@@ -1906,17 +1628,13 @@ class Session:
         if exc.code != "server" or exc.status in UNAVAILABLE_STATUSES:
             return False
         before = self.context_tokens()
-        removed = prune_tool_results(self.messages, keep_last=0)
-        if not removed:
-            return False
-        after = max(before - int(removed / 3.5), 0)
-        self._last_input_tokens, self._chars_since_measure = after, 0
-        self.store.reset(self.messages)
-        emit(ev.Compacted(mode="prune", tokens_before=before, tokens_after=after))
-        return True
+        return self._prune_for_compaction(before, emit, keep_last=0) < before
 
-    def _prune_for_compaction(self, before: int, emit: Callable[[ev.Event], None]) -> int:
-        removed = prune_tool_results(self.messages)
+    def _prune_for_compaction(
+        self, before: int, emit: Callable[[ev.Event], None], *, keep_last: int = 6
+    ) -> int:
+        """Cut old tool results; the tokens then used (``before`` when nothing was cut)."""
+        removed = prune_tool_results(self.messages, keep_last)
         if not removed:
             return before
         after = max(before - int(removed / 3.5), 0)
@@ -1954,14 +1672,7 @@ class Session:
         learned = max(int(sent * 0.85), 2_000)
         if self._learned_window is None or learned < self._learned_window:
             self._learned_window = learned
-        removed = prune_tool_results(self.messages, keep_last=0)
-        if removed:
-            self.store.reset(self.messages)
-            emit(
-                ev.Compacted(
-                    mode="prune", tokens_before=before, tokens_after=before - int(removed / 3.5)
-                )
-            )
+        pruned = self._prune_for_compaction(before, emit, keep_last=0) < before
         summarized = False
         try:
             # The head itself must fit in one request: summarize at most half of it.
@@ -1977,7 +1688,7 @@ class Session:
         after = estimate_tokens(self.messages, self.system_prompt)
         self._last_input_tokens, self._chars_since_measure = after, 0
         # Retry when anything was cut; the retry itself shows whether it now fits.
-        return bool(removed or summarized or dropped)
+        return pruned or summarized or dropped
 
     async def _drop_head(
         self, before: int, emit: Callable[[ev.Event], None], *, retain_tokens: int | None = None
@@ -1986,8 +1697,8 @@ class Session:
         retain = int(self._threshold() * 0.2) if retain_tokens is None else retain_tokens
         first_user = next((m for m in self.messages if m.role == "user"), None)
         head, tail = split_for_summary(self.messages, retain)
-        if not head:
-            return False
+        if len(_user_turns(head)) == len(head):
+            return False  # the user's own messages are kept as they are: nothing would go
         files = await asyncio.to_thread(self.files.changed_files)
         note = (
             "(No summary: the earlier part of the conversation no longer fit in the model's "
@@ -2045,8 +1756,8 @@ class Session:
         retain = int(self._threshold() * 0.2) if retain_tokens is None else retain_tokens
         first_user = next((m for m in self.messages if m.role == "user"), None)
         head, tail = split_for_summary(self.messages, retain)
-        if not head:
-            return False
+        if len(_user_turns(head)) == len(head):
+            return False  # the user's own messages are kept as they are: nothing would go
         # The user's own messages in the head are kept verbatim beside the checkpoint: a
         # later requirement ("keep the public API") must not depend on the summary.
         cut = [m for m in _user_turns(head) if m is not first_user]
@@ -2054,16 +1765,12 @@ class Session:
             # Keep the newest part of the head that fits; older tool work is lost, but the
             # user's own messages are kept as they are and the checkpoint lists the changed
             # files.
-            full = head
             while len(head) > 1 and estimate_tokens(head, self.system_prompt) > head_budget:
                 head = head[max(len(head) // 4, 1) :]
                 while head and head[0].role == "tool":
                     head = head[1:]
             if not head:
                 return False
-            kept = {id(m) for m in head}
-            cut = [m for m in _user_turns(full) if id(m) not in kept and m is not first_user]
-            cut += [m for m in _user_turns(head) if m is not first_user]
         request = self._request()
         # The instruction is marked as a harness message, not a new user turn: reasoning
         # is then replayed exactly as in the step before, so the request is the cached
@@ -2147,23 +1854,6 @@ class _CallTiming:
         }
 
 
-def _shell_runs(messages: list[Message]) -> list[tuple[str, str]]:
-    """(command, output) of every shell call in ``messages``."""
-    results = {m.tool_call_id: m.content for m in messages if m.role == "tool"}
-    out = []
-    for m in messages:
-        for call in m.tool_calls if m.role == "assistant" else []:
-            if call.name not in ("bash", "pwsh"):
-                continue
-            try:
-                command = str(json.loads(call.arguments or "{}").get("command") or "")
-            except (ValueError, AttributeError):
-                continue
-            if command and call.id in results:
-                out.append((command, results[call.id]))
-    return out
-
-
 def _user_turns(messages: list[Message]) -> list[Message]:
     """The user's own messages (not harness notices or checkpoints)."""
     return [m for m in messages if m.role == "user" and not m.meta.get("kind")]
@@ -2216,9 +1906,9 @@ MAX_LIVE_PICTURES = 8  # pictures resent with each request before the oldest are
 KEEP_PICTURES = 4  # how many stay after a trim
 
 
-def _tool_pictures(messages: list[Message], *, show: bool) -> list[Message]:
+def _tool_pictures(messages: list[Message]) -> list[Message]:
     """Tool messages carry text only on the wire (most APIs take no pictures there): the
-    pictures of a run of results follow it as one user message, or are left out."""
+    pictures of a run of results follow it as one user message."""
     if not any(m.role == "tool" and m.images for m in messages):
         return messages
     out: list[Message] = []
@@ -2238,8 +1928,7 @@ def _tool_pictures(messages: list[Message], *, show: bool) -> list[Message]:
     for m in messages:
         if m.role == "tool" and m.images:
             out.append(replace(m, images=[]))
-            if show:
-                waiting.extend((m.name or "tool", image) for image in m.images)
+            waiting.extend((m.name or "tool", image) for image in m.images)
             continue
         if m.role != "tool":
             flush()

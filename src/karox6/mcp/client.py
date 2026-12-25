@@ -48,6 +48,7 @@ from karox6.tools.proc import kill_tree
 
 PROTOCOL_VERSION = "2025-06-18"
 CONNECT_TIMEOUT_S = 30.0
+CLOSE_TIMEOUT_S = 5.0  # telling a server that the session is over
 CALL_TIMEOUT_S = 600.0
 INLINE_CHARS = 30_000
 STDERR_TAIL_CHARS = 2_000
@@ -283,7 +284,6 @@ class HttpConnection:
             transport=transport,
         )
         self.session_id: str | None = None
-        self.sessions_started = 0
         self._initialized = False
         self._init_params: dict[str, Any] | None = None
         self.protocol_version = PROTOCOL_VERSION  # what the server's initialize chose
@@ -362,7 +362,6 @@ class HttpConnection:
             self.session_id = response.headers.get("mcp-session-id") or None
             self.protocol_version = negotiated_version(result)
             self._initialized = True
-            self.sessions_started += 1
         return result
 
     def _cancel(self, rid: int, reason: str) -> None:
@@ -390,7 +389,9 @@ class HttpConnection:
                 await asyncio.wait(pending, timeout=1)
         if self.session_id:
             with contextlib.suppress(Exception):
-                await self.client.delete(self.url, headers=self._headers())
+                await asyncio.wait_for(
+                    self.client.delete(self.url, headers=self._headers()), CLOSE_TIMEOUT_S
+                )
         await self.client.aclose()
 
 

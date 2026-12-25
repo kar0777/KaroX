@@ -36,8 +36,6 @@ SETTINGS: dict[str, tuple[type, ...]] = {
     "context_limit": (int,),
     "max_output_tokens": (int,),
     "max_steps": (int,),
-    "wrap_up_steps": (int,),
-    "deadline_notice": (int,),
     "max_seconds": (int, float),
     "max_cost": (int, float),
     "reasoning_effort": (str,),
@@ -50,11 +48,7 @@ SETTINGS: dict[str, tuple[type, ...]] = {
     "replay_reasoning": (str,),
     "apply_patch": (bool,),
     "subagents": (bool,),
-    "code_mode": (bool,),
-    "copy_notes": (bool,),
-    "finish_gate": (bool,),
     "progress_guard": (bool,),
-    "command_wait_cap": (int,),
     "update_check": (bool,),
     "model_catalog": (bool,),
     "skills": (bool,),
@@ -62,6 +56,15 @@ SETTINGS: dict[str, tuple[type, ...]] = {
     "update_repo": (str,),
     "update_branch": (str,),
     "theme": (str,),
+}
+# options of earlier versions: a config file that still has one must not keep KaroX from starting
+RETIRED = {
+    "code_mode",
+    "command_wait_cap",
+    "copy_notes",
+    "deadline_notice",
+    "finish_gate",
+    "wrap_up_steps",
 }
 ENV = {"model": "KAROX_MODEL", "provider": "KAROX_PROVIDER", "base_url": "KAROX_BASE_URL"}
 
@@ -165,6 +168,8 @@ def _model_effort_rules(tables: Any, path: Path, prefix: str = "") -> dict[str, 
 def _validated(data: dict[str, Any], path: Path, prefix: str = "") -> dict[str, Any]:
     out: dict[str, Any] = {}
     for key, value in data.items():
+        if key in RETIRED:
+            continue
         types = SETTINGS.get(key)
         if types is None:
             known = ", ".join(sorted(SETTINGS))
@@ -293,6 +298,4 @@ def _toml_value(value: Any) -> str:
         return repr(value)
     if isinstance(value, (list, tuple)):
         return "[" + ", ".join(_toml_value(item) for item in value) + "]"
-    import json
-
     return json.dumps(str(value), ensure_ascii=False)  # a JSON string is a TOML basic string

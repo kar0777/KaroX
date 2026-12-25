@@ -1064,11 +1064,10 @@ class ChatApp:
             self.write(self.paint("yellow", f"  {_plain_text(warning)}") + "\n")
         images: list[dict[str, str]] = []
         labels: list[str] = []
-        base = sum(len(m.images) for m in self.session.messages)
         for path in [*pending, *found.paths]:
             try:
                 labels.append(picture_chip(path, len(labels) + 1))
-                images.append(store_image(self.session.store.dir, path, base + len(images) + 1))
+                images.append(store_image(self.session.store.dir, path))
             except OSError as exc:
                 labels.pop()
                 self.write(self.paint("yellow", f"  skipped {path.name} ({exc})") + "\n")

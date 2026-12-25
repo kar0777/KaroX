@@ -39,7 +39,7 @@ class Provider(ScriptedProvider):
 
 def run(tmp_path, provider, pictures=(b"\x89PNG1", b"\x89PNG2", b"\x89PNG3"), broken=(), **options):
     config = SessionConfig(model="test", workspace=tmp_path, home=tmp_path / "home", **options)
-    session = Session(config, provider)
+    session = run.session = Session(config, provider)
     tool = PageScreenshotTool("no-browser")
     seen = []
 
@@ -137,9 +137,11 @@ def test_which_page_and_which_pictures():
     assert freshlook.page_of(["a.py"]) is None
     assert len(freshlook.views({"index.html": "<p>"})) == 2
     assert len(freshlook.views({"index.html": "", "s.css": "prefers-color-scheme"})) == 3
-    assert freshlook.claims("**Nothing.**") == ""
-    assert freshlook.claims("NOTHING\n\nI compared all four pictures place by place.") == ""
-    assert freshlook.claims("Nothing is centred: 1. The icon") != ""
+    assert freshread.claims("**Nothing.**", "nothing") == ""
+    assert (
+        freshread.claims("NOTHING\n\nI compared all four pictures place by place.", "nothing") == ""
+    )
+    assert freshread.claims("Nothing is centred: 1. The icon", "nothing") != ""
 
 
 READ = Turn(calls=[("read", {"file_path": "index.html"})])
@@ -206,3 +208,17 @@ def test_early_leaves_an_existing_project_alone(tmp_path):
     provider = Provider([WRITE, READ, Turn(text="built")], read="1. x", look="1. y")
     done, said, seen = run(tmp_path, provider, **BOTH)
     assert (done.final_text, said, seen, provider.looks) == ("built", [], [], [])
+
+
+def test_the_second_look_belongs_to_the_message_of_the_first(tmp_path):
+    provider = Provider([WRITE, Turn(text="done"), Turn(text="blue now")], look="NOTHING")
+    _end, _said, seen = run(tmp_path, provider, fresh_look=True)
+    assert len(seen) == 1
+    session = run.session
+
+    async def again():
+        (tmp_path / "index.html").write_text(STYLE + CODE + "<p>blue", encoding="utf-8")
+        return [event async for event in session.run("make it blue")]
+
+    asyncio.run(again())
+    assert len(seen) == 1

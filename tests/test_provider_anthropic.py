@@ -368,3 +368,62 @@ def test_dotted_and_free_claude_4_5_ids_keep_the_budget_levels():
         body = AnthropicProvider("https://example.test", "key").build_body(request)
         assert body["thinking"] == {"type": "enabled", "budget_tokens": 32768}
         assert "output_config" not in body
+
+
+def test_thinking_cut_before_its_signature_is_not_sent_back():
+    """The API refuses a thinking block without a valid signature, and with it the notice
+    that asks the model to go on after the cut."""
+    events = [
+        {"type": "message_start", "message": {"model": "m", "usage": {"input_tokens": 1}}},
+        {
+            "type": "content_block_start",
+            "index": 0,
+            "content_block": {"type": "thinking", "thinking": "", "signature": ""},
+        },
+        {
+            "type": "content_block_delta",
+            "index": 0,
+            "delta": {"type": "thinking_delta", "thinking": "so far"},
+        },
+        {"type": "message_delta", "delta": {"stop_reason": "max_tokens"}, "usage": {}},
+        {"type": "message_stop"},
+    ]
+    response, _ = run(events)
+    assert response.finish_reason == "length"
+    assert response.message.reasoning == "so far"
+    assert "anthropic_thinking" not in response.message.extra
+
+
+@pytest.mark.parametrize("arguments", ["null", "[1]", "42", '"text"', "{broken"])
+def test_arguments_that_are_no_object_are_sent_back_as_an_empty_one(arguments):
+    call = ToolCall("c1", "read", arguments)
+    request = ModelRequest("m", "", [Message("user", "x"), Message("assistant", "", [call])])
+    body = AnthropicProvider("https://example.test").build_body(request)
+    assert body["messages"][1]["content"][0]["input"] == {}
+
+
+def test_reading_stops_at_the_last_event_even_if_the_connection_stays_open():
+    events = [
+        {"type": "content_block_start", "index": 0, "content_block": {"type": "text"}},
+        {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "hi"}},
+        {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {}},
+        {"type": "message_stop"},
+    ]
+
+    class Stays(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield "".join("data: " + json.dumps(e) + "\n\n" for e in events).encode()
+            await asyncio.sleep(60)
+
+    async def invoke():
+        provider = AnthropicProvider("https://example.test", "key", stream_idle_s=5)
+        headers = {"content-type": "text/event-stream"}
+        reply = httpx.Response(200, stream=Stays(), headers=headers)
+        provider._client = httpx.AsyncClient(transport=httpx.MockTransport(lambda _r: reply))
+        try:
+            request = ModelRequest("model", "system", [Message("user", "hello")])
+            return await asyncio.wait_for(provider.complete(request), 2)
+        finally:
+            await provider.aclose()
+
+    assert asyncio.run(invoke()).message.content == "hi"

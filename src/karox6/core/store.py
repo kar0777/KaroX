@@ -6,6 +6,7 @@ compaction), ``event`` (run_finished). Loading replays them in order.
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
 import secrets
@@ -36,7 +37,6 @@ class LoadedSession:
     messages: list[Message] = field(default_factory=list)
     usage: Usage = field(default_factory=Usage)
     cost_usd: float = 0.0
-    finish_gate_fired: bool = False
 
 
 class SessionStore:
@@ -46,6 +46,19 @@ class SessionStore:
         self.dir = home / "sessions" / session_id
         self.dir.mkdir(parents=True, exist_ok=True)
         self.path = self.dir / "session.jsonl"
+        self._end_torn_line()
+
+    def _end_torn_line(self) -> None:
+        """A crash may have cut the last line; what comes next must not be glued to it."""
+        try:
+            with self.path.open("rb+") as fh:
+                if not fh.seek(0, 2):
+                    return
+                fh.seek(-1, 2)
+                if fh.read(1) != b"\n":
+                    fh.write(b"\n")
+        except OSError:
+            return  # a new session has no file yet
 
     def append(self, kind: str, **data: Any) -> None:
         record = {"kind": kind, "ts": round(time.time(), 3), **data}
@@ -68,7 +81,7 @@ class SessionStore:
         loaded = LoadedSession(session_id=session_id, meta={})
         # Split on "\n" only: splitlines() also breaks on U+2028 and other separators
         # that json.dumps(ensure_ascii=False) leaves inside strings.
-        for line in path.read_text(encoding="utf-8").split("\n"):
+        for line in path.read_text(encoding="utf-8", errors="replace").split("\n"):
             if not line.strip():
                 continue
             try:
@@ -85,8 +98,6 @@ class SessionStore:
             elif kind == "usage":
                 loaded.usage.add(Usage.from_dict(record.get("usage") or {}))
                 loaded.cost_usd += float(record.get("cost_usd") or 0.0)
-            elif kind == "finish_gate" and record.get("fired"):
-                loaded.finish_gate_fired = True
         # A crash between an assistant tool call and its results leaves dangling calls:
         # answer them (outcome unknown) so providers accept the history. The results that did
         # arrive stay: their effects (edited files) are on disk either way.
@@ -213,6 +224,18 @@ def resume_kwargs(
     }
 
 
+def _task_line(line: str) -> str:
+    """The first line the user wrote in this record; a fork has its history in one."""
+    record = json.loads(line)
+    said = record.get("messages") if record.get("kind") == "reset" else [record.get("message")]
+    for message in said or []:
+        if not message or message.get("role") != "user" or (message.get("meta") or {}).get("kind"):
+            continue
+        if text := str(message.get("content") or "").strip():
+            return text.splitlines()[0][:100]
+    return ""
+
+
 def recent_sessions(
     home: Path, limit: int = 10, workspace: Path | None = None
 ) -> list[tuple[str, str]]:
@@ -223,13 +246,8 @@ def recent_sessions(
         title = ""
         try:
             with (root / session_id / "session.jsonl").open(encoding="utf-8") as fh:
-                for _, line in zip(range(200), fh, strict=False):
-                    record = json.loads(line)
-                    message = record.get("message") or {}
-                    if record.get("kind") == "message" and message.get("role") == "user":
-                        title = str(message.get("content") or "").strip().splitlines()[0][:100]
-                        break
-        except (OSError, ValueError, IndexError):
+                title = next(filter(None, map(_task_line, itertools.islice(fh, 200))), "")
+        except (OSError, ValueError):
             pass
         out.append((session_id, title))
     return out

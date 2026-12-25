@@ -24,3 +24,17 @@ def test_resume_stays_in_its_project(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="no session"):
         resume_kwargs(home, "last", workspace=tmp_path / "c")
     assert resume_kwargs(home, "s-b")["session_id"] == "s-b"  # no project given: as before
+
+
+def test_a_fork_and_a_picture_first_session_have_a_title(tmp_path: Path) -> None:
+    task = {"role": "user", "content": "\nFix the login\nplease"}
+    note = {"role": "user", "content": "a note", "meta": {"kind": "note"}}
+    picture = {"role": "user", "content": ""}
+    fork = SessionStore(tmp_path, "fork")
+    fork.append("meta", session_id="fork")
+    fork.append("reset", messages=[note, task])
+    shown = SessionStore(tmp_path, "shown")
+    shown.append("meta", session_id="shown")
+    for message in (picture, note, task):
+        shown.append("message", message=message)
+    assert {title for _id, title in recent_sessions(tmp_path)} == {"Fix the login"}

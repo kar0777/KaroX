@@ -14,7 +14,6 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from karox6.lifetime import bind_to_karox, child_priority, join_karox_job
-from karox6.tools.testwatch import describe, read_progress
 
 HEAD_CAP = 64 * 1024
 TAIL_CAP = 64 * 1024
@@ -39,10 +38,6 @@ def silence_note(run: ProcessRun) -> str:
         return ""
     what = "it has printed nothing" if run.last_output is None else "no new output"
     note = f" {what} for {silent} s."
-    watch = getattr(run, "watch", None)
-    progress = read_progress(watch) if watch is not None else None
-    if progress is not None:
-        return note + describe(progress)
     if _END_ONLY_FILTER.search(run.command):
         note += (
             " Its output goes through a filter that prints only when its input ends, so "
@@ -66,15 +61,7 @@ class ProcessRun:
         self.proc = proc
         self.log_path = log_path
         self.command = command
-        self.junit: Path | None = None  # report the baseline check reads
-        self.cwd: Path | None = None  # where the command ran
-        self.watch: Path | None = None  # test watch file (testwatch.py)
-        self.watch_reported: dict[tuple[str, float], float] = {}  # hangs a wait came back for
-        self.tests_noted = False  # its finished test run got KaroX's note already
-        self.clocked = False  # its time went to the test clock
         self.started = time.monotonic()
-        self.exit_seen: float | None = None  # monotonic time the exit was observed
-        self.eof_seen: float | None = None  # monotonic time the output pipe closed
         self.total_bytes = 0
         self.last_output: float | None = None  # monotonic time of the latest output byte
         self.head = bytearray()
@@ -113,7 +100,6 @@ class ProcessRun:
             while True:
                 chunk = await stream.read(65536)
                 if not chunk:
-                    self.eof_seen = time.monotonic()
                     break
                 self.total_bytes += len(chunk)
                 self.last_output = time.monotonic()
@@ -141,19 +127,6 @@ class ProcessRun:
     @property
     def elapsed_s(self) -> float:
         return time.monotonic() - self.started
-
-    @property
-    def run_s(self) -> float:
-        """How long the command ran: until both its exit and the end of its output (a
-        `pytest &` child holds the output after the shell exits; `exec >file` closes it
-        before the work ends). An exit nobody watched counts from the latest output."""
-        if self.exit_seen is not None and self.eof_seen is not None:
-            end = max(self.exit_seen, self.eof_seen)
-        elif self.proc.returncode is not None and self.eof_seen is not None:
-            end = max(self.eof_seen, self.last_output or self.eof_seen)
-        else:
-            end = time.monotonic()
-        return end - self.started
 
     @property
     def silent_s(self) -> float:
@@ -202,8 +175,6 @@ class ProcessRun:
         while (code := self.proc.returncode) is None:
             await asyncio.sleep(delay)
             delay = min(delay * 2, 0.05)
-        if self.exit_seen is None:
-            self.exit_seen = time.monotonic()
         return code
 
     def _release(self) -> None:
@@ -282,7 +253,7 @@ class ProcessRun:
 def kill_tree(pid: int) -> None:
     """Kill a process and all of its descendants (best effort, all platforms)."""
     if sys.platform == "win32":
-        with contextlib.suppress(OSError, subprocess.SubprocessError):
+        try:
             subprocess.run(
                 ["taskkill", "/F", "/T", "/PID", str(pid)],
                 stdin=subprocess.DEVNULL,
@@ -290,6 +261,10 @@ def kill_tree(pid: int) -> None:
                 timeout=15,
                 check=False,
             )
+        except (OSError, subprocess.SubprocessError):
+            # No answer in time (a busy PC): end at least the process itself.
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGTERM)
         return
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:

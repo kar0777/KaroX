@@ -111,3 +111,23 @@ def test_stream_passes_lines_and_skips_spinners(tmp_path):
 
 def test_install_without_a_command_does_nothing():
     assert ts.install(ts.InstallPlan(None, "", "x"), print) is False
+
+
+def test_sign_in_says_why_it_failed_instead_of_waiting(monkeypatch):
+    def stream(argv, out, timeout):
+        out("access denied: use sudo or --operator")
+        return 1
+
+    monkeypatch.setattr(ts, "_stream", stream)
+    monkeypatch.setattr(ts.time, "sleep", lambda s: None)
+    lines = []
+    result = ts.sign_in(
+        "ts",
+        lines.append,
+        platform="linux",
+        open_url=print,
+        check=lambda: ts.State("signed_out", "ts"),
+        timeout=20,
+    )
+    assert result.kind == "signed_out"
+    assert lines == ["access denied: use sudo or --operator"]

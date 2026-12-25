@@ -156,7 +156,6 @@ def _build_info() -> dict[str, str]:
     return {
         "commit": str(getattr(_build, "COMMIT", "")),
         "branch": str(getattr(_build, "BRANCH", "")),
-        "repo": str(getattr(_build, "REPO", "")),
     }
 
 

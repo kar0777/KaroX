@@ -14,18 +14,14 @@ import os
 import re
 import shutil
 import sys
-import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
 from karox6.context.spill import limit_output
-from karox6.tools import testwatch
 from karox6.tools.base import ApprovalRequest, ToolContext, ToolResult
 from karox6.tools.danger import check_command
 from karox6.tools.proc import ProcessRun, silence_note
-from karox6.tools.testnotes import finished_notes
-from karox6.tools.testwatch import hang_note, watch_wait
 
 DEFAULT_TIMEOUT_MS = 120_000
 MAX_TIMEOUT_MS = 600_000
@@ -220,10 +216,6 @@ class ShellTool:
             except (TypeError, ValueError):
                 timeout_ms = DEFAULT_TIMEOUT_MS
         timeout_ms = min(max(timeout_ms, 1_000), MAX_TIMEOUT_MS)
-        if ctx.command_wait_cap_s is not None:
-            # Past the cap the command keeps running as a job: the model gets control back
-            # (to read its output so far, wait more or kill a hang) instead of blocking.
-            timeout_ms = min(timeout_ms, max(ctx.command_wait_cap_s, 1) * 1000)
 
         danger = check_command(command, shell=self.shell.kind, cwd=cwd, workspace=ctx.workspace)
         if danger is not None:
@@ -255,23 +247,13 @@ class ShellTool:
             # would otherwise count the same logs and share this log and script file.
             log_dir.mkdir(parents=True, exist_ok=True)
             log_path.touch()
-            watch = ctx.test_watch.env(command, ctx.env) if ctx.test_watch is not None else None
-            junit = (  # the watch names the failing tests itself
-                ctx.baseline.junit_env(command, ctx.env, cwd)
-                if ctx.baseline is not None and watch is None
-                else None
-            )
-            extra = {**(junit[0] if junit else {}), **(watch[0] if watch else {})}
             run = await ProcessRun.start(
                 self.shell.argv(command, script=log_path.with_suffix(".sh")),
                 cwd=cwd,
-                env=shell_env({**ctx.env, **extra}),
+                env=shell_env(ctx.env),
                 log_path=log_path,
                 command=command,
             )
-            run.junit = junit[1] if junit else None
-            run.watch = watch[1] if watch else None
-            run.cwd = cwd
         except OSError as exc:
             return ToolResult(
                 f"Error: could not start {self.shell.executable}: {exc}", is_error=True
@@ -290,11 +272,7 @@ class ShellTool:
             # A wait never outlasts the run's time limit; the command keeps running as a
             # background job, as on any timeout.
             waited_s = ctx.wait_cap_s(timeout_ms / 1000)
-            started_wait = time.monotonic()
-            path = run.watch if ctx.test_watch is not None else None
-            finished, hung = await watch_wait(
-                run.wait, path, run.watch_reported, waited_s, testwatch.POLL_S
-            )
+            finished = await run.wait(waited_s)
         except BaseException:  # the run was cancelled: the command must not outlive it
             await run.kill_on_cancel()
             raise
@@ -314,7 +292,6 @@ class ShellTool:
         else:
             job = ctx.jobs.register(run)
             job.read_offset = run.total_bytes
-            waited_s = time.monotonic() - started_wait if hung is not None else waited_s
             waited_ms = int(waited_s * 1000)
             marker = (
                 f"[still running after {waited_ms} ms; moved to background job "
@@ -322,10 +299,6 @@ class ShellTool:
                 "Use job_output to read more output or wait for it, job_kill to stop it.]"
                 f"{silence_note(run)}"
             )
-            if ctx.test_clock is not None:
-                marker += ctx.test_clock.background_note(command, run.elapsed_s, cwd)
-            if hung is not None:
-                marker += hang_note(hung)
             meta = {"job_id": job.id, "timed_out": True}
         inline, spill = limit_output(
             text,
@@ -338,11 +311,6 @@ class ShellTool:
         if spill is not None:
             meta["spill_path"] = str(spill)
         body = inline if inline.endswith("\n") or not inline else inline + "\n"
-        if finished:
-            note, used = await finished_notes(ctx, run, command, text, cwd, visible=inline)
-            marker += note
-            if used:
-                meta["baseline"] = True
         return ToolResult(f"{body}{marker}", meta=meta)
 
 

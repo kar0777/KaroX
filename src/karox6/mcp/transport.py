@@ -26,7 +26,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from karox6.mcp.oauth import OAuth
-from karox6.mcp.protocol import LATEST, McpServer, parse_error
+from karox6.mcp.protocol import McpServer, parse_error
 
 MAX_BODY = 4 * 1024 * 1024
 DRAIN_LIMIT = 64 * 1024  # a refused request's body is read (and dropped) only up to this
@@ -141,18 +141,20 @@ async def serve_lines(
         if reply is not None:
             await write(reply)
 
-    async for raw in lines:
-        if not raw.strip():
-            continue
-        task = asyncio.create_task(one(raw))
-        tasks.add(task)
-        task.add_done_callback(tasks.discard)
-    if tasks:
-        _done, late = await asyncio.wait(list(tasks), timeout=grace_s)
+    try:
+        async for raw in lines:
+            if not raw.strip():
+                continue
+            task = asyncio.create_task(one(raw))
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+        if tasks:
+            await asyncio.wait(list(tasks), timeout=grace_s)
+    finally:  # also when the server itself is cancelled (SIGTERM)
+        late = list(tasks)
         for task in late:
             task.cancel()
-        if late:
-            await asyncio.gather(*late, return_exceptions=True)
+        await asyncio.gather(*late, return_exceptions=True)
 
 
 # -- Streamable HTTP ------------------------------------------------------------------------
@@ -175,7 +177,6 @@ class HttpMcp:
         self.token = token
         self.path = "/" + path.strip("/")
         self.allowed_origins = {o.rstrip("/").lower() for o in allowed_origins}
-        self.sessions: dict[str, str] = {}  # MCP session id -> negotiated protocol version
         self.ended: dict[str, None] = {}  # ids the client ended with DELETE, oldest first
         self._open = 0
         self.oauth = oauth
@@ -286,12 +287,9 @@ class HttpMcp:
         if method == "DELETE":
             # An id from before a restart is ended just the same: it would be adopted below.
             if session_id and SESSION_ID.fullmatch(session_id) and session_id not in self.ended:
-                self.sessions.pop(session_id, None)
                 _remember(self.ended, session_id, None)
                 return 200, cors, b""
             return _json(404, {"error": "unknown session"}, cors)
-        if method == "GET":
-            return 405, {**cors, "Allow": "POST, DELETE"}, b""
         if method != "POST":
             return 405, {**cors, "Allow": "POST, DELETE"}, b""
         try:
@@ -341,25 +339,13 @@ class HttpMcp:
                 },
                 cors,
             )
-        elif session_id not in self.sessions:
-            # Most likely a session with this server before it restarted. The request
-            # carries the token, so carry on with it instead of answering 404: some hosted
-            # clients never initialize again and the connector would stay broken.
-            _remember(self.sessions, session_id, LATEST)
+        # An id this process never issued is most likely a session with this server before it
+        # restarted. The request carries the token, so carry on with it instead of answering
+        # 404: some hosted clients never initialize again and the connector would stay broken.
         peer = session_id or ""
         replies = [
             r for r in [await self.server.handle(m, peer=peer) for m in items] if r is not None
         ]
-        if initializing and session_id:
-            version = next(
-                (
-                    r.get("result", {}).get("protocolVersion")
-                    for r in replies
-                    if isinstance(r.get("result"), dict)
-                ),
-                "",
-            )
-            _remember(self.sessions, session_id, str(version or ""))
         if not replies:
             return 202, {**cors, **extra}, b""
         payload = replies if batch else replies[0]

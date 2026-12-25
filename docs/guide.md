@@ -210,8 +210,6 @@ With `--json` every line is an event with a `type`: `run_started`, `assistant_me
 Limits:
 
 - `--max-steps N`: model calls per turn (no limit by default).
-- `--wrap-up-steps N`: after N steps the agent is told to finish its current line of work
-  and verify; 30 steps later it is asked for its final answer (off by default).
 - `--max-seconds`, `--max-cost` (needs prices).
 
 ## Safety
@@ -428,17 +426,6 @@ Using KaroX from ChatGPT, Claude and other web clients (Tailscale tunnel built i
 
 All are off by default and stay so until they win an A/B run on the benchmark.
 
-- `--copy-notes`: after an `edit`, KaroX looks for other places in the project (files of the
-  same type, tracked by git when it is a repository) that still hold three consecutive lines
-  of the code the edit replaced, and appends up to five of them to the edit result, each
-  place once per run. A fix made in one copy of duplicated code is then visible in the
-  others. The search is limited to 1.5 s and never fails the edit.
-
-- `--code-mode` adds `run_code`: the agent writes one Python program that calls the other
-  tools as functions (`tools.bash(command=...)`, `tools.read(file_path=...)`, ...) and gets
-  back only what the program prints, so several tool calls cost one step. Nested calls go
-  through the same checks and approvals as direct ones; a failing call raises `ToolError`
-  and, unless caught, fails the program. Programs are kept in `<session>/code/`.
 - `--subagents` adds `agent`: the agent hands an investigation to a child session with a
   fresh context (read, search and shell only) and gets back only its report.
 

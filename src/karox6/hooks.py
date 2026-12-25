@@ -56,7 +56,8 @@ from karox6.tools.shell import ShellInfo
 EVENTS = ("PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop", "SessionStart")
 FILE_NAME = "hooks.json"
 DEFAULT_TIMEOUT_S = 60.0
-MAX_OUTPUT_CHARS = 10_000
+MAX_OUTPUT_CHARS = 10_000  # of a reason or a context
+MAX_ANSWER_BYTES = 4_000_000  # an answer may hold a whole new file (updatedInput)
 PIPE_GRACE_S = 2.0  # after the hook ends, for output still in its pipes
 _CLAUDE_NAMES = {
     "bash": "Bash",
@@ -250,6 +251,7 @@ class Hooks:
             outcome.reason = str(
                 answer.get("reason") or specific.get("permissionDecisionReason") or ""
             )
+        outcome.reason = outcome.reason[:MAX_OUTPUT_CHARS]
         updated = specific.get("updatedInput")
         if event == "PreToolUse" and isinstance(updated, dict) and not outcome.block:
             outcome.updated_input = updated
@@ -281,8 +283,9 @@ class Hooks:
     def _command(self, hook: Hook) -> str:
         command = hook.command
         if self.shell.flavor in ("pwsh", "powershell"):  # sh flavors expand ${VAR} themselves
-            for var in ("CLAUDE_PLUGIN_ROOT", "KAROX_PLUGIN_ROOT", "CLAUDE_PROJECT_DIR"):
-                command = command.replace("${" + var + "}", "$env:" + var)
+            command = re.sub(
+                r"\$\{((?:CLAUDE|KAROX)_(?:PLUGIN_ROOT|PROJECT_DIR))\}", r"${env:\1}", command
+            )
         return command
 
     async def _spawn(
@@ -360,7 +363,7 @@ async def _read(stream: asyncio.StreamReader | None) -> bytes:
         return b""
     try:
         while chunk := await stream.read(65536):
-            if len(kept) < 4 * MAX_OUTPUT_CHARS:
+            if len(kept) < MAX_ANSWER_BYTES:
                 kept += chunk
     except asyncio.CancelledError:
         pass  # the hook ended and something it left holds the pipe: keep what came
@@ -388,4 +391,4 @@ def _close(proc: asyncio.subprocess.Process) -> None:
 
 
 def _text(raw: bytes) -> str:
-    return raw.decode("utf-8", "replace")[:MAX_OUTPUT_CHARS]
+    return raw.decode("utf-8", "replace")

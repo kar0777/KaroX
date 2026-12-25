@@ -13,10 +13,6 @@ from typing import Any
 from karox6.context.spill import limit_output
 from karox6.tools.base import ToolContext, ToolResult
 from karox6.tools.proc import ProcessRun, clean_text, silence_note
-from karox6.tools.testnotes import finished_notes
-from karox6.tools.testwatch import Progress, hang_note, watch_wait
-
-WATCH_POLL_S = 5.0
 
 READ_CAP_CHARS = 30_000
 
@@ -29,7 +25,6 @@ class Job:
     notified: bool = False
     killed_by_model: bool = False
     held_bytes: int = 0  # unfinished UTF-8 tail left for the next read
-    baseline_checked: bool = False  # its finished output went through the baseline check
 
     @property
     def status(self) -> str:
@@ -190,39 +185,18 @@ class JobOutputTool:
         wants_wait = args.get("wait") is not False and bool(args.get("wait") or args.get("timeout"))
         # Wait on what still writes to the job's output too: `pytest ... &` left by a shell
         # that exited at once came straight back "running", and the model slept 600 s.
-        hung = None
         if wants_wait and job.run.active:
             timeout_ms = min(max(int(args.get("timeout") or 30_000), 1), 600_000)
-            hung = await _wait(job, ctx, ctx.wait_cap_s(timeout_ms / 1000))
+            await job.run.settle(ctx.wait_cap_s(timeout_ms / 1000))
         text = await ctx.jobs.read_new(job, ctx.spill_dir)
         if job.run.returncode is not None:
             job.notified = True
         body = text if text.strip() else "(no new output)"
         quiet = silence_note(job.run) if not text.strip() else ""
-        if hung is not None:
-            quiet += hang_note(hung)
-        if not job.run.active and not job.baseline_checked:
-            # the whole log once (a poll may have read the summary); an error this answer
-            # shows is not repeated. Marked after the await: a cancelled call leaves it to
-            # the next one.
-            full, _ = job.run.output_text()
-            note, _used = await finished_notes(
-                ctx, job.run, job.run.command, full, job.run.cwd, visible=text
-            )
-            job.baseline_checked = True
-            quiet += note
         return ToolResult(
             f"{body}\n[job {job.id}: {job.status}{_timing(job, ctx)}]{quiet}",
             meta={"job_id": job.id, "status": job.status},
         )
-
-
-async def _wait(job: Job, ctx: ToolContext, limit_s: float) -> Progress | None:
-    """Wait until the job settles or ``limit_s`` passes; with the test watch on, come back
-    early (once per test) when one test of its pytest run has hung."""
-    path = job.run.watch if ctx.test_watch is not None else None
-    _, hung = await watch_wait(job.run.settle, path, job.run.watch_reported, limit_s, WATCH_POLL_S)
-    return hung
 
 
 def _timing(job: Job, ctx: ToolContext) -> str:
@@ -235,8 +209,6 @@ def _timing(job: Job, ctx: ToolContext) -> str:
     if ctx.deadline is not None:
         left = max(int(ctx.deadline - time.monotonic()), 0)
         note += f"; {left} s left in this run"
-    if ctx.test_clock is not None:
-        note += ctx.test_clock.running_hint(job.run.command, job.run.cwd)
     return note
 
 

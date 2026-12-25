@@ -8,6 +8,7 @@ interpreted by the core.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
@@ -20,6 +21,15 @@ class ToolCall:
     name: str
     arguments: str  # raw JSON text exactly as the model produced it
     extra: dict[str, Any] = field(default_factory=dict)
+
+    def input(self) -> dict[str, Any]:
+        """The arguments as the object a provider wants back: ``{}`` when the model sent
+        anything else (its call was answered with an error, but it stays in the history)."""
+        try:
+            value = json.loads(self.arguments)
+        except (ValueError, TypeError):
+            return {}
+        return value if isinstance(value, dict) else {}
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {"id": self.id, "name": self.name, "arguments": self.arguments}

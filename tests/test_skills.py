@@ -273,3 +273,18 @@ def test_a_failed_install_leaves_nothing_behind(tmp_path, monkeypatch):
     with pytest.raises(plugins.PluginError, match="no network"):
         plugins.install(home, "https://example.com/kit.git")
     assert list((home / "plugins").iterdir()) == []
+
+
+def test_a_plugin_with_only_hooks_is_a_plugin(tmp_path):
+    source = tmp_path / "guard"
+    (source / "hooks").mkdir(parents=True)
+    (source / "hooks" / "hooks.json").write_text('{"hooks": {}}', encoding="utf-8")
+    assert plugins.install(tmp_path / "home", str(source)).parts() == ["hooks"]
+
+
+def test_a_name_that_is_no_unicode_can_be_saved(tmp_path):
+    from karox6.context.spill import write_spill
+
+    path = write_spill(tmp_path, "grep", "caf\udce9.txt")
+    assert path is not None
+    assert path.read_text(encoding="utf-8") == "caf?.txt"

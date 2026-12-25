@@ -35,7 +35,6 @@ Write = Callable[[str], None]
 class State:
     kind: str  # "missing" | "stopped" | "signed_out" | "no_dns" | "ready"
     exe: str | None = None
-    detail: str = ""
 
 
 def state(run: Runner = run_cli, exe: str | None = None) -> State:
@@ -46,12 +45,12 @@ def state(run: Runner = run_cli, exe: str | None = None) -> State:
     code, out = run([exe, "status", "--json"], 20)
     status = _json_object(out) if code == 0 or out.lstrip().startswith("{") else None
     if status is None:
-        return State("stopped", exe, " ".join(out.split())[:200])
+        return State("stopped", exe)
     backend = str(status.get("BackendState") or "")
     if backend in ("NeedsLogin", "NoState", "NeedsMachineAuth"):
-        return State("signed_out", exe, backend)
+        return State("signed_out", exe)
     if backend != "Running":
-        return State("stopped", exe, backend)
+        return State("stopped", exe)
     me = status.get("Self")
     if not (isinstance(me, dict) and str(me.get("DNSName") or "").rstrip(".")):
         return State("no_dns", exe)
@@ -124,12 +123,14 @@ def sign_in(
 ) -> State:
     """Connect and sign in: `tailscale up` prints a login link, which opens in the browser;
     then wait until the machine is on the tailnet (or the time is up)."""
+    failed = threading.Event()
     if platform == "darwin" and exe.startswith("/Applications/"):
         # The Mac app owns the connection: open it, the user signs in there.
         subprocess.run(["open", "-a", "Tailscale"], stdin=subprocess.DEVNULL, check=False)
         out("the Tailscale app opened: sign in there")
     else:
         opened: list[str] = []
+        said: list[str] = []
 
         def seen(line: str) -> None:
             found = LOGIN_URL.search(line)
@@ -137,13 +138,23 @@ def sign_in(
                 opened.append(found.group(0))
                 out(f"sign in here (opening the browser): {found.group(0)}")
                 open_url(found.group(0))
+            elif not found:
+                said.append(line)
 
-        threading.Thread(target=_stream, args=([exe, "up"], seen, timeout), daemon=True).start()
+        def connect() -> None:
+            if _stream([exe, "up"], seen, timeout) != 0:
+                failed.set()
+                for line in said[-5:]:
+                    out(line)
+
+        threading.Thread(target=connect, daemon=True).start()
     deadline = time.monotonic() + timeout
     current = check()
     while current.kind in ("signed_out", "stopped") and time.monotonic() < deadline:
-        time.sleep(2)
+        over = failed.wait(2)  # `tailscale up` ended with an error: nothing to wait for
         current = check()
+        if over:
+            break
     return current
 
 

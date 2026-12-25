@@ -219,3 +219,46 @@ def test_reasoning_effort_is_nested_and_universal_input_is_mapped():
     request = ModelRequest("gpt-5.1", "", [Message("user", "hi")], reasoning_effort="minimal")
     body = OpenAIResponsesProvider("https://example.test", "key").build_body(request)
     assert body["reasoning"] == {"effort": "none", "summary": "auto"}
+
+
+def test_reasoning_cut_before_its_encrypted_content_is_not_sent_back():
+    """With ``store: false`` the API refuses a reasoning item it cannot decrypt."""
+    events = [
+        {
+            "type": "response.output_item.added",
+            "output_index": 0,
+            "item": {"type": "reasoning", "id": "rs_1", "summary": []},
+        },
+        {
+            "type": "response.incomplete",
+            "response": {"incomplete_details": {"reason": "max_output_tokens"}},
+        },
+    ]
+    response, _ = run(events)
+    assert response.finish_reason == "length"
+    assert "responses_reasoning" not in response.message.extra
+
+
+def test_reading_stops_at_the_last_event_even_if_the_connection_stays_open():
+    events = [
+        {"type": "response.output_text.delta", "delta": "hi"},
+        {"type": "response.completed", "response": {}},
+    ]
+
+    class Stays(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield "".join("data: " + json.dumps(e) + "\n\n" for e in events).encode()
+            await asyncio.sleep(60)
+
+    async def invoke():
+        provider = OpenAIResponsesProvider("https://example.test", "key", stream_idle_s=5)
+        headers = {"content-type": "text/event-stream"}
+        reply = httpx.Response(200, stream=Stays(), headers=headers)
+        provider._client = httpx.AsyncClient(transport=httpx.MockTransport(lambda _r: reply))
+        try:
+            request = ModelRequest("model", "system", [Message("user", "hello")])
+            return await asyncio.wait_for(provider.complete(request), 2)
+        finally:
+            await provider.aclose()
+
+    assert asyncio.run(invoke()).message.content == "hi"

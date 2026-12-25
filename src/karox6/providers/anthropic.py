@@ -46,18 +46,6 @@ def adaptive_thinking(model: str) -> bool:
     return (major, minor) >= (4, 6)
 
 
-def effort_levels(model: str) -> tuple[str, ...]:
-    """Canonical effort names this adapter can usefully send for ``model``."""
-    family = family_for_model(model)
-    if family is not None and family.key.startswith("claude"):
-        return family.native_levels
-    levels = ["low", "medium", "high"]
-    if adaptive_thinking(model) and not re.search(r"-4[-.]6(?!\d)", model.lower()):
-        levels.append("xhigh")  # 4.6 has no xhigh (HTTP 400); max it does have
-    levels.append("max")
-    return tuple(levels)
-
-
 @dataclass(slots=True)
 class AnthropicProvider(StreamProvider):
     name: str = "anthropic"
@@ -72,13 +60,8 @@ class AnthropicProvider(StreamProvider):
                 if m.content:
                     blocks.append({"type": "text", "text": m.content})
                 for call in m.tool_calls:
-                    try:
-                        args = json.loads(call.arguments)
-                    except (ValueError, TypeError):
-                        args = {}
-                    blocks.append(
-                        {"type": "tool_use", "id": call.id, "name": call.name, "input": args}
-                    )
+                    use = {"type": "tool_use", "id": call.id, "name": call.name}
+                    blocks.append({**use, "input": call.input()})
             elif m.role == "tool":
                 blocks.append(
                     {
@@ -176,7 +159,7 @@ class AnthropicProvider(StreamProvider):
         model: str | None = None
         done = False
 
-        def feed(event: dict[str, Any]) -> None:
+        def feed(event: dict[str, Any]) -> bool:
             nonlocal finish, model, done
             kind = event.get("type")
             if kind == "error":
@@ -233,6 +216,7 @@ class AnthropicProvider(StreamProvider):
                 usage.output_tokens = int((event.get("usage") or {}).get("output_tokens") or 0)
             elif kind == "message_stop":
                 done = True
+            return done
 
         headers = {
             "content-type": "application/json",
@@ -269,6 +253,8 @@ class AnthropicProvider(StreamProvider):
             b
             for _, b in sorted(blocks.items())
             if b.get("type") in ("thinking", "redacted_thinking")
+            # cut before its signature came: the API would refuse the next request over it
+            and not (finish == "length" and b.get("signature") == "")
         ]
         message = Message(
             "assistant",

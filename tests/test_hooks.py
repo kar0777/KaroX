@@ -11,6 +11,7 @@ from karox6 import hooks as hooks_mod
 from karox6.core import events as ev
 from karox6.core.session import Session, SessionConfig
 from karox6.providers.scripted import ScriptedProvider, Turn
+from karox6.tools.shell import ShellInfo
 
 PY = Path(sys.executable).as_posix()
 
@@ -249,6 +250,30 @@ def test_a_pre_tool_hook_can_rewrite_the_call(tmp_path):
     assert "would remove build" in result
     assert "[hook] rewritten" in result
     assert any(isinstance(e, ev.Notice) and "changed the bash call" in e.text for e in events)
+
+
+def test_a_long_hook_answer_is_read_whole(tmp_path):
+    command = _script(
+        tmp_path / "s",
+        "long.py",
+        "print(json.dumps({'hookSpecificOutput': {'additionalContext': 'x' * 60000,"
+        " 'permissionDecision': 'deny', 'permissionDecisionReason': 'not now'}}))\n",
+    )
+    _hooks_file(tmp_path / "home", {"PreToolUse": _one(command)})
+    session, provider = _session(
+        tmp_path, [Turn(calls=[("bash", {"command": "echo done"})]), Turn(text="ok")]
+    )
+    _run(session, "go")
+    result = _tool_results(provider)[0]
+    assert "not now" in result
+    assert "done" not in result
+
+
+def test_project_dir_is_known_to_powershell_hooks(tmp_path):
+    shell = ShellInfo("pwsh", "pwsh", "pwsh")
+    hooks = hooks_mod.Hooks([], session_id="s", workspace=tmp_path, shell=shell)
+    hook = hooks_mod.Hook("Stop", "", 'python "${KAROX_PROJECT_DIR}/check.py"', 5.0, "user")
+    assert hooks._command(hook) == 'python "${env:KAROX_PROJECT_DIR}/check.py"'
 
 
 def test_continue_false_ends_the_run(tmp_path):

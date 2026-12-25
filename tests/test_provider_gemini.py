@@ -291,3 +291,16 @@ def test_unknown_gemini_thinking_level_models_do_not_lose_max():
         "thinkingLevel": "max",
         "includeThoughts": True,
     }
+
+
+def test_an_assistant_turn_without_content_is_not_sent():
+    """A reply cut while the model was thinking has no parts, and the API refuses that."""
+    turns = [Message("user", "a"), Message("assistant", ""), Message("user", "b")]
+    body = GeminiProvider("https://example.test").build_body(ModelRequest("m", "", turns))
+    assert body["contents"] == [{"role": "user", "parts": [{"text": "a"}, {"text": "b"}]}]
+
+
+def test_arguments_that_are_no_object_are_sent_back_as_an_empty_one():
+    turns = [Message("user", "a"), Message("assistant", "", [ToolCall("c", "read", "null")])]
+    body = GeminiProvider("https://example.test").build_body(ModelRequest("m", "", turns))
+    assert body["contents"][1]["parts"][0]["functionCall"]["args"] == {}

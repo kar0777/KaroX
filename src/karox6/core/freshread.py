@@ -162,10 +162,11 @@ def prompt(task: list[str], files: dict[str, str]) -> str:
     return f"{ASK}\n\n# Task\n{said}\n\n{shown}"
 
 
-def claims(reply: str) -> str:
-    """The reader's report, or nothing when it found no fault."""
+def claims(reply: str, none: str = "no faults") -> str:
+    """The reader's report, or nothing when it says ``none``: alone on the first or last
+    line, as some explain beside it what they checked."""
     text = reply.strip()
     for line in text.splitlines()[:1] + text.splitlines()[-1:]:
-        if re.fullmatch(r"[\W_]*no faults[\W_]*", line, re.IGNORECASE):
+        if re.fullmatch(rf"[\W_]*{none}[\W_]*", line, re.IGNORECASE):
             return ""
     return text[:12_000]

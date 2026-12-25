@@ -29,9 +29,11 @@ class FileTracker:
     _git_baseline: set[str] | None = None
     _in_git: bool = False
     start_head: str | None = None
+    _repo: Path = field(init=False)
 
     def __post_init__(self) -> None:
-        status = _git_status(self.workspace)
+        self._repo = repo_root(self.workspace)
+        status = self._git_status()
         if status is not None:
             self._in_git = True
             self._git_baseline, self.start_head = status
@@ -99,7 +101,7 @@ class FileTracker:
     def changed_files(self) -> list[str]:
         """Workspace-relative paths changed during the session (sorted)."""
         out: set[str] = set()
-        status = _git_status(self.workspace)
+        status = self._git_status()
         if status is not None:
             now, head = status
             baseline = self._git_baseline or set()
@@ -107,23 +109,37 @@ class FileTracker:
             # A file that was already dirty and was written by a tool also counts.
             out |= {p for p in now & baseline if self._was_written(p)}
             if self._in_git and head != self.start_head:
-                out |= _git_committed(self.workspace, self.start_head, head)
+                out |= self._ours(_git_committed(self.workspace, self.start_head, head))
         for raw in self._written:
             path = Path(raw)
             try:
                 out.add(path.relative_to(self.workspace).as_posix())
             except ValueError:
                 out.add(path.as_posix())
-        ignore = tuple(d.replace("\\", "/").strip("/") for d in self.ignore if d)
-        return sorted(
-            p
-            for p in out
-            if not is_generated(p)
-            and not any(
-                p.replace("\\", "/") == d or p.replace("\\", "/").startswith(d + "/")
-                for d in ignore
-            )
-        )
+        return sorted(p for p in out if not is_ignored(p, self.ignore))
+
+    def _git_status(self) -> tuple[set[str], str | None] | None:
+        """``(dirty paths, HEAD)`` (None before the first commit), or None outside a git
+        repository or on error."""
+        out = _git(self.workspace, *STATUS)
+        if out is None:
+            return None
+        items, head = parse_status(out)
+        return self._ours({p for item in items for p in (item.path, item.origin) if p}), head
+
+    def _ours(self, paths: set[str]) -> set[str]:
+        """Git names files from the repository's root; the workspace may be a folder in
+        it: relative to the workspace, or absolute when outside it (as for tools' files)."""
+        if self._repo == self.workspace:
+            return paths
+        inside = self.workspace.relative_to(self._repo).as_posix() + "/"
+        cut = len(inside)
+        return {
+            p[cut:]
+            if os.path.normcase(p[:cut]) == os.path.normcase(inside)
+            else (self._repo / p).as_posix()
+            for p in paths
+        }
 
     def _was_written(self, rel: str) -> bool:
         target = os.path.normcase(str(self.workspace / rel))
@@ -139,70 +155,57 @@ def is_generated(path: str) -> bool:
     return path.endswith((".pyc", ".pyo")) or any(part in GENERATED_DIRS for part in parts)
 
 
-def _git_status(workspace: Path) -> tuple[set[str], str | None] | None:
-    """Return ``(dirty_paths, head_oid)`` (``head_oid`` is None before the first commit),
-    or ``None`` outside a git repository or on error."""
-    try:
-        proc = subprocess.run(
-            [
-                "git",
-                "-c",
-                "core.fsmonitor=false",
-                "status",
-                "--porcelain=v2",
-                "--branch",
-                "-z",
-                "--untracked-files=all",
-            ],
-            cwd=workspace,
-            env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"},
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            timeout=20,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if proc.returncode != 0:
-        return None
-    tokens = proc.stdout.decode("utf-8", "replace").split("\0")
-    out: set[str] = set()
+def norm_path(path: str) -> str:
+    return path.replace("\\", "/").strip("/")
+
+
+def is_ignored(path: str, ignore: tuple[str, ...]) -> bool:
+    """A cache, or a path in one of the ``ignore`` folders."""
+    norm = norm_path(path)
+    folders = [norm_path(folder) for folder in ignore]
+    return is_generated(norm) or any(d and f"{norm}/".startswith(f"{d}/") for d in folders)
+
+
+def repo_root(workspace: Path) -> Path:
+    """The folder git names files from: where ``.git`` is, else ``workspace``."""
+    return next((p for p in (workspace, *workspace.parents) if (p / ".git").exists()), workspace)
+
+
+STATUS = ("status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all")
+
+
+@dataclass(frozen=True, slots=True)
+class StatusItem:
+    path: str
+    tracked: bool = False
+    xy: str = "??"
+    sub: str = "N..."
+    head_oid: str = ""
+    index_oid: str = ""
+    origin: str = ""  # a renamed file's earlier path
+
+
+def parse_status(data: bytes) -> tuple[list[StatusItem], str | None]:
+    """The entries of ``git status`` run with STATUS, and HEAD (None before the first
+    commit)."""
+    tokens = iter(data.decode("utf-8", "replace").split("\0"))
+    items: list[StatusItem] = []
     head: str | None = None
-    i = 0
-    while i < len(tokens):
-        entry = tokens[i]
-        i += 1
-        if not entry:
-            continue
+    fields = {"1": 9, "2": 10, "u": 11}  # by the kind of entry; the path is the last one
+    for entry in tokens:
         if entry.startswith("# branch.oid "):
-            oid = entry[len("# branch.oid ") :].strip()
-            head = None if not oid or oid == "(initial)" else oid
-        elif entry.startswith("1 "):
-            parts = entry.split(" ", 8)
-            if len(parts) == 9:
-                out.add(parts[8])
-        elif entry.startswith("2 "):
-            parts = entry.split(" ", 9)
-            orig = tokens[i] if i < len(tokens) else ""
-            if i < len(tokens):
-                i += 1
-            if len(parts) == 10:
-                out.add(parts[9])
-            if orig:
-                out.add(orig)
-        elif entry.startswith("u "):
-            parts = entry.split(" ", 10)
-            if len(parts) == 11:
-                out.add(parts[10])
+            oid = entry.removeprefix("# branch.oid ").strip()
+            head = None if oid in ("", "(initial)") else oid
         elif entry.startswith("? "):
-            out.add(entry[2:])
-    return out, head
-
-
-def _git_dirty(workspace: Path) -> set[str] | None:
-    """Paths git reports as modified/added/deleted/untracked, or None outside a repo."""
-    status = _git_status(workspace)
-    return None if status is None else status[0]
+            items.append(StatusItem(entry[2:]))
+        elif count := fields.get(entry[:2].strip()):
+            origin = next(tokens, "") if entry[0] == "2" else ""
+            parts = entry.split(" ", count - 1)
+            if len(parts) == count:
+                first = 7 if entry[0] == "u" else 6  # the object ids follow the modes
+                xy, sub, ours, theirs = *parts[1:3], *parts[first : first + 2]
+                items.append(StatusItem(parts[-1], True, xy, sub, ours, theirs, origin))
+    return items, head
 
 
 def _git_committed(workspace: Path, start_head: str | None, current_head: str | None) -> set[str]:
@@ -210,33 +213,18 @@ def _git_committed(workspace: Path, start_head: str | None, current_head: str | 
     if current_head == start_head or current_head is None:
         return set()
     if start_head is None:
-        cmd = [
-            "git",
-            "-c",
-            "core.fsmonitor=false",
-            "ls-tree",
-            "-r",
-            "--name-only",
-            "-z",
-            current_head,
-        ]
+        args = ["ls-tree", "-r", "--full-tree", "--name-only", "-z", current_head]
     else:
-        cmd = [
-            "git",
-            "-c",
-            "core.fsmonitor=false",
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--name-only",
-            "--no-renames",
-            "-z",
-            start_head,
-            current_head,
-        ]
+        args = ["diff", "--no-ext-diff", "--no-textconv", "--name-only", "--no-renames", "-z"]
+        args += [start_head, current_head]
+    out = _git(workspace, *args) or b""
+    return {p for p in out.decode("utf-8", "replace").split("\0") if p}
+
+
+def _git(workspace: Path, *args: str) -> bytes | None:
     try:
         proc = subprocess.run(
-            cmd,
+            ["git", "-c", "core.fsmonitor=false", *args],
             cwd=workspace,
             env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"},
             stdin=subprocess.DEVNULL,
@@ -245,7 +233,5 @@ def _git_committed(workspace: Path, start_head: str | None, current_head: str | 
             check=False,
         )
     except (OSError, subprocess.SubprocessError):
-        return set()
-    if proc.returncode != 0:
-        return set()
-    return {p for p in proc.stdout.decode("utf-8", "replace").split("\0") if p}
+        return None
+    return proc.stdout if proc.returncode == 0 else None
