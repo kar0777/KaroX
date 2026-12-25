@@ -5,11 +5,14 @@ times, and only then called final_check, which runs them again. Sentences in the
 prompt did not change that (bench data/prereg/fc1.md, replay 2); an answer at the moment of
 the command did (replay 3). Each command is answered once: sent again, it runs.
 
-Only a command that provably does nothing but read and run pytest is answered; everything
-not understood here runs as it always did."""
+A command that provably does nothing but read and run pytest is answered as a whole. One
+that does more first (an edit, a narrow test, a script) runs up to the broad tests and is
+answered there: in recorded trials half the time of long test runs was behind such commands.
+Everything not understood here runs as it always did."""
 
 from __future__ import annotations
 
+import contextlib
 import glob
 import json
 import os
@@ -24,7 +27,10 @@ if TYPE_CHECKING:
     from karox6.tools.base import ToolContext
 
 FILES = 3  # this many test files are a broad run too
-ANSWERS = 2  # per session; a model that insists has its reasons
+ANSWERS = 2  # until the next final check; a model that insists has its reasons
+SHOWN = 160  # characters of the part that was not run
+_WRITES = re.compile(r"<<|\bsed\s+-\w*i|\bgit\s+(?:commit|add|checkout|apply)\b")
+_NOTHING_RAN = "[not run, nothing of this command]"
 _TEST_PATH = re.compile(
     r"(?:^|/)(?:tests?|testing)/|(?:^|/)(?:test_[^/]*|[^/]*_test|conftest)\.py$"
 )
@@ -89,21 +95,39 @@ class BroadRuns:
     """One per session."""
 
     answered: set[str] = field(default_factory=set)
-    done: bool = False  # final_check has run: the model knows the way
+    insists: bool = False  # it sent a command again: it is left alone from then on
+    checked: object = None  # the code final_check has seen: tests on that code just run
     lock: threading.Lock = field(default_factory=threading.Lock)  # calls may run side by side
 
     def answer(self, command: str, ctx: ToolContext, cwd: Path) -> str | None:
         """What to say instead of running ``command``, or None to run it."""
-        if self.done or len(self.answered) >= ANSWERS:
-            return None
         found = parse(command)
+        return None if found is None else self._say(found, ctx, cwd, _NOTHING_RAN)
+
+    def stop(self, command: str, ctx: ToolContext, cwd: Path) -> tuple[str, str] | None:
+        """For a command ``answer`` lets through: the part before its broad tests, which is
+        to run, and what to say instead of running the rest."""
+        found = cut(command)
         if found is None:
             return None
+        at, broad = found
+        if _WRITES.search(command, at):
+            return None  # an edit would be lost with the tests
+        before = command[:at].rstrip().removesuffix("&&")
+        rest = command[at:].strip()
+        line = rest.splitlines()[0]
+        line = line if len(line) <= SHOWN and line == rest else line[:SHOWN] + " ..."
+        said = self._say(broad, ctx, cwd, f"[stopped here; not run: `{line}`]")
+        return None if said is None else (before, said)
+
+    def _say(self, found: Broad, ctx: ToolContext, cwd: Path, ran: str) -> str | None:
         places = [cwd]
         for step in found.moved:
             cwd = Path(ctx.resolve(step)) if step.startswith("/") else cwd / step
             places.append(cwd)
-        if not cwd.is_dir() or not _changed_code(ctx):
+        if self.insists or not cwd.is_dir() or not _changed_code(ctx):
+            return None
+        if self.checked is not None and self.checked == _state(ctx):
             return None
         python = found.python
         if "/" in python.split()[-1]:
@@ -133,17 +157,24 @@ class BroadRuns:
             return None
         listed = " (add the test files your command would have listed)" if found.listed else ""
         return (
-            "[not run, nothing of this command] Broad test runs and comparisons with the original "
-            "code belong to the final check. If the change and its test are written, call "
-            f"final_check with your new tests and {json.dumps(args)}{listed}: it runs them once, "
+            f"{ran} Broad test runs and comparisons with the original code belong to the final "
+            "check. If the change and its test are written, call final_check with your new tests "
+            f"and {json.dumps(args)}{listed}: it runs them once, "
             "together with your new tests, and compares failures with the original code. If you "
-            "are still working, run only the test file nearest to the change. To run this command "
-            "anyway, send it again."
+            "are still working, run only the test file nearest to the change. To run "
+            f"{'this command' if ran == _NOTHING_RAN else 'that part'} anyway, send it again."
         )
+
+    def seen(self, ctx: ToolContext) -> None:
+        """final_check begins: the next change of the code may be answered again."""
+        with self.lock:
+            self.checked = _state(ctx)
+            self.answered.clear()
 
     def _first(self, key: str) -> bool:
         with self.lock:
-            if key in self.answered or len(self.answered) >= ANSWERS:
+            self.insists = self.insists or key in self.answered
+            if self.insists or len(self.answered) >= ANSWERS:
                 return False
             self.answered.add(key)
             return True
@@ -223,6 +254,110 @@ def parse(command: str) -> Broad | None:
     if not venv or not python.startswith(f"{venv}/"):
         entered = None
     return Broad(key, known, len(known) < len(targets), runs[0][1], python, moved, entered)
+
+
+def cut(command: str) -> tuple[int, Broad] | None:
+    """Where in ``command`` its first broad test run begins, or the `git stash` of a
+    comparison, and that run. None when there is none, or when it cannot be told where a shell
+    would be at that point."""
+    places = ""  # the directories and the environment entered so far
+    stash: tuple[int, str] | None = None
+    for start, end, after in _statements(command):
+        text = command[start:end].strip()
+        words = text.split()
+        if words[:1] == ["export"] or (words and re.fullmatch(r"\w+=\S*", " ".join(words))):
+            if words[0] == "export" or _KNOWN_VARIABLES.match(text):
+                return None  # final_check would run without it
+        elif words[:1] in (["cd"], ["source"], ["."]):
+            places += re.sub(r"\s*\d?>\s*(?:&\d|/dev/null)", "", text) + "; "
+        elif words[:2] == ["git", "stash"]:
+            what = words[2] if len(words) > 2 and not words[2].startswith("-") else "push"
+            if stash is None and what in ("push", "save") and after != "||":
+                stash = (start, places)
+            elif what in ("pop", "apply"):
+                stash = None
+        else:
+            run = _pieces(text)[0][0]
+            if stash is not None:
+                found = parse(f"{stash[1]}git stash; {run}; git stash pop")
+                if found is not None:
+                    return stash[0], found
+            elif after != "||":
+                found = parse(places + run)
+                if found is not None:
+                    return start, found
+    return None
+
+
+def _statements(command: str) -> list[tuple[int, int, str]]:
+    """(start, end, the operator before) of the statements of ``command``, a pipeline being
+    one, up to the first loop, condition or function: what those run is not known here."""
+    out: list[tuple[int, int, str]] = []
+    waiting: list[tuple[str, bool]] = []  # here-documents whose text begins on the next line
+    start, before, quote, depth, i = 0, "", "", 0, 0
+    size = len(command)
+    while i <= size:
+        char = command[i : i + 1]
+        if quote:
+            if char == "\\" and quote == '"':
+                i += 1
+            elif char == quote:
+                quote = ""
+            i += 1
+            continue
+        operator = ""
+        if char == "\\":
+            i += 2
+            continue
+        if char and char in "\"'`":
+            quote = char
+        elif char == "#" and (i == 0 or command[i - 1] in " \t\n;"):
+            while i < size and command[i] != "\n":
+                i += 1
+            continue
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            depth -= 1
+        elif command[i : i + 3] == "<<<":
+            i += 3
+            continue
+        elif match := re.compile(r"<<(-?)\s*(['\"]?)([\w.-]+)\2").match(command, i):
+            waiting.append((match[3], bool(match[1])))
+            i = match.end()
+            continue
+        elif char == "\n" and waiting:
+            for name, tabs in waiting:
+                while i < size:
+                    line_end = command.find("\n", i + 1)
+                    line_end = size if line_end < 0 else line_end
+                    line = command[i + 1 : line_end]
+                    i = line_end
+                    if (line.lstrip("\t") if tabs else line) == name:
+                        break
+            waiting = []
+            operator = "\n"
+        elif depth == 0:
+            if command[i : i + 2] in ("&&", "||"):
+                operator = command[i : i + 2]
+            elif char in ("", ";", "\n"):
+                operator = char or "end"
+            elif char == "&" and command[i - 1 : i] != ">" and command[i : i + 2] != "&>":
+                operator = char
+        if operator:
+            text = command[start:i]
+            if re.match(
+                r"\s*(?:(?:for|while|until|if|case|select|function)\b|\{|[\w-]+\s*\(\))", text
+            ):
+                return out
+            if text.strip():
+                out.append((start, i, before))
+                before = operator
+            i += len(operator) if operator in ("&&", "||") else 1
+            start = i
+            continue
+        i += 1
+    return [] if quote or depth else out
 
 
 def _wide(targets: list[str]) -> bool:
@@ -358,6 +493,11 @@ def _options(words: list[str]) -> tuple[list[str], list[str]] | None:
                 return None
             if pair != ["-p", "no:cacheprovider"]:
                 kept += pair
+        elif word == "-k" and re.fullmatch(
+            r"not [\w-]+(?: and not [\w-]+)*", " ".join(words[i : i + 1])
+        ):
+            kept += [word, words[i]]  # leaves tests out; a choice of tests would hide the new one
+            i += 1
         else:
             return None
     return list(dict.fromkeys(targets)), kept
@@ -406,6 +546,22 @@ def _changed_code(ctx: ToolContext) -> bool:
     if base is None or base.broken:
         return False
     return any(p.endswith(".py") and not _TEST_PATH.search(p) for p in changed_paths(base))
+
+
+def _state(ctx: ToolContext) -> object:
+    """What tells the Python files as they are now from the same files after an edit."""
+    from karox6.tools.finalcheck import changed_paths
+
+    base = ctx.original
+    out: list[tuple[str, int, int]] = []
+    if base is None:
+        return out
+    for name in changed_paths(base):
+        if name.endswith(".py"):
+            with contextlib.suppress(OSError):
+                about = (base.root / name).stat()
+                out.append((name, about.st_mtime_ns, about.st_size))
+    return sorted(out)
 
 
 def _unredirected(words: list[str]) -> list[str]:

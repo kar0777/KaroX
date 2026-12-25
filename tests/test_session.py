@@ -5,6 +5,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,7 @@ from karox6.core.store import (
 )
 from karox6.providers.base import ProviderError, RetryPolicy
 from karox6.providers.scripted import ScriptedProvider, Turn
+from karox6.tools import baseline
 from karox6.tools.base import ToolResult
 from karox6.tools.danger import DangerMatch
 
@@ -971,6 +973,51 @@ def test_final_check_is_offered_only_where_pytest_is(tmp_path, name, offered):
     session = Session(config(ws, final_check=True), ScriptedProvider([]))
     assert ("final_check" in {t.name for t in session.tools}) is offered
     assert ("call final_check once" in session.system_prompt) is offered
+
+
+@pytest.mark.parametrize("limit", [5.0, 0.3])
+def test_the_snapshot_is_taken_beside_the_first_request(tmp_path, monkeypatch, limit):
+    """In a large repository it takes long: nobody waits for it but the first change."""
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "a.py").write_text("a = 1\n")
+    (ws / "test_a.py").write_text("")
+    names = ["-c", "user.email=t@t", "-c", "user.name=t"]
+    for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "base"]):
+        subprocess.run(["git", *names, *args], cwd=ws, check=True, capture_output=True)
+    real = baseline.Stop.run
+
+    def slow(self, command, root):
+        end = time.monotonic() + 0.6
+        while "ls-files" in command and time.monotonic() < end and not self.stopped:
+            time.sleep(0.02)
+        return real(self, command, root)
+
+    monkeypatch.setattr(baseline.Stop, "run", slow)
+    monkeypatch.setattr(baseline, "WAIT_S", limit)
+    write = ("write", {"file_path": str(ws / "b.py"), "content": "b = 1\n"})
+    turns = [
+        Turn("hi"),
+        Turn(calls=[("read", {"file_path": str(ws / "a.py")})]),
+        Turn(calls=[write]),
+    ]
+    session = Session(config(ws, final_check=True), ScriptedProvider([*turns, Turn("done")]))
+
+    async def talk():
+        started = time.monotonic()
+        [_ async for _ in session.run("hello")]
+        quick = time.monotonic() - started
+        [_ async for _ in session.run("add b")]
+        return quick
+
+    assert asyncio.run(talk()) < 0.5
+    assert (ws / "b.py").exists()
+    original = session._original
+    if limit < 0.6:
+        assert original is None  # and the session went on without it
+    else:
+        assert original is not None
+        assert "b.py" not in original.untracked
 
 
 def test_switching_models_forgets_what_the_old_one_taught(tmp_path):

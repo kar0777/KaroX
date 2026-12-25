@@ -234,10 +234,18 @@ class ShellTool:
                     meta={"blocked_rule": danger.rule},
                 )
 
+        unsaid = ""  # about the part of the command that is not run
         if ctx.broad_runs is not None:
             said = await asyncio.to_thread(ctx.broad_runs.answer, command, ctx, cwd)
             if said is not None:
                 return ToolResult(said, meta={"not_run": "broad test run"})
+            stop = None
+            if self.shell.kind == "bash" and not args.get("run_in_background"):
+                stop = await asyncio.to_thread(ctx.broad_runs.stop, command, ctx, cwd)
+            if stop is not None:
+                command, unsaid = stop
+                if not re.sub(r"\bcd [^;&|\n]+|[\s;&]", "", command):
+                    return ToolResult(unsaid, meta={"not_run": "broad test run"})
 
         log_dir = ctx.session_dir / "shell"
         index = len(list(log_dir.glob("*.log"))) + 1 if log_dir.exists() else 1
@@ -311,6 +319,9 @@ class ShellTool:
         if spill is not None:
             meta["spill_path"] = str(spill)
         body = inline if inline.endswith("\n") or not inline else inline + "\n"
+        if unsaid:
+            meta["not_run"] = "broad test run"
+            marker += f"\n{unsaid}"
         return ToolResult(f"{body}{marker}", meta=meta)
 
 

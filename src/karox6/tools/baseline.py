@@ -80,8 +80,66 @@ print("\n".join(p for p in out if p))
 """
 
 
-def _git(root: Path, *args: str, timeout: float = 30) -> subprocess.CompletedProcess[bytes] | None:
+WAIT_S = 5.0  # for the snapshot, from its start; a repository that takes longer goes without
+
+
+class Stop:
+    """Lets another thread end a git command that is running."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._process: subprocess.Popen[bytes] | None = None
+        self.stopped = False
+
+    def run(self, command: list[str], root: Path) -> subprocess.CompletedProcess[bytes] | None:
+        with self._lock:
+            if self.stopped:
+                return None
+            pipe, null = subprocess.PIPE, subprocess.DEVNULL
+            process = subprocess.Popen(command, cwd=root, stdin=null, stdout=pipe, stderr=null)
+            self._process = process
+        out, _ = process.communicate()
+        return (
+            None if self.stopped else subprocess.CompletedProcess(command, process.returncode, out)
+        )
+
+    def stop(self) -> None:
+        with self._lock:
+            self.stopped = True
+            if self._process is not None:
+                self._process.kill()
+
+
+class Snapshotting:
+    """The snapshot, taken beside the first request to the model: listing the files of a large
+    repository took 8 to 30 s, which nobody should wait for. Whatever may change a file waits
+    for it, up to ``WAIT_S`` from the start."""
+
+    def __init__(self, workspace: Path, session_dir: Path, shell: ShellInfo) -> None:
+        self._stop = Stop()
+        self._until = time.monotonic() + WAIT_S
+        self._work = asyncio.ensure_future(
+            asyncio.to_thread(Baseline.snapshot, workspace, session_dir, shell, self._stop)
+        )
+
+    async def result(self) -> Baseline | None:
+        await asyncio.wait({self._work}, timeout=max(0.0, self._until - time.monotonic()))
+        if self._work.done():
+            return self._work.result()
+        await self.cancel()
+        return None
+
+    async def cancel(self) -> None:
+        self._stop.stop()
+        await asyncio.gather(self._work, return_exceptions=True)
+
+
+def _git(
+    root: Path, *args: str, timeout: float = 30, stop: Stop | None = None
+) -> subprocess.CompletedProcess[bytes] | None:
     try:
+        if stop is not None:
+            return stop.run(["git", *args], root)
         return subprocess.run(
             ["git", *args],
             cwd=root,
@@ -121,27 +179,31 @@ class Baseline:
     untracked: frozenset[str] = frozenset()  # untracked files at the start: not in the snapshot
 
     @classmethod
-    def snapshot(cls, workspace: Path, session_dir: Path, shell: ShellInfo) -> Baseline | None:
+    def snapshot(
+        cls, workspace: Path, session_dir: Path, shell: ShellInfo, stop: Stop | None = None
+    ) -> Baseline | None:
         """Record the code as it is now (tracked files, including uncommitted edits)."""
-        top = _git(workspace, "rev-parse", "--show-toplevel")
+        top = _git(workspace, "rev-parse", "--show-toplevel", stop=stop)
         if top is None or top.returncode != 0:
             return None
         root = Path(top.stdout.decode("utf-8", "replace").strip())
-        stash = _git(root, "stash", "create")  # a commit of the dirty tree; empty when clean
+        stash = _git(
+            root, "stash", "create", stop=stop
+        )  # a commit of the dirty tree; empty when clean
         if stash is not None and stash.returncode != 0:
             # it refuses while only the files' times differ from the index (a fresh copy, a
             # container image); `git status` brings the index up to date
-            _git(root, "status", "--porcelain", "-uno")
-            stash = _git(root, "stash", "create")
+            _git(root, "status", "--porcelain", "-uno", stop=stop)
+            stash = _git(root, "stash", "create", stop=stop)
         if stash is None or stash.returncode != 0:
             return None  # HEAD would silently drop edits present at the start: no check
         rev = stash.stdout.decode().strip()
         if not rev:
-            head = _git(root, "rev-parse", "HEAD")
+            head = _git(root, "rev-parse", "HEAD", stop=stop)
             if head is None or head.returncode != 0:
                 return None
             rev = head.stdout.decode().strip()
-        listed = _git(root, "ls-files", "-z", "-o", "--exclude-standard", timeout=60)
+        listed = _git(root, "ls-files", "-z", "-o", "--exclude-standard", timeout=60, stop=stop)
         if listed is None or listed.returncode != 0:
             return None  # which files the snapshot lacks is unknown: no claim of absence
         untracked = frozenset(

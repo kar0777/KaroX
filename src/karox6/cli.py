@@ -450,9 +450,11 @@ def _add_session_args(p: argparse.ArgumentParser, settings: dict[str, Any] | Non
     )
     p.add_argument(
         "--final-check",
-        action="store_true",
-        help="offer final_check: new tests on the change and on the original code plus the "
-        "related tests in one call (experimental, pytest)",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="offer final_check where there is pytest: new tests on the change and on the "
+        "original code plus the related tests in one call, instead of whole test suites by "
+        "shell (default: on)",
     )
     p.add_argument(
         "--page-tests",

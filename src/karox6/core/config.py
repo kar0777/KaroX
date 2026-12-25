@@ -41,7 +41,7 @@ class SessionConfig:
     subagents: bool = False  # offer the `agent` tool (M5, off until it wins an A/B)
     skills: bool = False  # list installed skills and offer the `skill` tool (CLI: on)
     hooks: bool = False  # run the user's and plugins' hooks (karox6.hooks; CLI: on)
-    final_check: bool = False  # offer final_check: the last verification in one call (A/B)
+    final_check: bool = False  # offer final_check: the last verification in one call (CLI: on)
     fresh_read: bool = False  # a fresh read of newly built files before finishing (A/B)
     fresh_look: bool = False  # the same with pictures of a newly built page (A/B)
     fresh_early: bool = False  # both as soon as the agent begins to test, not at the end (A/B)

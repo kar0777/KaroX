@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from tests.test_finalcheck import FIXED, LIB, NEW, PY, TESTS, fix, git, repo  # noqa: F401
 
-from karox6.tools.broadrun import BroadRuns, parse
+from karox6.tools.broadrun import BroadRuns, cut, parse
 from karox6.tools.finalcheck import FinalCheckTool
 from karox6.tools.shell import ShellTool
 
@@ -202,8 +202,14 @@ def test_the_answer_names_a_call_that_works(ctx, repo, gate):  # noqa: F811
     args["new_tests"] = ["tests/test_lib.py::test_sub"]
     out = asyncio.run(FinalCheckTool().run(args, ctx)).content
     assert "[final_check: passed" in out
-    # after the final check the shell runs what it is given
+    # code the final check has seen: the shell runs what it is given
     assert "passed" in shell(ctx, f'"{PY}" -m pytest tests/ -q -p no:cacheprovider')
+    # edited since: the next check of it is asked for again, unless the model insists
+    (repo / "lib.py").write_text(FIXED + "# one more thing\n")
+    command = f'"{PY}" -m pytest tests/ -q -p no:cacheprovider'
+    assert "[not run," in shell(ctx, command)
+    assert "passed" in shell(ctx, command)
+    assert "passed" in shell(ctx, f'"{PY}" -m pytest . -q -p no:cacheprovider')
 
 
 def test_sent_again_it_runs(ctx, repo, gate):  # noqa: F811
@@ -289,3 +295,81 @@ def test_the_environment_is_the_one_of_the_place_it_was_entered(ctx, repo, gate)
     args = json.loads(re.search(r"\{.*?\}", said)[0])
     assert Path(args["python"]) == repo / ".venv" / "bin" / "python"
     assert Path(args["workdir"]) == repo / "tests"
+
+
+HEREDOC = """cd /w && python - <<'EOF'
+s = open("a.py").read()  # don't; pytest tests
+open("a.py", "w").write(s)
+EOF
+"""
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "targets"),
+    [
+        (HEREDOC, "pytest tests -q | awk '{print $2}'; git diff", T),
+        ("sed -i s/a/b/ a.py && ", "python -m pytest -q", []),
+        ("pytest tests/test_a.py -q; touch y; ", "pytest tests -q; rm -rf /tmp/x; git diff", T),
+        ("python make.py; ", "(timeout 900 pytest tests > /tmp/o 2>&1; echo $? >> /tmp/o) &", T),
+        ("rm x.py; ", "git stash -q && pytest tests/test_a.py; git stash pop", ["tests/test_a.py"]),
+        ("python x.py  # it's a check\n", "pytest tests", T),
+        ("serve & ", "pytest tests", T),
+    ],
+)
+def test_a_command_stops_before_its_broad_tests(before, after, targets):
+    assert parse(before + after) is None
+    at, broad = cut(before + after)
+    assert (before + after)[at:].strip() == after
+    assert broad.targets == targets
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "python a.py; pytest tests/test_a.py",
+        "python a.py || pytest tests",
+        "for i in 1 2; do pytest tests; done",
+        "run() { pytest tests; }; run",
+        "if true; then pytest tests; fi; pytest tests",
+        "export MODE=1; python a.py; pytest tests",
+        "python a.py; pytest tests -k 'profile or skill'",  # would leave out the new tests
+        "python - <<EOF\npytest tests\nEOF",
+        "echo 'python a.py; pytest tests",
+        "git stash; python a.py; git stash pop",
+        "cd $X; python a.py; pytest tests",
+    ],
+)
+def test_a_command_is_not_cut(command):
+    assert cut(command) is None
+
+
+def test_what_stands_before_the_broad_tests_runs(ctx, repo, gate):  # noqa: F811
+    fix(repo)
+    said = shell(ctx, f'echo one > one.txt; echo two && "{PY}" -m pytest tests -q; echo three')
+    assert (repo / "one.txt").exists()
+    assert said.startswith("two\n[exit code: 0]\n[stopped here; not run: `")
+    assert "-m pytest tests -q; echo three`] Broad test runs" in said
+    assert '"related_tests": ["tests"]' in said
+    assert "To run that part anyway" in said
+    assert "three" in shell(ctx, f'"{PY}" -m pytest tests -q; echo three')
+    # an edit after the tests would be lost with them
+    gate.insists = False
+    gate.answered.clear()
+    assert gate.stop("touch y; pytest tests; sed -i s/a/b/ lib.py", ctx, repo) is None
+    # directories only: nothing is left to run
+    gate.insists = False
+    gate.answered.clear()
+    assert shell(ctx, f'cd . && "{PY}" -m pytest tests; touch x').startswith("[stopped here")
+    assert not (repo / "x").exists()
+
+
+def test_a_background_command_is_not_cut(ctx, repo, gate):  # noqa: F811
+    fix(repo)
+
+    async def start():
+        args = {"command": "true && touch x; pytest tests", "run_in_background": True}
+        said = await ShellTool(ctx.shell).run(args, ctx)
+        await ctx.jobs.shutdown()
+        return said.content
+
+    assert "Started background job" in asyncio.run(start())

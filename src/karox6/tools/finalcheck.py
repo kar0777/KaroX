@@ -275,7 +275,7 @@ class _Check:
         started = time.monotonic()
         base = self.original
         if self.ctx.broad_runs is not None:
-            self.ctx.broad_runs.done = True
+            await asyncio.to_thread(self.ctx.broad_runs.seen, self.ctx)
         new, related = (
             await self._existing(new, "new_tests"),
             await self._existing(related, "related_tests"),

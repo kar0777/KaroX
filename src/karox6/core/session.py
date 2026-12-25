@@ -83,7 +83,7 @@ from karox6.tools.base import (
     deny_all,
     parse_arguments,
 )
-from karox6.tools.baseline import Baseline
+from karox6.tools.baseline import Baseline, Snapshotting
 from karox6.tools.broadrun import BroadRuns
 from karox6.tools.files import FileTracker
 from karox6.tools.jobs import JobManager
@@ -208,6 +208,7 @@ class Session:
         self.files = FileTracker(self.workspace, ignore=_inside(config.home, self.workspace))
         self.jobs = JobManager()
         self._original: Baseline | None = None  # the code before this session (final_check)
+        self._snapshotting: Snapshotting | None = None  # while it is being recorded
         self._broad_runs: BroadRuns | None = None
         self.guard = LoopGuard(hard_stop=config.loop_hard_stop)
         self.approver = approver
@@ -296,9 +297,7 @@ class Session:
         if "final_check" in self._tool_map:
             if self._broad_runs is None:  # the code as the session found it, once
                 self._broad_runs = BroadRuns()
-                self._original = await asyncio.to_thread(
-                    Baseline.snapshot, self.workspace, self.store.dir, self.shell
-                )
+                self._snapshotting = Snapshotting(self.workspace, self.store.dir, self.shell)
             ctx.original = self._original
             ctx.broad_runs = self._broad_runs
         emit(
@@ -573,6 +572,9 @@ class Session:
                 await asyncio.gather(eyes, return_exceptions=True)
             with contextlib.suppress(Exception):
                 await self.jobs.shutdown()
+            if self._snapshotting is not None:  # nothing was changed: the next turn takes it
+                await self._snapshotting.cancel()
+                self._snapshotting = self._broad_runs = None
             if self._original is not None:
                 self._original.drop_tree()
             files_changed: list[str] = []
@@ -959,6 +961,9 @@ class Session:
                     if denied is not None:
                         result = ToolResult(denied, is_error=True, meta={"hook": "blocked"})
                     else:
+                        if self._snapshotting is not None and not tool.read_only:
+                            self._original = ctx.original = await self._snapshotting.result()
+                            self._snapshotting = None
                         result = await tool.run(args, ctx)
                         result = await self._post_tool_hook(tool.name, args, result, emit)
                     if notes:
