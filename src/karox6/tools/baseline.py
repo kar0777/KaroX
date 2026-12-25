@@ -12,13 +12,14 @@ import os
 import shlex
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from karox6.tools.base import msys_to_windows
-from karox6.tools.proc import ProcessRun
+from karox6.tools.proc import ProcessRun, kill_tree
 from karox6.tools.shell import ShellInfo, shell_env
 
 # The user's pytest options that select, stop, report or parallelise a run: final_check names
@@ -84,30 +85,41 @@ WAIT_S = 5.0  # for the snapshot, from its start; a repository that takes longer
 
 
 class Stop:
-    """Lets another thread end a git command that is running."""
+    """Lets another thread end the listing of files, and start no further git command. The
+    others are left to end by themselves: `git stash create` holds a lock on the index, which
+    would stay behind and block the user's own git."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._process: subprocess.Popen[bytes] | None = None
+        self._reading: subprocess.Popen[bytes] | None = None
         self.stopped = False
 
     def run(self, command: list[str], root: Path) -> subprocess.CompletedProcess[bytes] | None:
-        with self._lock:
-            if self.stopped:
-                return None
-            pipe, null = subprocess.PIPE, subprocess.DEVNULL
-            process = subprocess.Popen(command, cwd=root, stdin=null, stdout=pipe, stderr=null)
-            self._process = process
-        out, _ = process.communicate()
-        return (
-            None if self.stopped else subprocess.CompletedProcess(command, process.returncode, out)
-        )
+        # a file, not a pipe: on Windows `git` is a wrapper, and the real one, which lives a
+        # little longer, would keep the pipe open
+        with tempfile.TemporaryFile() as out:
+            with self._lock:
+                if self.stopped:
+                    return None
+                null = subprocess.DEVNULL
+                process = subprocess.Popen(command, cwd=root, stdin=null, stdout=out, stderr=null)
+                self._reading = process if command[1] == "ls-files" else None
+            code = process.wait()
+            with self._lock:
+                self._reading = None
+                if self.stopped:
+                    return None
+            out.seek(0)
+            return subprocess.CompletedProcess(command, code, out.read())
 
     def stop(self) -> None:
         with self._lock:
             self.stopped = True
-            if self._process is not None:
-                self._process.kill()
+            if self._reading is not None and self._reading.poll() is None:
+                if os.name == "nt":
+                    kill_tree(self._reading.pid)
+                else:
+                    self._reading.kill()
 
 
 class Snapshotting:
@@ -130,7 +142,7 @@ class Snapshotting:
         return None
 
     async def cancel(self) -> None:
-        self._stop.stop()
+        await asyncio.to_thread(self._stop.stop)
         await asyncio.gather(self._work, return_exceptions=True)
 
 
@@ -187,9 +199,8 @@ class Baseline:
         if top is None or top.returncode != 0:
             return None
         root = Path(top.stdout.decode("utf-8", "replace").strip())
-        stash = _git(
-            root, "stash", "create", stop=stop
-        )  # a commit of the dirty tree; empty when clean
+        # a commit of the dirty tree; empty when clean
+        stash = _git(root, "stash", "create", stop=stop)
         if stash is not None and stash.returncode != 0:
             # it refuses while only the files' times differ from the index (a fresh copy, a
             # container image); `git status` brings the index up to date

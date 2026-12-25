@@ -5,6 +5,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -975,7 +976,7 @@ def test_final_check_is_offered_only_where_pytest_is(tmp_path, name, offered):
     assert ("call final_check once" in session.system_prompt) is offered
 
 
-@pytest.mark.parametrize("limit", [5.0, 0.3])
+@pytest.mark.parametrize("limit", [30.0, 0.1])
 def test_the_snapshot_is_taken_beside_the_first_request(tmp_path, monkeypatch, limit):
     """In a large repository it takes long: nobody waits for it but the first change."""
     ws = tmp_path / "ws"
@@ -986,38 +987,58 @@ def test_the_snapshot_is_taken_beside_the_first_request(tmp_path, monkeypatch, l
     for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "base"]):
         subprocess.run(["git", *names, *args], cwd=ws, check=True, capture_output=True)
     real = baseline.Stop.run
+    asked, order = threading.Event(), []
 
     def slow(self, command, root):
-        end = time.monotonic() + 0.6
-        while "ls-files" in command and time.monotonic() < end and not self.stopped:
-            time.sleep(0.02)
+        if "ls-files" in command:  # as long as the model has not been asked, or for good
+            while not self.stopped and (limit < 1 or not asked.is_set()):
+                time.sleep(0.01)
+            order.append("stopped" if self.stopped else "listed")
         return real(self, command, root)
 
     monkeypatch.setattr(baseline.Stop, "run", slow)
     monkeypatch.setattr(baseline, "WAIT_S", limit)
     write = ("write", {"file_path": str(ws / "b.py"), "content": "b = 1\n"})
-    turns = [
-        Turn("hi"),
-        Turn(calls=[("read", {"file_path": str(ws / "a.py")})]),
-        Turn(calls=[write]),
-    ]
-    session = Session(config(ws, final_check=True), ScriptedProvider([*turns, Turn("done")]))
+    provider = ScriptedProvider([Turn(calls=[write]), Turn("done")])
+    session = Session(config(ws, final_check=True), provider)
 
     async def talk():
-        started = time.monotonic()
-        [_ async for _ in session.run("hello")]
-        quick = time.monotonic() - started
-        [_ async for _ in session.run("add b")]
-        return quick
+        async for event in session.run("add b"):
+            if event.type == "usage":
+                asked.set()
 
-    assert asyncio.run(talk()) < 0.5
+    asyncio.run(talk())
     assert (ws / "b.py").exists()
     original = session._original
-    if limit < 0.6:
+    if limit < 1:
+        assert "listed" not in order  # stopped there, or in a git command before it
         assert original is None  # and the session went on without it
     else:
+        assert order == ["listed"]
         assert original is not None
         assert "b.py" not in original.untracked
+
+
+def test_a_turn_without_changes_leaves_no_snapshot_running(tmp_path):
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "test_a.py").write_text("")
+    subprocess.run(["git", "init", "-q"], cwd=ws, check=True, capture_output=True)
+    subprocess.run(["git", "add", "."], cwd=ws, check=True, capture_output=True)
+    session = Session(config(ws, final_check=True), ScriptedProvider([Turn("hi")]))
+    run(session)
+    assert session._snapshotting is None
+    assert session._broad_runs is None  # the next turn records it
+
+
+def test_in_a_chat_the_user_is_there(tmp_path):
+    alone = Session(config(tmp_path), ScriptedProvider([])).system_prompt
+    chat = Session(config(tmp_path, chat=True), ScriptedProvider([])).system_prompt
+    assert "Nobody is available" in alone
+    assert "Nobody is available" not in chat
+    assert "change files only when they ask for a change" in chat
+    own = Session(config(tmp_path, chat=True, system_prompt="Mine."), ScriptedProvider([]))
+    assert own.system_prompt.startswith("Mine.\n")
 
 
 def test_switching_models_forgets_what_the_old_one_taught(tmp_path):

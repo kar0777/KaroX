@@ -490,6 +490,7 @@ def test_cli_initializes_after_input_and_reuses_runtime(tmp_path, monkeypatch, c
         "first reply",
         "second task",
     ]
+    assert "You are in a chat with the user" in provider.requests[0].system
 
 
 def run_chat_with_effort(tmp_path, monkeypatch, lines, *extra_args):

@@ -245,7 +245,9 @@ def test_prompt_session_multiline_paste_and_ctrl_r_history(tmp_path):
                 history=hist_path, workspace=ws, input=inp2, output=DummyOutput()
             )
             t5 = asyncio.create_task(sess2.prompt_async("> "))
-            await asyncio.sleep(0.05)
+            async with asyncio.timeout(20):  # a thread reads the history file
+                while len(sess2.default_buffer._working_lines) < 5:
+                    await asyncio.sleep(0.01)
             inp2.send_text("\x12alpha\r\r")
             assert await t5 == "alpha\nbeta"
 

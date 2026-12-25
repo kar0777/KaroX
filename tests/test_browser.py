@@ -235,6 +235,7 @@ def test_a_script_that_reloads_the_page_runs_once(monkeypatch, tmp_path):
         assert result.content.count("ran \u0436 </script>") == 1, result.content
         assert "load; kept=undefined" in result.content
         assert "load; kept=yes" in result.content
+        assert "starts with empty storage" in result.content
 
 
 def test_a_picture_that_ends_before_the_page_says_so(monkeypatch, tmp_path):

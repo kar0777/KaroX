@@ -54,6 +54,27 @@ FINAL_CHECK_PROMPT = BASE_PROMPT.replace(
     "project it cannot run, do these checks with the shell.",
 )
 
+# `karox chat`: the user is there. Told that nobody was, a model asked "why does sub(3, 1)
+# return -2?" edited the file in 3 of 3 tries; with this in 0 of 3.
+_ALONE = (
+    "Nobody is available to answer questions during the run, so carry the task through to a "
+    "verified result on your own. When something is ambiguous, choose the most reasonable "
+    "interpretation consistent with the codebase and continue."
+)
+CHAT_RULE = (
+    "You are in a chat with the user: write in the language of their messages. A question or a "
+    "request for advice gets an answer, found out from the project where needed; change files "
+    "only when they ask for a change. A change they ask for is carried through to a verified "
+    "result without a question at every step. Ask only when their answer decides what gets "
+    "built and the project does not settle it; otherwise take the most reasonable "
+    "interpretation and say which."
+)
+
+
+def with_chat(base: str) -> str:
+    return base.replace(_ALONE, CHAT_RULE, 1)
+
+
 # --page-tests, for a page or app the agent builds: its checks are kept and run again
 PAGE_TESTS_RULE = (
     "- For a page or app you build, write page tests (browser action=test) as soon as its first "

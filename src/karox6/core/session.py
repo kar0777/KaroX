@@ -53,6 +53,7 @@ from karox6.core.prompt import (
     BASE_PROMPT,
     FINAL_CHECK_PROMPT,
     build_system_prompt,
+    with_chat,
     with_page_tests,
 )
 from karox6.core.snapshot import write_snapshot
@@ -222,6 +223,8 @@ class Session:
             base = FINAL_CHECK_PROMPT
         if config.page_tests and config.system_prompt is None and "browser" in self._tool_map:
             base = with_page_tests(base or BASE_PROMPT)
+        if config.chat and config.system_prompt is None:
+            base = with_chat(base or BASE_PROMPT)
         self.system_prompt = build_system_prompt(
             self.workspace, self.shell, base=base, append=append
         )
@@ -1145,6 +1148,7 @@ class Session:
         config = replace(
             cfg,
             subagents=False,
+            chat=False,
             fresh_read=False,
             fresh_look=False,
             progress_guard=False,

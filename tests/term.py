@@ -192,7 +192,10 @@ class Terminal:
     def close(self) -> None:
         if self._proc is not None:
             if self._proc.isalive():
-                self._proc.terminate(force=True)
+                try:
+                    self._proc.terminate(force=True)
+                except PermissionError:  # Windows: it is ending by itself at this moment
+                    self.wait_exit()
             with contextlib.suppress(Exception):
                 self._proc.close()
         elif self._child is not None and self.alive():

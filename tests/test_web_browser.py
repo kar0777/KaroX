@@ -379,6 +379,9 @@ def test_real_input_drag_keys_and_steps(monkeypatch, tmp_path):
             )
             assert not done.is_error, done.content
             assert "3. Result: saved 7" in done.content
+            # a script that reloads the page: the next call finds the new one, all of it
+            await call(action="js", code="window.old = 1; location.reload(); 1")
+            assert "undefined complete" in await js("typeof window.old + ' ' + document.readyState")
             part = await call(
                 action="steps",
                 steps=[

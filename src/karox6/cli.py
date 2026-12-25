@@ -864,6 +864,7 @@ async def _chat_async(args: argparse.Namespace, splash: Any = None) -> int:
         pre_chosen = app.config.effort_chosen
         pre_efforts = dict(app.config.model_efforts)
         app.config = _session_config(args, workspace, home, stream_deltas=True)
+        app.config.chat = True
         app.config.reasoning_effort = pre_effort
         app.config.effort_chosen = pre_chosen
         app.config.model_efforts.update(pre_efforts)

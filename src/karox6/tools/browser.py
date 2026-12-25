@@ -64,6 +64,11 @@ MADE_EVENTS_NOTE = (
     "Check clicks, keys and dragging with browser click, type, press and drag (steps runs a "
     "list of them in one call)]"
 )
+STORES = re.compile(r"\b(?:localStorage|sessionStorage|indexedDB)\b")
+STORES_NOTE = (
+    "\nEvery screenshot starts with empty storage: what this script stored is gone now. To take "
+    "several steps on one page use browser."
+)
 
 _WINDOWS_PATHS = (
     r"Google\Chrome\Application\chrome.exe",
@@ -269,6 +274,8 @@ class PageScreenshotTool:
             )
             if MADE_EVENTS.search(script):
                 result.content += MADE_EVENTS_NOTE
+            if STORES.search(script):
+                result.content += STORES_NOTE
             if copy is not None and path is not None:  # console sources name the page
                 result.content = result.content.replace(copy.name, path.name)
             return result

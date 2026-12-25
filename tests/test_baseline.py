@@ -4,11 +4,12 @@ import asyncio
 import shutil
 import subprocess
 import sys
+import threading
 import time
 
 import pytest
 
-from karox6.tools.baseline import Baseline
+from karox6.tools.baseline import Baseline, Stop
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -54,3 +55,30 @@ def test_imports_come_from_the_snapshot_not_the_work_tree(ctx):
 
 def test_no_snapshot_outside_git(ctx):
     assert Baseline.snapshot(ctx.workspace, ctx.session_dir, ctx.shell) is None
+
+
+def test_only_the_listing_of_files_is_ended_early(tmp_path):
+    """A killed `git stash create` would leave its lock in the user's repository."""
+    code = "import time; time.sleep(1.5); open('done', 'w').close()"
+
+    def stopped_after(name):
+        stop = Stop()
+        said = []
+        command = [sys.executable, "-c", code] if name == "stash" else [sys.executable, "ls-files"]
+        if name == "ls-files":  # Python runs the file of that name
+            (tmp_path / "ls-files").write_text(code.replace("1.5", "30"), encoding="utf-8")
+        work = threading.Thread(target=lambda: said.append(stop.run(command, tmp_path)))
+        started = time.monotonic()
+        work.start()
+        time.sleep(0.4)
+        stop.stop()
+        work.join(25)
+        assert said == [None]
+        assert stop.run(command, tmp_path) is None  # and nothing is started after it
+        return time.monotonic() - started
+
+    stopped_after("stash")
+    assert (tmp_path / "done").exists()
+    (tmp_path / "done").unlink()
+    assert stopped_after("ls-files") < 25
+    assert not (tmp_path / "done").exists()

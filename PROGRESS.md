@@ -2865,3 +2865,29 @@ By the rule of D-021 (no measurable gain: removed), with what decided it:
 - First two pages on the bench (dev44): sheet 22 of 22 (dev41: 19 and 20), kanban 21 of 21 in 395 s. On the sheet about 4 minutes went into finding where the page broke as it opened, because the tool
   gave the error without its place. dev45 gives the place ("at fn file:line"), returns `console.log`, says once that no test ran, and a trial with fewer tests leaves the kept file alone.
 - Measured in bench `data/prereg/pt1.md` (18 pages). The option stays off until then.
+
+## Where the time goes: no new runs, 248 recorded pairs (2026-12-25, dev46 to dev48, branch finalcheck)
+- Asked by the user: stop running, find what KaroX loses and prove it on the logs. Haiku duels 89h, 1012h, 13h against Claude Code: outside of tools KaroX spends as much time or less, with half
+  the answers. 30,366 of its 59,485 s are 121 calls over 100 s, nearly all whole test suites, often run again on the original code (Claude Code: 14,705 s). Nothing hangs.
+- `final_check` was made for that and was off. Its answer to broad runs also let most of them through: any edit or script in the same command, and the command ran as it stood (43 % of the seconds
+  of calls over 40 s caught). Now the part before the tests runs and the rest is answered: 86 %. On 541 recorded commands that would be cut, the first part was always a whole script (354 tried with
+  `bash -n`); 14 would have lost an edit after the tests and are left alone now.
+- It was answered once a session. Now an edit after the final check makes the next broad run answerable again; a model that sends an answered command again is left alone for good.
+- Computed, not measured (a caught run costs at most 200 s; 3 of 24 models run verified code again): total time against Claude Code 1.14 as recorded, 0.93 with dev46, 0.78 with the cut, 0.69 with
+  both [0.58, 0.84]; the typical task 1.22, 1.13, 1.01, 0.97. If every model ran the suite again all the same: 0.99. Two halves of the data say the same (0.68, 0.70).
+- The snapshot of the original code held up the first request: listing untracked files takes 8 s in a repository of 6,400 files and 30 s in one of 13,700. It is taken beside the first request now;
+  what may change a file waits for it, 5 s at most, then the session goes on without comparisons.
+  First version of this: 2 of 30 chats hung at the end, and a killed `git stash create` left a lock in the repository. On Windows `git` is a wrapper, the real one lives on and keeps the pipe. Now
+  only the listing of files is ever killed (with its tree), output goes to a file, the other git commands end by themselves: 0 of 78, no lock, start as fast as with the option off.
+- `--final-check` is on by default (`--no-final-check`): GLM A/B fc1g2 time 0.50 [0.35, 0.69], solves 16 against 17. Not confirmed on Haiku.
+- `karox chat` told the model that nobody was there and that it had to carry the task to a result. Asked "why does sub(3, 1) return -2?" it edited the file in 3 of 3 tries. The chat has its own
+  paragraph now (language, answers to questions, when to ask): 0 of 3. `karox run` and the bench are as before.
+- Everyday requests on a small web project (8, free GLM): 2-37 s, no detours but one: state in localStorage. `browser action=js` with `location.reload()` came back before the page was gone and
+  the next call read an empty one; it waits now. A screenshot whose script stores something says that the next one starts empty.
+- Looked at and dropped, each on recorded sessions: code drafted in the thinking and written again (2 %, pages 10 %), old text repeated in edits (2-4 %), whole files written twice (under 3 %), calls
+  that could go together (3-5 % of steps on Haiku), failed and repeated calls (near none), fetching code ahead (1 %), the better of two attempts (+4 points for twice the price), waits after server
+  errors (the server asks for them, 4 in hundreds of sessions).
+
+## pt1 stopped by the user after 11 pages (2026-12-25)
+- dev45 with page tests: 116 of 120 checks on six pages, Claude Code 114 of 124 on six; time per page 1.22, at one common lane speed 0.94 (the lane gives 90-270 tokens a second by the minute). No
+  verdict by the rule. The option stays off.

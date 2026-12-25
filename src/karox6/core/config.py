@@ -39,6 +39,7 @@ class SessionConfig:
     system_prompt: str | None = None  # replaces the base prompt (environment is still added)
     system_append: str | None = None  # appended after the base prompt (A/B variants, users)
     subagents: bool = False  # offer the `agent` tool (M5, off until it wins an A/B)
+    chat: bool = False  # the user is there: answers, questions, their language
     skills: bool = False  # list installed skills and offer the `skill` tool (CLI: on)
     hooks: bool = False  # run the user's and plugins' hooks (karox6.hooks; CLI: on)
     final_check: bool = False  # offer final_check: the last verification in one call (CLI: on)

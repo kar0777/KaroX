@@ -36,6 +36,7 @@ IDLE_CLOSE_S = 15 * 60  # an unused browser is closed (its memory back); logins 
 SNAPSHOT_CHARS = 6000
 FULL_CHARS = 40_000
 JS_RESULT_CHARS = 8000
+LEAVES = re.compile(r"\b(?:location|history|submit|requestSubmit|open)\b|\bclick\(")
 KEYS_CHARS = 500  # longer text without a ref is inserted at once
 MAX_STEPS = 40  # actions in one call
 STEPS_LIMIT_S = 100.0  # no new step starts after this
@@ -357,6 +358,10 @@ class BrowserTool:
             )
             if len(text) > JS_RESULT_CHARS:
                 text = text[:JS_RESULT_CHARS] + f"... ({len(text)} chars in all)"
+            if LEAVES.search(code):  # `location.reload()` returns before the page is gone
+                await asyncio.sleep(0.1)
+                if tab.loading:
+                    await chrome.settle(tab, budget=8.0)
             note = MADE_EVENTS_NOTE if MADE_EVENTS.search(code) else ""
             return ToolResult(f"Result: {text}" + self._extras(tab) + note)
         if action == "console":
