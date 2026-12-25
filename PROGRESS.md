@@ -2840,3 +2840,10 @@ By the rule of D-021 (no measurable gain: removed), with what decided it:
 - Computed from 21 finished runs (bench mem1, simbg.py): 0.83 of the time as an upper bound, 0.72 on the three dev39 pages. Not measured. The free lane answers one request at a time, so there it
   cannot show in the clock.
 - The files as the reader saw them are now always kept in the session folder, not only when something was claimed.
+
+## mem1 measured (2026-12-25)
+- dev39 against dev36 on eight desktop pages: time 0.69, 0.83 after the correction for a faster lane (rule: 0.80), checks level (127 of 132), looks 6.8 (dev36 6.4, Claude Code 6.1). Thinking seen
+  1.0-1.07 everywhere. Still 1.68 times slower than Claude Code.
+- All of that is `--fresh-read --fresh-look`: when the agent first says it is done it has used 0.90 of the time of Claude Code. The stage after it changes no check, no looks (7.2 before and after,
+  blind) and mends less than one fault a page. It was made and tuned while the thinking was lost. Both options stay off. A duel without them runs (bench `data/prereg/plain1.md`).
+- Looked at and dropped: a read with less effort (`low` names half of the faults, `medium` thinks more than `high`). Kept: the second look (8 of 11 repairs had broken something in sight).
