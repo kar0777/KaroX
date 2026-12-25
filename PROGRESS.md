@@ -2786,3 +2786,15 @@ are higher than a screen). The result now names the height of the page and what 
   checked everything. So a second look compares pictures from before and after the repair, once. Free probe: it names both, in 72 and 27 s.
 - A repair took 12.6 minutes on average, 25 and 36 at worst, most of it spent on proving that false claims are false. The notice asked for that; now one look per claim, the
   agent gets the pictures the claims are about, and `page_screenshot` can enlarge a `region` (the model had built its own magnifiers, 69 pictures in one run).
+
+## 2026-12-25: desk9, ease1, and the read and look moved to the start of testing (`--fresh-early`, off; dev37, branch finalcheck)
+- desk9 (bench data/prereg/desk9.md, 4 new tasks, 16 runs, $0): dev36 level with Claude Code: checks 130 and 130 of 132, looks 6.2 and 6.6, confirmed faults on six pages 34 and 44,
+  time 1964 and 991 s. The time is lost after the page is written: own testing 671 s, read and look 292, repair 509, second look 102.
+- ease1: repairs with `--effort low` think half as much and take longer (4699 against 3896 s, more and smaller steps): NO-GO.
+- Replayed edit by edit, seven of eight pages hardly change between the first version and the read. The same read asked on the first versions names what the agent found by minutes of
+  testing (free probe, 8 of 8 pages, 74-237 s). So with `--fresh-early` read and look come after the first step that writes nothing, and only the comparison of pictures stays before the
+  end. A page that opens with a script error is left to the agent first (three tries): on two pages the reader spent all it had on what followed from one crash. A build that grew by half
+  since the early read is read again before the end.
+- A reply "NOTHING" or "NO FAULTS" followed by an explanation counts as nothing found (dev36 handed one on as a claim).
+- One timing test (background notice) gave the job one second to end; three now, it failed on a busy PC.
+- Not adopted: bench data/prereg/early1.md decides (time at most 0.80 of dev36, checks and looks not worse).

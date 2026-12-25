@@ -23,6 +23,7 @@ MAX_SECONDS = 420.0
 MIN_STEPS_LEFT = 5  # steps the run must still have
 MIN_LEFT_S = 600.0  # time the run must still have: the reading and the repair
 LONG_LINE = 1_500
+EARLY_TRIES = 3  # how often a page that breaks off is opened before the end
 DATA_RUN = 40  # rows of one shape after which the rest is counted, not shown
 MAX_BYTES = 4_000_000  # of the files on disk
 MAX_ENTRIES = 5_000  # files and folders looked at
@@ -46,6 +47,15 @@ NOTICE = (
     "words of the task and with what the code really does, using an expected value worked out "
     "from the task by hand (your own check may hold the same mistake as the code). Fix the ones "
     "that are true, leave the rest, check the result once and finish.\n\n"
+)
+
+# the same while the agent begins to test (--fresh-early)
+EARLY = (
+    "While you test: a fresh reader saw only the task and your files as they are now, not your "
+    "reasoning, and claims the faults below. Some claims may be wrong. Compare each with the "
+    "words of the task and with what the code really does, using an expected value worked out "
+    "from the task by hand. Fix the true ones together now, leave the rest, then go on with "
+    "your test.\n\n"
 )
 
 
@@ -155,7 +165,7 @@ def prompt(task: list[str], files: dict[str, str]) -> str:
 def claims(reply: str) -> str:
     """The reader's report, or nothing when it found no fault."""
     text = reply.strip()
-    last = text.splitlines()[-1] if text else ""
-    if not text or re.fullmatch(r"[\W_]*no faults[\W_]*", last, re.IGNORECASE):
-        return ""
+    for line in text.splitlines()[:1] + text.splitlines()[-1:]:
+        if re.fullmatch(r"[\W_]*no faults[\W_]*", line, re.IGNORECASE):
+            return ""
     return text[:12_000]

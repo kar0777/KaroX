@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
-from karox6.core import freshlook
+from karox6.core import freshlook, freshread
 from karox6.core.config import SessionConfig
 from karox6.core.messages import Message, Usage
 from karox6.core.session import Session
@@ -37,7 +37,7 @@ class Provider(ScriptedProvider):
         return await super().complete(request, on_delta)
 
 
-def run(tmp_path, provider, pictures=(b"\x89PNG1", b"\x89PNG2", b"\x89PNG3"), **options):
+def run(tmp_path, provider, pictures=(b"\x89PNG1", b"\x89PNG2", b"\x89PNG3"), broken=(), **options):
     config = SessionConfig(model="test", workspace=tmp_path, home=tmp_path / "home", **options)
     session = Session(config, provider)
     tool = PageScreenshotTool("no-browser")
@@ -45,7 +45,7 @@ def run(tmp_path, provider, pictures=(b"\x89PNG1", b"\x89PNG2", b"\x89PNG3"), **
 
     async def views(page, shots, wait):
         seen.append((page.name, len(shots)))
-        return list(pictures)[: len(shots)]
+        return list(pictures)[: len(shots)], len(seen) in broken  # broken: by turn, from 1
 
     tool.views = views
     session._tool_map["page_screenshot"] = tool
@@ -138,4 +138,71 @@ def test_which_page_and_which_pictures():
     assert len(freshlook.views({"index.html": "<p>"})) == 2
     assert len(freshlook.views({"index.html": "", "s.css": "prefers-color-scheme"})) == 3
     assert freshlook.claims("**Nothing.**") == ""
+    assert freshlook.claims("NOTHING\n\nI compared all four pictures place by place.") == ""
     assert freshlook.claims("Nothing is centred: 1. The icon") != ""
+
+
+READ = Turn(calls=[("read", {"file_path": "index.html"})])
+BOTH = {"fresh_read": True, "fresh_look": True, "fresh_early": True}
+
+
+def again(text, size=1):
+    page = {"file_path": "index.html", "content": (STYLE + CODE) * size + text}
+    return Turn(calls=[("write", page)])
+
+
+def test_early_both_come_with_the_first_step_that_writes_nothing(tmp_path):
+    turns = [WRITE, READ, again("<p>"), READ, Turn(text="built")]
+    provider = Provider(turns, read="1. add() is wrong", look=["1. The icon is huge", "NOTHING"])
+    done, said, seen = run(tmp_path, provider, **BOTH)
+    assert (done.final_text, len(said)) == ("built", 1)
+    assert said[0].startswith("While you test")
+    assert "Before you finish" not in said[0]
+    assert "add() is wrong" in said[0]
+    assert "The icon is huge" in said[0]
+    # the third request is the one after the reading step; at the end only the comparison
+    assert any(m.images for m in provider.requests[2].messages)
+    assert (len(seen), len(provider.looks)) == (2, 3)
+    assert "BEFORE" in provider.looks[2].messages[0].content
+    assert list((tmp_path / "home").rglob("before-early-read/index.html"))
+
+
+def test_early_a_page_that_breaks_off_is_left_to_the_agent_first(tmp_path):
+    turns = [WRITE, READ, READ, again("<p>"), READ, Turn(text="built")]
+    provider = Provider(turns, read="1. add() is wrong", look=["NOTHING", "never asked"])
+    done, said, seen = run(tmp_path, provider, broken=(1,), **BOTH)
+    assert (done.final_text, len(said)) == ("built", 1)
+    assert said[0].startswith("While you test")
+    assert (len(seen), len(provider.looks)) == (2, 2)  # not opened again before a change
+    assert (
+        "<p>" in next(r for r in provider.looks if r.system == freshread.SYSTEM).messages[0].content
+    )
+    # one that never works is read and looked at before the end, as without --fresh-early
+    work = tmp_path / "never"
+    work.mkdir()
+    provider = Provider([WRITE, READ, Turn(text="built"), Turn(text="fixed")], look="1. Black")
+    done, said, seen = run(work, provider, broken=(1, 2), **BOTH)
+    assert (done.final_text, len(said), len(seen)) == ("fixed", 1, 2)
+    assert said[0].startswith("Before you finish")
+
+
+def test_early_a_build_that_grew_much_is_read_again_before_the_end(tmp_path):
+    options = {"fresh_read": True, "fresh_early": True}
+    turns = [WRITE, READ, again("", 2), Turn(text="built"), Turn(text="fixed")]
+    provider = Provider(turns, read=["1. add() is wrong", "1. add() is there twice"])
+    done, said, _seen = run(tmp_path, provider, **options)
+    assert (done.final_text, len(said)) == ("fixed", 2)
+    assert said[1].startswith("Before you finish")
+    work = tmp_path / "little"
+    work.mkdir()
+    turns = [WRITE, READ, again("<p>"), Turn(text="built")]
+    provider = Provider(turns, read=["1. add() is wrong", "never asked"])
+    done, said, _seen = run(work, provider, **options)
+    assert (done.final_text, len(said)) == ("built", 1)
+
+
+def test_early_leaves_an_existing_project_alone(tmp_path):
+    (tmp_path / "old.js").write_text("let a = 1;")
+    provider = Provider([WRITE, READ, Turn(text="built")], read="1. x", look="1. y")
+    done, said, seen = run(tmp_path, provider, **BOTH)
+    assert (done.final_text, said, seen, provider.looks) == ("built", [], [], [])

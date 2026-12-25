@@ -733,7 +733,7 @@ def test_background_finish_notice_tail_keeps_the_full_log(tmp_path):
     python = shlex.quote(sys.executable.replace("\\", "/"))
     code = "import time; time.sleep(0.3); [print('line', i) for i in range(2000)]"
     loud = python + " -c " + shlex.quote(code)
-    wait = python + " -c " + shlex.quote("import time; time.sleep(1.0)")
+    wait = python + " -c " + shlex.quote("import time; time.sleep(3.0)")
     provider = ScriptedProvider(
         [
             Turn(calls=[("bash", {"command": loud, "run_in_background": True})]),

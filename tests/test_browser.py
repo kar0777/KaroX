@@ -294,9 +294,13 @@ def test_one_browser_takes_the_dark_the_narrow_and_the_whole_page(monkeypatch, t
         browser.Shot(800, 600, dark=True),
         browser.Shot(375, 700, whole=True),
     ]
-    pictures = asyncio.run(tool.views(tmp_path / "p.html", shots, 100))
+    pictures, broken = asyncio.run(tool.views(tmp_path / "p.html", shots, 100))
+    assert not broken
     sizes = [(int.from_bytes(p[16:20], "big"), int.from_bytes(p[20:24], "big")) for p in pictures]
     assert sizes == [(800, 1500), (800, 600), (375, 1500)]
+    (tmp_path / "bad.html").write_text("<p>x</p><script>go(); let go = 1</script>")
+    pictures, broken = asyncio.run(tool.views(tmp_path / "bad.html", shots[1:2], 100))
+    assert (len(pictures), broken) == (1, True)
     result = asyncio.run(tool.run({"target": "p.html", "dark": True}, _ctx(tmp_path)))
     assert "system set to dark" in result.content
     assert "- true" in result.content

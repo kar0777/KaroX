@@ -38,6 +38,10 @@ NOTICE = (
     "further. Fix the rest at its cause and look at what stands beside it, too: what you move "
     "may leave its lines, headings or neighbours behind. Then finish.\n\n"
 )
+# the same while the agent begins to test (--fresh-early)
+EARLY = NOTICE.replace("Before you finish: someone", "While you test: someone").replace(
+    "Then finish.", "Then go on with your test."
+)
 COMPARE = """A finished page, made for the task below, was repaired. For each view you see two pictures: first BEFORE, then AFTER the repair. Compare them place by place: what is worse in AFTER than in BEFORE? Something moved away from what it belongs to, lines or arrows that no longer meet their boxes, headings that no longer stand over their columns, a new overlap, a new cut-off text, something gone, something new that is out of place. Report only what you can point at in the AFTER picture, each with: which view, where, how it was before, how it is now. What became better is of no interest, and content that differs because the page draws it by chance or by the clock is no fault. At most 5, the worst first. If nothing is worse, reply with exactly: NOTHING"""  # noqa: E501
 
 WORSE = (
@@ -82,6 +86,8 @@ def compare_prompt(task: list[str], said: list[str]) -> str:
 def claims(reply: str) -> str:
     """The report, or nothing when nothing was found."""
     text = reply.strip()
-    if not text or re.fullmatch(r"[\W_]*nothing[\W_]*", text, re.IGNORECASE):
-        return ""
+    # the word alone on the first or last line; some explain beside it what they compared
+    for line in text.splitlines()[:1] + text.splitlines()[-1:]:
+        if re.fullmatch(r"[\W_]*nothing[\W_]*", line, re.IGNORECASE):
+            return ""
     return text[:8_000]

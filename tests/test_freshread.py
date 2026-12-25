@@ -139,6 +139,7 @@ def test_no_faults_is_understood():
     for reply in ("NO FAULTS", "**No faults.**", "", "  "):
         assert freshread.claims(reply) == ""
     assert freshread.claims("I followed every rule: 2 + 2 is 4.\n\nNO FAULTS") == ""
+    assert freshread.claims("**NO FAULTS**\n\nI followed every rule.") == ""
     assert freshread.claims("No faults in the parser, but:\n1. refunds are added")
     assert freshread.claims("1. The total is wrong") == "1. The total is wrong"
 
