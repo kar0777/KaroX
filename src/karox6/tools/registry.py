@@ -6,7 +6,6 @@ import os
 import sys
 from pathlib import Path
 
-from karox6.providers.base import ToolSpec
 from karox6.tools.base import Tool
 from karox6.tools.fs import EditTool, ReadTool, WriteTool
 from karox6.tools.jobs import JobKillTool, JobListTool, JobOutputTool
@@ -48,7 +47,3 @@ def build_tools(
 
         tools.append(DesktopTool())
     return tools
-
-
-def tool_specs(tools: list[Tool]) -> list[ToolSpec]:
-    return [ToolSpec(t.name, t.description, t.parameters) for t in tools]

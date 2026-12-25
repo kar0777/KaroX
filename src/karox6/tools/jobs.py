@@ -131,22 +131,13 @@ def _unread_tail(job: Job) -> str:
             data = fh.read()
     except Exception:  # a notice must never break the step that carries it
         return " Read its output with job_output."
-    if unread > NOTICE_TAIL_CHARS * 4:  # long: show the end only, leave the log unread
-        tail = clean_text(data).rstrip()[-NOTICE_TAIL_CHARS:]
-        tail = tail[tail.find("\n") + 1 :] if "\n" in tail else tail
-        return f" Last lines of {unread} unread bytes (job_output returns all of them):\n{tail}\n"
     text = clean_text(data).rstrip()
-    if not text:
+    if unread <= NOTICE_TAIL_CHARS * 4 and len(text) <= NOTICE_TAIL_CHARS:
         job.read_offset += len(data)
-        return " No unread output."
-    if len(text) <= NOTICE_TAIL_CHARS:
-        job.read_offset += len(data)
-        return f" Unread output:\n{text}\n"
+        return f" Unread output:\n{text}\n" if text else " No unread output."
     tail = text[-NOTICE_TAIL_CHARS:]
-    tail = tail[tail.find("\n") + 1 :] if "\n" in tail else tail
-    return (
-        f" Last lines of {len(text)} unread characters (job_output returns all of them):\n{tail}\n"
-    )
+    tail = tail[tail.find("\n") + 1 :]  # the first line is cut; no newline: all of it
+    return f" Last lines of {unread} unread bytes (job_output returns all of them):\n{tail}\n"
 
 
 def _short(command: str, limit: int = 80) -> str:
@@ -189,7 +180,7 @@ class JobOutputTool:
             timeout_ms = min(max(int(args.get("timeout") or 30_000), 1), 600_000)
             await job.run.settle(ctx.wait_cap_s(timeout_ms / 1000))
         text = await ctx.jobs.read_new(job, ctx.spill_dir)
-        if job.run.returncode is not None:
+        if not job.run.active:
             job.notified = True
         body = text if text.strip() else "(no new output)"
         quiet = silence_note(job.run) if not text.strip() else ""

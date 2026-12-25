@@ -432,3 +432,49 @@ def test_powershell_redirections_dangerous(command: str, rule: str) -> None:
     result = check_command(command, shell="pwsh", cwd=CWD, workspace=CWD, home=HOME)
     assert result is not None, command
     assert result.rule == rule
+
+
+WIN = {"cwd": Path("D:/work/project"), "workspace": Path("D:/work/project")}
+
+
+@pytest.mark.parametrize(
+    ("command", "rule"),
+    [
+        (r'echo "quote \"" && rm -rf /', "rm.recursive-force-root-or-home"),
+        (r"echo \" && rm -rf / \"", "rm.recursive-force-root-or-home"),
+        (r'echo "\\" && rm -rf /', "rm.recursive-force-root-or-home"),
+        (r'bash -c "rm -rf \"/\""', "rm.recursive-force-root-or-home"),
+        ('bash -c "echo x" > /dev/sda', "redirect.block-device"),
+        ('eval "echo x" > /dev/nvme0n1', "redirect.block-device"),
+    ],
+)
+def test_escaped_quotes_and_inner_commands_hide_nothing(command: str, rule: str) -> None:
+    result = check_command(command, cwd=CWD, workspace=CWD, home=HOME)
+    assert result is not None
+    assert result.rule == rule
+
+
+def test_escaped_quotes_end_no_string() -> None:
+    command = r'python -c "s = \"x; rm -rf /\"; print(s)"'
+    assert check_command(command, cwd=CWD, workspace=CWD, home=HOME) is None
+    said = 'Write-Output "a `"; Remove-Item -Recurse C:/ `" b"'
+    assert check_command(said, shell="pwsh", cwd=CWD, workspace=CWD, home=HOME) is None
+
+
+@pytest.mark.parametrize(
+    ("command", "rule"),
+    [
+        ("rm -rf /tmp/x", None),
+        ("rm -rf /var/tmp/x", None),
+        ("cd /tmp && rm -rf x", None),
+        ("rm -rf /d/work/project/build", None),
+        ("rm -rf /usr", "rm.recursive-force-root-or-home"),
+        ("rm -rf /", "rm.recursive-force-root-or-home"),
+        ("rm -rf /d", "rm.recursive-force-root-or-home"),
+        ("rm -rf /c", "rm.recursive-force-root-or-home"),
+        ("rm -rf /opt2/x", "rm.recursive-force-outside-cwd"),
+    ],
+)
+def test_git_bash_paths_on_windows(command: str, rule: str | None) -> None:
+    result = check_command(command, home=Path("C:/Users/dev"), **WIN)
+    assert (result and result.rule) == rule

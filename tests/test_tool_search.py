@@ -203,3 +203,25 @@ def test_grep_finds_lines_with_unicode_line_separators(ctx, backend):
     (ctx.workspace / "a.py").write_text(line + "\nother\n", encoding="utf-8")
     result = call(GrepTool(), ctx, pattern="key")
     assert result.content == f"a.py\nLine 1: {line}"
+
+
+def test_literal_and_ignore_case_are_options_for_ripgrep(ctx, monkeypatch):
+    r"""An older ripgrep refuses re.escape's "\ ", and (?i) belongs at the very start."""
+    seen = []
+
+    async def rg(_rg, _root, pattern, _include, *flags):
+        seen.append((pattern, flags))
+        return []
+
+    monkeypatch.setattr("karox6.tools.search.ripgrep", lambda: "rg")
+    monkeypatch.setattr("karox6.tools.search._grep_rg", rg)
+    call(GrepTool(), ctx, pattern="def foo", literal=True, ignore_case=True)
+    call(GrepTool(), ctx, pattern="a b")
+    assert seen == [("def foo", ("--fixed-strings", "--ignore-case")), ("a b", ())]
+
+
+def test_grep_literal_with_spaces(ctx, backend):
+    (ctx.workspace / "a.py").write_text("DEF foo (x)\n", encoding="utf-8")
+    found = call(GrepTool(), ctx, pattern="def foo (", literal=True, ignore_case=True)
+    assert found.content == "a.py\nLine 1: DEF foo (x)"
+    assert "DEF" in call(GrepTool(), ctx, pattern="(?m)^def", ignore_case=True).content

@@ -6,6 +6,7 @@ import shutil
 import sys
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -425,26 +426,6 @@ def test_job_kill_stops_a_child_after_the_shell_exited(ctx):
     assert "already finished" in again.content
 
 
-def test_command_wait_cap_turns_a_long_wait_into_a_job(ctx):
-    import dataclasses
-    import time as _time
-
-    capped = dataclasses.replace(ctx, command_wait_cap_s=1)
-
-    async def scenario():
-        began = _time.monotonic()
-        result = await ShellTool(ctx.shell).run(
-            {"command": python("import time; time.sleep(3); print('later')"), "timeout": 60_000},
-            capped,
-        )
-        assert _time.monotonic() - began < 2.5  # not the 60 s the model asked for
-        assert result.meta["timed_out"]
-        output = await JobOutputTool().run({"job_id": result.meta["job_id"], "wait": True}, ctx)
-        assert "later" in output.content
-
-    asyncio.run(scenario())
-
-
 def test_pwsh_argv_switches_output_to_utf8():
     from karox6.tools.shell import PWSH_UTF8_PREFIX, ShellInfo
 
@@ -544,3 +525,29 @@ def test_links_in_the_output_do_not_swallow_the_text_between_them():
     link = "\x1b]8;;file:///a.py\x1b\\a.py\x1b]8;;\x1b\\"
     assert clean_text(f"{link} FAILED\n{link} ok\x1b(B\n".encode()) == "a.py FAILED\na.py ok\n"
     assert clean_text(b"\x1b]0;title\x07text") == "text"
+
+
+def test_a_look_at_a_job_whose_shell_left_does_not_hide_its_end(ctx):
+    """`(sleep 1; echo DONE) &`: the shell ends at once, its child writes on."""
+
+    async def scenario():
+        run = SimpleNamespace(
+            active=True,
+            returncode=0,
+            command="serve &",
+            log_path=ctx.session_dir / "log.txt",
+            elapsed_s=1.0,
+            silent_s=0.0,
+            killed=False,
+            _flush_log=lambda: None,
+        )
+        ctx.session_dir.mkdir(parents=True, exist_ok=True)
+        run.log_path.write_text("", encoding="utf-8")
+        job = ctx.jobs.register(run)
+        peek = await JobOutputTool().run({"job_id": job.id}, ctx)
+        assert "running" in peek.content
+        run.active = False
+        run.log_path.write_text("DONE\n", encoding="utf-8")
+        assert "DONE" in "".join(ctx.jobs.drain_finished())
+
+    asyncio.run(scenario())

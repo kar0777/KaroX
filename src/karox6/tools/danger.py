@@ -83,6 +83,7 @@ def _match_prefix(text: str, pos: int, prefixes: tuple[str, ...]) -> str | None:
 
 def _tokenize(text: str, shell: str = "bash") -> list[_Token]:
     tokens: list[_Token] = []
+    escape = {"bash": "\\", "pwsh": "`"}.get(shell, "")
     i, n = 0, len(text)
     while i < n:
         ch = text[i]
@@ -132,15 +133,23 @@ def _tokenize(text: str, shell: str = "bash") -> list[_Token]:
             c = text[i]
             if c in " \t\r\n;|&()<>":
                 break
-            if c in "'\"":
+            if c == "'":
+                end = text.find(c, i + 1)
+                end = n if end < 0 else end
+                buf.append(text[i + 1 : end])
+                i = end + 1
+            elif c == '"':
                 i += 1
-                end = text.find(c, i)
-                if end < 0:
-                    buf.append(text[i:])
-                    i = n
-                else:
-                    buf.append(text[i:end])
-                    i = end + 1
+                while i < n and text[i] != '"':
+                    if text[i] == escape and text[i + 1 : i + 2] in ('"', escape):
+                        i += 1
+                    buf.append(text[i : i + 1])
+                    i += 1
+                i += 1
+            elif c == escape and text[i + 1 : i + 2] in ("'", '"', escape):
+                # bash drops the backslash of an unquoted Windows path; keep it readable
+                buf.append(text[i + 1] if text[i + 1] != "\\" else "\\\\")
+                i += 2
             else:
                 buf.append(c)
                 i += 1
@@ -212,10 +221,13 @@ def _substitutions(text: str, shell: str) -> list[str]:
     return found
 
 
+_DRIVE = re.compile(r"^/([a-zA-Z])(?:/|$)")
 _VARIABLE = re.compile(r"\$\{[A-Za-z_][A-Za-z_0-9]*\}|\$[A-Za-z_][A-Za-z_0-9]*")
 
 
-def _path(value: str, cwd: str, home: str, *, unset_empty: bool = False) -> str | None:
+def _path(
+    value: str, cwd: str, home: str, *, shell: str = "bash", unset_empty: bool = False
+) -> str | None:
     """Resolve a target path; None when it depends on unknown variables.
 
     ``unset_empty`` resolves it as if every unknown variable were unset (empty).
@@ -236,9 +248,11 @@ def _path(value: str, cwd: str, home: str, *, unset_empty: bool = False) -> str 
     if "$" in value or "%" in value:
         return None
     # Git Bash drive notation and native Windows paths share a representation.
-    value = re.sub(r"^/([a-zA-Z])(?=/|$)", lambda m: m.group(1).lower() + ":", value)
-    cwd = re.sub(r"^/([a-zA-Z])(?=/|$)", lambda m: m.group(1).lower() + ":", cwd.replace("\\", "/"))
-    if re.match(r"^[a-zA-Z]:", value) or re.match(r"^[a-zA-Z]:", cwd):
+    value = _DRIVE.sub(lambda m: m.group(1).lower() + ":/", value)
+    cwd = _DRIVE.sub(lambda m: m.group(1).lower() + ":/", cwd.replace("\\", "/"))
+    drives = re.match(r"^[a-zA-Z]:", value) or re.match(r"^[a-zA-Z]:", cwd)
+    # Any other /path is Git Bash's own (/tmp, /usr), not one on the current drive.
+    if drives and not (shell == "bash" and value.startswith("/")):
         return ntpath.normcase(ntpath.normpath(ntpath.join(cwd, value))).replace("\\", "/")
     # normpath keeps a leading "//"; for rm it is the root all the same.
     return re.sub(r"^//+", "/", posixpath.normpath(posixpath.join(cwd, value)))
@@ -319,7 +333,7 @@ class _Checker:
             if found:
                 return found
             if args and _basename(args[0]) == "cd" and len(args) > 1:
-                current = _path(args[1], current, self.home) or current
+                current = _path(args[1], current, self.home, shell=shell) or current
             producer = args
         return None
 
@@ -334,10 +348,6 @@ class _Checker:
         outputs: Sequence[str] = (),
         herestrings: Sequence[str] = (),
     ) -> DangerMatch | None:
-        if not args:
-            if any(_DEVICE.match(t) for t in outputs):
-                return _match("redirect.block-device", "disk device")
-            return None
         args = args[:]
         while args and _ASSIGN.match(args[0]):
             args.pop(0)
@@ -426,9 +436,12 @@ class _Checker:
                         if name == "cmd"
                         else "bash"
                     )
-                    return self.scan(" ".join(args[i + 1 :]), inner_shell, cwd, depth + 1)
-        if name == "eval":
-            return self.scan(" ".join(args[1:]), shell, cwd, depth + 1)
+                    found = self.scan(" ".join(args[i + 1 :]), inner_shell, cwd, depth + 1)
+                    if found:
+                        return found
+                    break
+        if name == "eval" and (found := self.scan(" ".join(args[1:]), shell, cwd, depth + 1)):
+            return found
         if name == "find":
             destructive = "-delete" in args or any(
                 args[i] in {"-exec", "-execdir"}
@@ -484,7 +497,7 @@ class _Checker:
             for target in args[1:]:
                 if target.startswith("-"):
                     continue
-                path = _path(target, cwd, self.home)
+                path = _path(target, cwd, self.home, shell=shell)
                 if path is not None and _git(target):
                     return _match("powershell.remove-item-git-metadata", target)
                 special = target.lower() in {"$home", "${home}", "$env:userprofile", "~"}
@@ -511,7 +524,7 @@ class _Checker:
                     continue
                 if _git(target) and name != "del":
                     return _match("cmd.recursive-delete-git-metadata", target)
-                path = _path(target, cwd, self.home)
+                path = _path(target, cwd, self.home, shell=shell)
                 if target.lower() == "%userprofile%" or (path and _root(path, self.home)):
                     return _match("cmd.recursive-delete-root-or-home", target)
         if name == "dd" and any(a.startswith("of=") and _DEVICE.match(a[3:]) for a in args):

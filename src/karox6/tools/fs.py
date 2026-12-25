@@ -13,6 +13,7 @@ import re
 import stat
 import unicodedata
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -41,12 +42,6 @@ def _is_binary(data: bytes) -> bool:
 def _shown_text(text: str) -> str:
     """Text safe to show and log: bytes kept by surrogateescape become U+FFFD."""
     return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
-
-
-def text_lf_count(raw: str, old: str) -> int:
-    """Occurrences of ``old`` once line endings are normalized (a mixed-ending file may
-    hold more copies than an exact search sees)."""
-    return raw.replace("\r\n", "\n").count(old)
 
 
 def _decode(data: bytes) -> str:
@@ -105,6 +100,7 @@ READ_MAX_FILES = 20
 
 def _read_many(paths: list[str], ctx: ToolContext) -> ToolResult:
     parts: list[str] = []
+    images: list[Path] = []
     errors = 0
     budget = READ_MAX_BYTES
     skipped: list[str] = []
@@ -116,6 +112,7 @@ def _read_many(paths: list[str], ctx: ToolContext) -> ToolResult:
         budget -= used if not result.is_error else len(result.content)
         errors += result.is_error
         parts.append(result.content)
+        images.extend(result.images)
     skipped.extend(p[:200] for p in paths[READ_MAX_FILES:])
     if skipped:
         names = ", ".join(skipped[:20]) + (
@@ -125,7 +122,8 @@ def _read_many(paths: list[str], ctx: ToolContext) -> ToolResult:
             f"(Not read - this call reads at most {READ_MAX_FILES} files and "
             f"{READ_MAX_BYTES // 1024} KB: {names}. Read them in another call.)"
         )
-    return ToolResult("\n\n".join(parts), is_error=errors == len(parts) and not skipped)
+    failed = errors == len(parts) and not skipped
+    return ToolResult("\n\n".join(parts), is_error=failed, images=images)
 
 
 def _read_file(
@@ -332,7 +330,7 @@ class EditTool:
         replace_all = bool(args.get("replace_all"))
 
         result: tuple[str, int, str] | str
-        if mixed and old_n in raw and raw.count(old_n) == text_lf_count(raw, old_n):
+        if mixed and old_n in raw and raw.count(old_n) == raw.replace("\r\n", "\n").count(old_n):
             # Mixed line endings: edit the text as it is, so lines outside the edit keep
             # their own endings.
             result = apply_edit(raw, old_n, new_n, replace_all)
@@ -470,73 +468,80 @@ def _strip_line_numbers(text: str, old: str, new: str) -> str | None:
     return None
 
 
-def _line_block_match(
-    text: str, old: str, key: Callable[[str], str]
-) -> tuple[list[str], int, int] | None:
-    """Find the unique block of file lines equal to old's lines under ``key``."""
-    file_lines = text.split("\n")
-    old_lines = old.split("\n")
-    while old_lines and not old_lines[-1].strip():
+@dataclass(slots=True)
+class _Block:
+    """The one place in the file that equals old_string's lines under a looser key."""
+
+    file: list[str]
+    start: int
+    old: list[str]
+    new: list[str]
+
+    @property
+    def found(self) -> list[str]:
+        return self.file[self.start : self.start + len(self.old)]
+
+    def replaced(self) -> str:
+        end = self.start + len(self.old)
+        return "\n".join(self.file[: self.start] + self.new + self.file[end:])
+
+
+def _block(text: str, old: str, new: str, key: Callable[[str], str]) -> _Block | None:
+    if not old.strip():
+        return None
+    file, old_lines, new_lines = text.split("\n"), old.split("\n"), new.split("\n")
+    if old_lines[-1] == "":  # old_string ends with a newline: not a line of its own
         old_lines.pop()
-    while old_lines and not old_lines[0].strip():
-        old_lines.pop(0)
-    if not old_lines:
-        return None
-    want = [key(line) for line in old_lines]
-    hits = [
-        i
-        for i in range(len(file_lines) - len(old_lines) + 1)
-        if [key(line) for line in file_lines[i : i + len(old_lines)]] == want
-    ]
-    if len(hits) != 1:
-        return None
-    return file_lines, hits[0], len(old_lines)
+        if len(new_lines) > 1 and new_lines[-1] == "":
+            new_lines.pop()
+    starts = _starts(file, old_lines, key)
+    if not starts:
+        # Blank lines around the text may be the model's own: they count on neither side.
+        for edge in (0, -1):
+            while not old_lines[edge].strip():
+                old_lines.pop(edge)
+                if len(new_lines) > 1 and not new_lines[edge].strip():
+                    new_lines.pop(edge)
+        starts = _starts(file, old_lines, key)
+    return _Block(file, starts[0], old_lines, new_lines) if len(starts) == 1 else None
 
 
-def _replace_block(file_lines: list[str], start: int, size: int, new: str) -> str:
-    new_lines = new.split("\n")
-    while new_lines and not new_lines[-1].strip() and len(new_lines) > 1:
-        new_lines.pop()
-    return "\n".join(file_lines[:start] + new_lines + file_lines[start + size :])
+def _starts(file: list[str], old: list[str], key: Callable[[str], str]) -> list[int]:
+    have, want = [key(line) for line in file], [key(line) for line in old]
+    return [i for i in range(len(have) - len(want) + 1) if have[i : i + len(want)] == want]
 
 
 def _trailing_ws(text: str, old: str, new: str) -> str | None:
-    found = _line_block_match(text, old, str.rstrip)
-    if found is None:
-        return None
-    file_lines, start, size = found
-    return _replace_block(file_lines, start, size, new)
+    block = _block(text, old, new, str.rstrip)
+    return None if block is None else block.replaced()
 
 
 def _indentation(text: str, old: str, new: str) -> str | None:
-    found = _line_block_match(text, old, str.strip)
-    if found is None:
+    block = _block(text, old, new, str.strip)
+    if block is None:
         return None
-    file_lines, start, size = found
-    old_lines = [ln for ln in old.split("\n") if ln.strip()]
-    file_block = [ln for ln in file_lines[start : start + size] if ln.strip()]
-    deltas = {_indent(f) - _indent(o) for f, o in zip(file_block, old_lines, strict=False)}
-    if len(deltas) != 1:
+    shifts = set()
+    for ours, theirs in zip(block.found, block.old, strict=True):
+        if ours.strip():
+            have, given = _indent(ours), _indent(theirs)
+            if have.endswith(given):
+                shifts.add((have[: len(have) - len(given)], ""))
+            elif given.endswith(have):
+                shifts.add(("", given[: len(given) - len(have)]))
+            else:
+                return None  # tabs in one, spaces in the other
+    if len(shifts) != 1:
         return None  # inconsistent shift: do not guess how to re-indent new_string
-    delta = deltas.pop()
-    shifted = []
-    for line in new.split("\n"):
-        if not line.strip():
-            shifted.append(line)
-        elif delta >= 0:
-            shifted.append(_indent_char(file_block[0]) * delta + line)
-        else:
-            cut = min(-delta, _indent(line))
-            shifted.append(line[cut:])
-    return _replace_block(file_lines, start, size, "\n".join(shifted))
+    add, cut = shifts.pop()
+    block.new = [
+        add + line[min(len(cut), len(_indent(line))) :] if line.strip() else line
+        for line in block.new
+    ]
+    return block.replaced()
 
 
-def _indent(line: str) -> int:
-    return len(line) - len(line.lstrip(" \t"))
-
-
-def _indent_char(line: str) -> str:
-    return "\t" if line.startswith("\t") else " "
+def _indent(line: str) -> str:
+    return line[: len(line) - len(line.lstrip(" \t"))]
 
 
 _PUNCT = {
@@ -561,11 +566,8 @@ def _norm_punct(line: str) -> str:
 
 
 def _punctuation(text: str, old: str, new: str) -> str | None:
-    found = _line_block_match(text, old, _norm_punct)
-    if found is None:
-        return None
-    file_lines, start, size = found
-    return _replace_block(file_lines, start, size, new)
+    block = _block(text, old, new, _norm_punct)
+    return None if block is None else block.replaced()
 
 
 _FALLBACKS: list[tuple[str, Callable[[str, str, str], str | None]]] = [

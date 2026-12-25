@@ -433,3 +433,64 @@ def test_a_file_outside_the_workspace_is_said_to_be(ctx, tmp_path):
     assert written.content.endswith("(outside the workspace)")
     edited = call(EditTool(), ctx, file_path=str(scratch), old_string="a", new_string="b")
     assert "(outside the workspace)" in edited.content
+
+
+def _edited(ctx, before, old, new):
+    path = ctx.workspace / "f.py"
+    path.write_text(before, encoding="utf-8", newline="")
+    asyncio.run(ReadTool().run({"file_path": "f.py"}, ctx))
+    args = {"file_path": "f.py", "old_string": old, "new_string": new}
+    result = asyncio.run(EditTool().run(args, ctx))
+    return result, path.read_bytes().decode()
+
+
+@pytest.mark.parametrize(
+    ("before", "old", "new"),
+    [
+        ("if a:\n\treturn a\n", "    return a", "    return b"),
+        ("if a:\n    return a\n", "\treturn a", "\treturn b"),
+    ],
+)
+def test_an_edit_never_mixes_tabs_and_spaces(ctx, before, old, new):
+    result, after = _edited(ctx, before, old, new)
+    assert result.is_error
+    assert after == before
+
+
+def test_a_shifted_edit_takes_the_indentation_of_the_file(ctx):
+    before = "class A:\n\tdef f(self):\n\t\treturn 1\n"
+    old, new = "def f(self):\n\treturn 1", "def f(self):\n\tx = 2\n\treturn x"
+    assert _edited(ctx, before, old, new)[1] == (
+        "class A:\n\tdef f(self):\n\t\tx = 2\n\t\treturn x\n"
+    )
+    back = "def f():\n    return 1\n"
+    assert _edited(ctx, back, "    def f():\n        return 1", "    def f():\n        return 2")[
+        1
+    ] == ("def f():\n    return 2\n")
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "after"),
+    [
+        ("\ndef b():\n    return 2\n", "\ndef b():\n    return 3\n", "\ndef b():\n    return 3\n"),
+        ("def b():\n    return 2\n", "def b():\n    return 3\n\n", "\ndef b():\n    return 3\n\n"),
+        ("\ndef b():\n    return 2\n", "def b():\n    return 3\n", "def b():\n    return 3\n"),
+        (
+            "\n\n\ndef b():\n    return 2",
+            "\n\n\ndef b():\n    return 3",
+            "\ndef b():\n    return 3\n",
+        ),
+    ],
+)
+def test_a_loose_edit_keeps_blank_lines_as_asked(ctx, old, new, after):
+    head = "def a():\n    return 1\n"
+    result, text = _edited(ctx, head + "\ndef b():  \n    return 2\n", old, new)
+    assert not result.is_error
+    assert text == head + after
+
+
+def test_reading_several_files_shows_their_pictures(ctx):
+    (ctx.workspace / "shot.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00")
+    (ctx.workspace / "notes.md").write_text("hello\n", encoding="utf-8")
+    result = asyncio.run(ReadTool().run({"file_paths": ["shot.png", "notes.md"]}, ctx))
+    assert result.images == [ctx.workspace / "shot.png"]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import time
@@ -78,7 +79,7 @@ class ToolContext:
         path = Path(raw).expanduser()
         if not path.is_absolute():
             path = self.workspace / path
-        return Path(_normpath(str(path)))
+        return Path(os.path.normpath(path))
 
 
 _MSYS_DRIVE = re.compile(r"^/([A-Za-z])(?:/|$)")
@@ -91,12 +92,6 @@ def msys_to_windows(raw: str) -> str:
     workspace's drive (``D:/d/work``): a write would create a parallel tree. Any other
     path is returned unchanged."""
     return _MSYS_DRIVE.sub(lambda m: f"{m.group(1).upper()}:/", raw, count=1)
-
-
-def _normpath(path: str) -> str:
-    import os
-
-    return os.path.normpath(path)
 
 
 class Tool(Protocol):
@@ -175,8 +170,6 @@ def _coerce(val: Any, spec: dict[str, Any]) -> tuple[Any, bool]:
     if kind in ("integer", "number") and isinstance(val, bool):
         return val, False
     if isinstance(val, expected):
-        if kind == "integer" and isinstance(val, float):
-            return (int(val), True) if val.is_integer() else (val, False)
         return val, True
     if kind == "integer" and isinstance(val, float) and val.is_integer():
         return int(val), True

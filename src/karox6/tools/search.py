@@ -179,12 +179,7 @@ class GlobTool:
         matches = await asyncio.to_thread(_glob, root, pattern)
         if not matches:
             return ToolResult("No files found.")
-        base = (
-            root.relative_to(ctx.workspace).as_posix()
-            if root.is_relative_to(ctx.workspace)
-            else root.as_posix()
-        )
-        prefix = "" if base in ("", ".") else base.rstrip("/") + "/"
+        prefix = _prefix(root, ctx)
         paths = [prefix + m for m in matches]
         if len(paths) <= GLOB_MAX:
             return ToolResult("\n".join(paths))
@@ -254,10 +249,7 @@ class GrepTool:
         if not root.exists():
             return ToolResult(f"Error: {_shown(root, ctx)} does not exist.", is_error=True)
         pattern = str(args["pattern"])
-        if args.get("literal"):
-            pattern = re.escape(pattern)
-        if args.get("ignore_case"):
-            pattern = "(?i)" + pattern
+        literal, ignore_case = bool(args.get("literal")), bool(args.get("ignore_case"))
         include = str(args.get("include") or "") or None
         mode = str(args.get("output") or "content")
         if mode not in ("content", "files", "count"):
@@ -270,13 +262,16 @@ class GrepTool:
         hits: list[tuple[str, int, str]] | None = None
         rg = ripgrep()
         if rg:
-            found = await _grep_rg(rg, root, pattern, include)
+            flags = ["--fixed-strings"] * literal + ["--ignore-case"] * ignore_case
+            found = await _grep_rg(rg, root, pattern, include, *flags)
             if isinstance(found, ToolResult):
                 return found
             hits = found
         if hits is None:
             try:
-                regex = re.compile(pattern)
+                regex = re.compile(
+                    re.escape(pattern) if literal else pattern, re.IGNORECASE if ignore_case else 0
+                )
             except re.error as exc:
                 return ToolResult(f"Error: invalid regular expression: {exc}", is_error=True)
             hits = await asyncio.to_thread(_grep_py, root, regex, include)
@@ -290,11 +285,11 @@ class GrepTool:
 
 
 async def _grep_rg(
-    rg: str, root: Path, pattern: str, include: str | None
+    rg: str, root: Path, pattern: str, include: str | None, *flags: str
 ) -> list[tuple[str, int, str]] | ToolResult | None:
     """Matches from ripgrep; a ToolResult for an invalid pattern; None to fall back."""
     # --crlf: $ also matches before CRLF, so anchors work in Windows-style files.
-    argv = [rg, "--no-config", "--json", "--crlf", "--regexp", pattern]
+    argv = [rg, "--no-config", "--json", "--crlf", *flags, "--regexp", pattern]
     if include:
         argv += ["--glob", include]
     argv.append(".")

@@ -65,6 +65,7 @@ from karox6.providers.base import (
     ModelResponse,
     Provider,
     ProviderError,
+    ToolSpec,
     complete_with_retry,
     is_empty,
 )
@@ -81,7 +82,7 @@ from karox6.tools.baseline import Baseline
 from karox6.tools.broadrun import BroadRuns
 from karox6.tools.files import FileTracker
 from karox6.tools.jobs import JobManager
-from karox6.tools.registry import build_tools, tool_specs
+from karox6.tools.registry import build_tools
 from karox6.tools.shell import ShellInfo, detect_shell
 
 if TYPE_CHECKING:
@@ -718,11 +719,12 @@ class Session:
     def _request(self, *, allow_tools: bool = True) -> ModelRequest:
         messages = self._wire(self.messages)
         effort = self._effort or self.config.reasoning_effort
+        tools = self.tools if allow_tools else []
         return ModelRequest(
             model=self.config.model,
             system=self.system_prompt,
             messages=messages,
-            tools=tool_specs(self.tools) if allow_tools else [],
+            tools=[ToolSpec(t.name, t.description, t.parameters) for t in tools],
             max_output_tokens=self.config.max_output_tokens,
             temperature=self.config.temperature,
             reasoning_effort=effort,
