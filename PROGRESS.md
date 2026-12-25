@@ -2847,3 +2847,7 @@ By the rule of D-021 (no measurable gain: removed), with what decided it:
 - All of that is `--fresh-read --fresh-look`: when the agent first says it is done it has used 0.90 of the time of Claude Code. The stage after it changes no check, no looks (7.2 before and after,
   blind) and mends less than one fault a page. It was made and tuned while the thinking was lost. Both options stay off. A duel without them runs (bench `data/prereg/plain1.md`).
 - Looked at and dropped: a read with less effort (`low` names half of the faults, `medium` thinks more than `high`). Kept: the second look (8 of 11 repairs had broken something in sight).
+
+## A page wider than its picture (2026-12-25, dev42)
+- The first invoice of the bench run plain1: KaroX took a picture at 375 px, the table stood out to 488 px, the picture ended at the window and nothing said so. `page_screenshot` told only the height.
+  Now it tells the width, too. On twenty pictures of finished pages it speaks up once, there. Rare (2 pages of all desktop runs), but it costs nothing and no model.

@@ -13,6 +13,7 @@
 - In a workspace that is a folder inside a repository, changed files were looked up under wrong names.
 - `edit`: a match that ignores indentation no longer mixes tabs and spaces, and blank lines at the ends of the replaced text stay as asked. `read` of several files shows their pictures. `grep` for literal text with spaces works with older ripgrep versions.
 - The end of a background job whose shell had left earlier was not reported once its output had been looked at.
+- `page_screenshot` says when the page is wider than the window: the picture ends at the window, so a page that scrolls sideways on a phone looked fine in it.
 - Browser: a screenshot of an element below the visible part showed another place of the page; a dialog opened by a script or before a screenshot no longer blocks the call; a browser that fails to start is not left running; `open` takes `localhost:3000` and keeps `?query` of a file address.
 - Desktop: a purchase is asked about once per action; the time limit no longer counts the time the user takes to answer; an action that closes the window is no error; a click in a list row presses the button in it.
 - Sessions: a line torn by a crash costs only itself; a picture attached after a compaction could overwrite an earlier one; tool results are placed right after their calls; `compact_at_tokens` no longer exceeds what the model takes; `/resume` names forks and sessions that began with a picture.

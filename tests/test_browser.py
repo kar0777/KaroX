@@ -258,6 +258,33 @@ def test_a_picture_that_ends_before_the_page_says_so(monkeypatch, tmp_path):
     assert "px high" not in said[1480] + said[1500]
 
 
+def test_a_page_wider_than_the_picture_says_so(monkeypatch, tmp_path):
+    monkeypatch.delenv("KAROX_BROWSER", raising=False)
+    found = browser.find_browser()
+    if found is None:
+        pytest.skip("no Chromium-family browser installed")
+    wide = "<!doctype html><body style='margin:0'><div style='{}width:488px;height:900px'>x</div>"
+    (tmp_path / "wide.html").write_text(wide.format(""), encoding="utf-8")
+    boxed = wide.format("").replace("<div", "<main style='overflow:auto'><div") + "</main>"
+    (tmp_path / "boxed.html").write_text(boxed, encoding="utf-8")
+    tool = browser.PageScreenshotTool(found)
+    said = {}
+    for name, more in (
+        ("wide", {"width": 375}),
+        ("wide", {"width": 500}),
+        ("wide", {"width": 375, "region": [0, 0, 100, 100]}),
+        ("boxed", {"width": 375}),
+    ):
+        args = {"target": f"{name}.html", "wait_ms": 0, **more}
+        result = asyncio.run(tool.run(args, _ctx(tmp_path)))
+        assert not result.is_error, result.content
+        said[name, more["width"], "region" in more] = result.content
+    for region in (False, True):
+        assert "488 px wide in a window of 375 px" in said["wide", 375, region]
+    # wide enough, or a box of its own that scrolls: nothing to say
+    assert "px wide" not in said["wide", 500, False] + said["boxed", 375, False]
+
+
 def test_a_part_of_the_page_is_shown_enlarged(monkeypatch, tmp_path):
     monkeypatch.delenv("KAROX_BROWSER", raising=False)
     found = browser.find_browser()

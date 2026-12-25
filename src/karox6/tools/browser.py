@@ -210,7 +210,7 @@ class PageScreenshotTool:
         whether a script of the page broke off with an error."""
         async with self._lock_():
             _code, log, taken = await _shots(self.browser, page.resolve().as_uri(), shots, wait)
-        pictures = [data for data, _height in taken] if len(taken) == len(shots) else []
+        pictures = [data for data, _size in taken] if len(taken) == len(shots) else []
         return pictures, "Uncaught" in log
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
@@ -292,7 +292,7 @@ class PageScreenshotTool:
         if not taken:
             tail = " ".join(log.strip().splitlines()[-3:])[:400]
             return ToolResult(f"Error: no screenshot (browser exit {code}). {tail}", is_error=True)
-        data, page_height = taken[0]
+        data, (page_width, page_height) = taken[0]
         theme = ", system set to dark" if shot.dark else ""
         lines = [f"Screenshot of {shown} ({width}x{height}{theme}, {wait} ms after it loaded)."]
         if shot.region:
@@ -307,6 +307,11 @@ class PageScreenshotTool:
             lines.append(
                 f"The page is {page_height} px high: the {page_height - height} px below the "
                 f"picture are not in it. Look at them too{more}."
+            )
+        if page_width > width + 1:  # the picture ends at the window and shows nothing of it
+            lines.append(
+                f"The page is {page_width} px wide in a window of {width} px: it scrolls "
+                f"sideways, and the {page_width - width} px on the right are out of sight."
             )
         if messages:
             lines.append(f"Console ({len(messages)} message(s)):")
@@ -357,10 +362,10 @@ def _clamp(value: Any, default: int, low: int, high: int) -> int:
 
 async def _shots(
     browser: str, url: str, shots: list[Shot], wait: int
-) -> tuple[int | None, str, list[tuple[bytes, int]]]:
+) -> tuple[int | None, str, list[tuple[bytes, tuple[int, int]]]]:
     """Run the browser once for all shots: its exit code (None: the time limit), its log
-    and the pictures with the height of the whole page."""
-    taken: list[tuple[bytes, int]] = []
+    and the pictures with the width and height of the whole page."""
+    taken: list[tuple[bytes, tuple[int, int]]] = []
     folder = Path(tempfile.mkdtemp(prefix="karox-shot-"))
     try:
         argv = [
@@ -407,19 +412,23 @@ def _scale(region: tuple[float, float, float, float]) -> float:
     return round(max(1.0, min(4.0, 1000 / max(region[2], region[3]))), 1)
 
 
-async def _page_height(send: Callable[..., Awaitable[dict[str, Any]]]) -> int:
+async def _page_size(send: Callable[..., Awaitable[dict[str, Any]]]) -> tuple[int, int]:
     with contextlib.suppress(CDPError, ValueError, TypeError):
-        sizes = await send("Page.getLayoutMetrics")
-        return int(sizes.get("cssContentSize", {}).get("height") or 0)
-    return 0
+        size = (await send("Page.getLayoutMetrics")).get("cssContentSize", {})
+        return int(size.get("width") or 0), int(size.get("height") or 0)
+    return 0, 0
 
 
 async def _capture(
-    folder: Path, url: str, shots: list[Shot], wait: int, taken: list[tuple[bytes, int]]
+    folder: Path,
+    url: str,
+    shots: list[Shot],
+    wait: int,
+    taken: list[tuple[bytes, tuple[int, int]]],
 ) -> None:
     """For each shot open ``url`` in a viewport of exactly the asked size, let it run
-    ``wait`` ms after it has loaded and put the picture into ``taken`` with the height of
-    the whole page (0: not known).
+    ``wait`` ms after it has loaded and put the picture into ``taken`` with the width and
+    height of the whole page (0: not known).
 
     Chromium's own ``--screenshot`` gives the page a viewport smaller by the window's
     frame (1264x705 for 1280x800) and stretches it right before the shot, too late for a
@@ -474,7 +483,8 @@ async def _capture(
             while loaded.is_set() and time.monotonic() < end:  # a reload: wait anew
                 loaded.clear()
                 await run_for(wait / 1000)
-            height = await _page_height(send)
+            size = await _page_size(send)
+            height = size[1]
             if shot.whole and height > shot.height:
                 await view(shot.width, min(height, MAX_SIDE))
                 await run_for(0.3)  # the page lays itself out in the new window
@@ -485,7 +495,7 @@ async def _capture(
                 options["clip"] = {**clip, "scale": _scale(shot.region)}
                 options["captureBeyondViewport"] = True
             picture = await send("Page.captureScreenshot", **options)
-            taken.append((base64.b64decode(picture["data"]), height))
+            taken.append((base64.b64decode(picture["data"]), size))
         with contextlib.suppress(CDPError):
             await cdp.send("Browser.close", timeout=5.0)
     finally:
