@@ -2851,3 +2851,17 @@ By the rule of D-021 (no measurable gain: removed), with what decided it:
 ## A page wider than its picture (2026-12-25, dev42)
 - The first invoice of the bench run plain1: KaroX took a picture at 375 px, the table stood out to 488 px, the picture ended at the window and nothing said so. `page_screenshot` told only the height.
   Now it tells the width, too. On twenty pictures of finished pages it speaks up once, there. Rare (2 pages of all desktop runs), but it costs nothing and no model.
+
+## plain1 measured (2026-12-25)
+- dev41 with only `--final-check` against Claude Code, 24 pages, free GLM, thinking seen 1.0 and more: time 0.85 (0.95 on the five tasks without solitaire), looks 7.3 against 7.0, checks 173 against
+  179 of 186. By the rule BEHIND, because of the checks. The failed checks of both sides were gone through by hand; all are real. Most of KaroX's
+  faults show up the first time somebody works with the page (a cell that stays blank, a focus that stays in the formula bar, a scroll at 375 px).
+
+## Page tests (2026-12-25, `browser action=test`, `--page-tests`, off; dev43 to dev45, branch finalcheck)
+- The agent writes one file of short tests of its page (Playwright's names: `test`, `expect`, `page`, `locator`), the browser tool runs them, three at a time, each in a fresh browser context with a
+  real mouse and keys, and keeps the file: `action=test` alone runs it again after a change. Nothing to install: it is KaroX's own Chrome driver (`browser/page_tests.py`). Local pages only.
+- Free probe before it was built (GLM writes tests for finished pages with known faults): 8 of 12 faults caught, about 120 s to write, 5-19 s a run; about half of the failing tests are wrong
+  themselves. Tests written before the page gave more false alarms.
+- First two pages on the bench (dev44): sheet 22 of 22 (dev41: 19 and 20), kanban 21 of 21 in 395 s. On the sheet about 4 minutes went into finding where the page broke as it opened, because the tool
+  gave the error without its place. dev45 gives the place ("at fn file:line"), returns `console.log`, says once that no test ran, and a trial with fewer tests leaves the kept file alone.
+- Measured in bench `data/prereg/pt1.md` (18 pages). The option stays off until then.
