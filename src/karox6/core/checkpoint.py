@@ -24,8 +24,7 @@ import subprocess
 import threading
 from pathlib import Path
 
-FIRST_SNAPSHOT_TIMEOUT_S = 60.0  # the first one reads every file
-SNAPSHOT_TIMEOUT_S = 20.0
+SNAPSHOT_TIMEOUT_S = 60.0  # the first one reads every file, the others need a busy computer
 _EXCLUDE = """\
 # KaroX snapshots leave these out (dependencies and caches are not the agent's work).
 node_modules/
@@ -87,10 +86,9 @@ class Checkpoints:
             return None
         with self._lock:
             try:
-                fresh = self._prepare()
-                limit = FIRST_SNAPSHOT_TIMEOUT_S if fresh else SNAPSHOT_TIMEOUT_S
-                self._git("add", "-A", "--", ".", timeout=limit)
-                return self._git("write-tree", timeout=limit).strip()
+                self._prepare()
+                self._git("add", "-A", "--", ".", timeout=SNAPSHOT_TIMEOUT_S)
+                return self._git("write-tree", timeout=SNAPSHOT_TIMEOUT_S).strip()
             except subprocess.TimeoutExpired:
                 self.disabled = "recording the project took too long"
             except (OSError, CheckpointError) as exc:
@@ -154,10 +152,10 @@ class Checkpoints:
 
     # -- git ----------------------------------------------------------------------------
 
-    def _prepare(self) -> bool:
-        """Create the private store on first use; True when it was just created."""
+    def _prepare(self) -> None:
+        """Create the private store on first use."""
         if (self.git_dir / "HEAD").is_file():
-            return False
+            return
         self.git_dir.mkdir(parents=True, exist_ok=True)
         self._git("init", "--quiet", timeout=30)
         for name, value in _CONFIG:
@@ -167,7 +165,6 @@ class Checkpoints:
         (info / "exclude").write_text(_EXCLUDE, encoding="utf-8", newline="\n")
         (info / "attributes").write_text(_ATTRIBUTES, encoding="utf-8", newline="\n")
         (self.git_dir / "workspace").write_text(str(self.workspace), encoding="utf-8")
-        return True
 
     def _git(self, *args: str, timeout: float, stdin: bytes | None = None) -> str:
         env = {

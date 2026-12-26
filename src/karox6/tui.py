@@ -493,13 +493,15 @@ class _TurnRecord:
 
     prompt: str
     anchor: Any  # the conversation's last message before the turn (None: it was empty)
-    before: str | None  # workspace snapshot before the turn (None: not recorded)
-    after: asyncio.Future[str | None] | None  # and after it (taken in the background)
+    # workspace snapshots, taken in the background (None: not recorded)
+    before: asyncio.Future[str | None] | None
+    after: asyncio.Future[str | None] | None
     session_id: str
 
 
 UNDO_DEPTH = 50  # turns /undo can step back through
 SNAPSHOT_WAIT_S = 5.0  # a turn waits this long for its "before" snapshot, then starts
+SNAPSHOT_CHANGE_WAIT_S = 30.0  # and its first change of a file this long for the same
 SNAPSHOT_AFTER_WAIT_S = 3.0  # and this long, when it ends, for the snapshot of its result
 JOB_GRACE_S = 1.5  # a quit waits this long for background work (an update, the bridge)
 
@@ -616,7 +618,8 @@ class ChatApp:
         self._model_notes: dict[str, str] = {}  # model -> "1M · pictures" (from the list)
         self._checkpoints: Checkpoints | None = None
         self._turns: list[_TurnRecord] = []  # what /undo can take back, oldest first
-        self._first_snapshot: str | None = None  # the workspace before this session's work
+        # the workspace before this session's work
+        self._first_snapshot: asyncio.Future[str | None] | None = None
         self._undone: list[tuple[_TurnRecord, list[Message]]] = []  # what /redo can put back
         self._pending_images: list[Path] = []  # pictures waiting for the next message
         self._next_images: list[Path] | None = None  # set: a sent message's own pictures
@@ -1155,32 +1158,49 @@ class ChatApp:
             self._checkpoints = Checkpoints(self.config.home, Path(self.config.workspace))
         return self._checkpoints
 
-    async def _snapshot(self, wait: float | None = None) -> str | None:
-        """The workspace recorded now; None when snapshots are off or unavailable, or
-        when ``wait`` seconds were not enough (a first snapshot of a huge project): the
-        recording then goes on in its thread and the next one is quick."""
+    async def _snapshot(self, last: asyncio.Future[str | None] | None = None) -> str | None:
+        """The workspace recorded now, once ``last`` is done; None when snapshots are off or
+        unavailable."""
         if not self.snapshots:
             return None
-        task = asyncio.ensure_future(asyncio.to_thread(self._store().snapshot))
-        if wait is None:
-            return await task
-        try:
-            return await asyncio.wait_for(asyncio.shield(task), wait)
-        except TimeoutError:
-            return None
+        if last is not None:
+            await asyncio.wait({last})
+        return await asyncio.to_thread(self._store().snapshot)
 
     async def _record_start(self, prompt: str) -> _TurnRecord:
+        """Begin the snapshot before the turn. A slow one (a huge project, a busy computer)
+        goes on beside the first request to the model; the first change waits for it."""
         messages = self.session.messages
-        before = await self._snapshot(SNAPSHOT_WAIT_S)
-        if self._first_snapshot is None:
-            self._first_snapshot = before
-        return _TurnRecord(
+        record = _TurnRecord(
             prompt=prompt,
             anchor=messages[-1] if messages else None,
-            before=before,
+            before=None,
             after=None,
             session_id=self.session.session_id,
         )
+        if self.snapshots and not self._store().disabled:
+            last = self._turns[-1].after if self._turns else None
+            record.before = asyncio.ensure_future(self._snapshot(last))
+            if self._first_snapshot is None:
+                self._first_snapshot = record.before
+            await asyncio.wait({record.before}, timeout=SNAPSHOT_WAIT_S)
+            self.session.before_change = lambda: self._before_known(record)
+        return record
+
+    async def _before_known(self, record: _TurnRecord) -> None:
+        """The turn is about to change files: from here on its first snapshot would be wrong."""
+        before = record.before
+        if before is None:
+            return
+        await asyncio.wait({before}, timeout=SNAPSHOT_CHANGE_WAIT_S)
+        if before.done() and before.result() is not None:
+            return
+        record.before = None
+        if self._first_snapshot is before:
+            self._first_snapshot = None
+        why = self._store().disabled or "recording the project takes too long"
+        text = f"/undo will not bring back the files of this turn ({why})"
+        self.write(self.paint("yellow", f"  {text}") + "\n")
 
     def _record_close(self, record: _TurnRecord) -> None:
         """The turn is over (finished, failed or stopped): it can be undone. The snapshot
@@ -1188,8 +1208,9 @@ class ChatApp:
         self._turns.append(record)
         del self._turns[:-UNDO_DEPTH]
         self._undone.clear()  # a new turn: nothing left to redo
+        self.session.before_change = None
         if record.before is not None:
-            record.after = asyncio.ensure_future(asyncio.to_thread(self._store().snapshot))
+            record.after = asyncio.ensure_future(self._snapshot(record.before))
 
     async def _record_end(self, record: _TurnRecord) -> None:
         """Close the turn's record and wait for the snapshot of its result, so that what
@@ -1280,11 +1301,12 @@ class ChatApp:
 
     async def _move_files(self, record: _TurnRecord, *, back: bool) -> str:
         """Move the turn's files back (undo) or forward (redo); a line for the user."""
+        before = await record.before if record.before is not None else None
         after = await record.after if record.after is not None else None
-        if record.before is None or after is None:
+        if before is None or after is None:
             why = self._store().disabled if self.snapshots else "snapshots are off (--no-undo)"
             return f"files were not recorded ({why or 'no snapshot'}): only the messages moved"
-        source, target = (after, record.before) if back else (record.before, after)
+        source, target = (after, before) if back else (before, after)
         current = await self._snapshot()
         if current is None:
             return f"files left as they are ({self._store().disabled})"
@@ -2487,10 +2509,10 @@ class ChatApp:
         if text is None and self._first_snapshot is not None:
             # no git repository: the session's own snapshots (the ones /undo uses) know
             # what the workspace looked like before this session's first turn
-            now = await self._snapshot()
-            if now is not None:
+            first, now = await self._first_snapshot, await self._snapshot()
+            if first is not None and now is not None:
                 with contextlib.suppress(Exception):
-                    text = await asyncio.to_thread(self._store().diff, self._first_snapshot, now)
+                    text = await asyncio.to_thread(self._store().diff, first, now)
                     untracked = []
         if text is None:
             changed = await asyncio.to_thread(self.session.files.changed_files)

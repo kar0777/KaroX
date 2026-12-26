@@ -6,12 +6,13 @@ import json
 import os
 import shutil
 import struct
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from karox6 import chat_features, cli, clipboard
+from karox6 import chat_features, cli, clipboard, tui
 from karox6.chat_features import (
     McpState,
     closest_command,
@@ -117,6 +118,49 @@ def test_the_model_does_not_see_an_undone_turn(tmp_path):
     )
     assert not (ws / "a.txt").exists()
     assert [m.content for m in provider.requests[-1].messages] == ["something else"]
+
+
+def slow_snapshots(monkeypatch, seconds, patience):
+    """A busy computer: every snapshot takes ``seconds``; ``patience`` is how long the
+    first change of a turn waits for the one before it."""
+    from karox6.core.checkpoint import Checkpoints
+
+    real = Checkpoints.snapshot
+
+    def snapshot(self):
+        time.sleep(seconds)
+        return real(self)
+
+    monkeypatch.setattr(Checkpoints, "snapshot", snapshot)
+    monkeypatch.setattr(tui, "SNAPSHOT_WAIT_S", 0.01)
+    monkeypatch.setattr(tui, "SNAPSHOT_CHANGE_WAIT_S", patience)
+
+
+@needs_git
+def test_the_first_change_waits_for_a_slow_snapshot(tmp_path, monkeypatch):
+    slow_snapshots(monkeypatch, 0.4, 60)
+    turns = [Turn(text="hello"), *write_turn("a.txt", "x\n")]
+    app, _, term, ws = chat(
+        tmp_path, turns, ["hi", "make a.txt", "/undo", "/undo", "/quit"], snapshots=True
+    )
+    assert not (ws / "a.txt").exists()
+    assert "restored 1 file: a.txt" in term.text
+    assert "no files to change" in term.text  # the turn that only answered
+    assert "not recorded" not in term.text
+    assert app.session.before_change is None
+
+
+@needs_git
+def test_a_snapshot_that_comes_too_late_is_said_at_once(tmp_path, monkeypatch):
+    slow_snapshots(monkeypatch, 1.0, 0.01)
+    _, _, term, ws = chat(
+        tmp_path, write_turn("a.txt", "x\n"), ["make a.txt", "/undo", "/quit"], snapshots=True
+    )
+    warning = "/undo will not bring back the files of this turn"
+    assert term.text.count(warning) == 1
+    assert term.text.index(warning) < term.text.index("undid: make a.txt")
+    assert "files were not recorded" in term.text
+    assert (ws / "a.txt").exists()  # never moved to a state nobody recorded
 
 
 @needs_git

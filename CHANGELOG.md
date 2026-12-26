@@ -12,6 +12,7 @@
 
 ### Fixed
 
+- Chat: on a busy computer `/undo` could lose the files of a turn without a word. The first change of a turn now waits (up to 30 seconds) for the snapshot it is undone from; if that is not enough, the chat says so at once.
 - Cost: on models that charge several times more for long prompts (Claude Haiku 5.5: five times over 100,000 tokens) the conversation is shortened before that point. `--compact-at` still sets your own limit; `price_step` in `models.json` names it for other models.
 - Dangerous commands: an escaped quote (`echo "a \"" && rm -rf /`) hid the rest of the line from the check, and so did `bash -c "…" > /dev/sda`. In Git Bash on Windows `rm -rf /tmp/x` was taken for a folder on the current drive and asked about.
 - Hooks: an answer over 10,000 characters was cut and then ignored, so a hook that denied a call did not stop it. A hook that ends the run now also stops the other calls of the same step. PowerShell hooks know `${KAROX_PROJECT_DIR}`; a plugin that brings only hooks installs.

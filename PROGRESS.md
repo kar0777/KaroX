@@ -2908,3 +2908,7 @@ By the rule of D-021 (no measurable gain: removed), with what decided it:
   sessions of the Haiku duels went over 100,000 tokens; they would cost 1.6 to 4.5 times less ($0.51 to $0.11-0.12 for the longest) and no request would cross the step. Not measured: what the
   summary does to the solve. The bench calls the model by an alias, so a bench run needs `--compact-at 90000`.
 - Blind review of the 41 pairs both solve (Gemini Neon): KaroX +0.61 [+0.05, +1.17], all of it from tests (41 of 41 patches against 24); where both add tests 0.00.
+- dev50: `/undo` on a busy computer. The snapshot before a turn was given up after 5 s and a later one after 20 s; `/undo` then
+  moved only the messages, and said so only when it was used (seen as three false test failures under load). Now the first tool
+  that may change files waits for the snapshot (30 s at most), and a snapshot that comes too late is said at once. A snapshot
+  takes 0.1 s here, the first one 0.4-1.4 s, so a normal computer waits for nothing.

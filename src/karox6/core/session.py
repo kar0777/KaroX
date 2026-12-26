@@ -17,7 +17,7 @@ import json
 import shutil
 import time
 import uuid
-from collections.abc import AsyncGenerator, Callable, Coroutine
+from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -211,6 +211,8 @@ class Session:
         self._original: Baseline | None = None  # the code before this session (final_check)
         self._snapshotting: Snapshotting | None = None  # while it is being recorded
         self._broad_runs: BroadRuns | None = None
+        # awaited once, before the first tool that may change a file (the chat's /undo)
+        self.before_change: Callable[[], Awaitable[None]] | None = None
         self.guard = LoopGuard(hard_stop=config.loop_hard_stop)
         self.approver = approver
         append = config.system_append
@@ -967,6 +969,9 @@ class Session:
                         if self._snapshotting is not None and not tool.read_only:
                             self._original = ctx.original = await self._snapshotting.result()
                             self._snapshotting = None
+                        if self.before_change is not None and not tool.read_only:
+                            await self.before_change()
+                            self.before_change = None
                         result = await tool.run(args, ctx)
                         result = await self._post_tool_hook(tool.name, args, result, emit)
                     if notes:
