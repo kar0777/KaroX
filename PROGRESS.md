@@ -2904,3 +2904,7 @@ By the rule of D-021 (no measurable gain: removed), with what decided it:
   tasks it finishes within 120 s the time is level (0.94 [0.78, 1.13]).
 - Hole found: KaroX does not know that a prompt over 100,000 tokens costs five times as much on Haiku 5.5. One session grew to 184,000 and made the total dearer than Claude Code's
   ($1.30 against $1.04) though the typical task is cheaper (0.83). Next: compaction below a model's price step, proven on recorded sessions first.
+- dev49: the conversation is shortened at 90 % of a model's price step (`ModelInfo.price_step`, known for Haiku 5.5; `--compact-at` wins). Replayed on the recorded sessions, $0: 3 of 314 KaroX
+  sessions of the Haiku duels went over 100,000 tokens; they would cost 1.6 to 4.5 times less ($0.51 to $0.11-0.12 for the longest) and no request would cross the step. Not measured: what the
+  summary does to the solve. The bench calls the model by an alias, so a bench run needs `--compact-at 90000`.
+- Blind review of the 41 pairs both solve (Gemini Neon): KaroX +0.61 [+0.05, +1.17], all of it from tests (41 of 41 patches against 24); where both add tests 0.00.

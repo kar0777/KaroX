@@ -1714,7 +1714,12 @@ class Session:
         return min(known) if known else None
 
     def _threshold(self) -> int:
-        return self.config.compaction_threshold(self.window_hint())
+        limit = self.config.compaction_threshold(self.window_hint())
+        step = self.model().price_step
+        if step and self.config.compact_at_tokens is None:
+            # Room for what one turn adds (at most 11k tokens in the recorded long sessions).
+            limit = min(limit, int(step * 0.9))
+        return limit
 
     async def _recover_overflow(self, emit: Callable[[ev.Event], None]) -> bool:
         """After a context-window error: learn the smaller window, prune every big tool

@@ -12,6 +12,7 @@
 
 ### Fixed
 
+- Cost: on models that charge several times more for long prompts (Claude Haiku 5.5: five times over 100,000 tokens) the conversation is shortened before that point. `--compact-at` still sets your own limit; `price_step` in `models.json` names it for other models.
 - Dangerous commands: an escaped quote (`echo "a \"" && rm -rf /`) hid the rest of the line from the check, and so did `bash -c "…" > /dev/sda`. In Git Bash on Windows `rm -rf /tmp/x` was taken for a folder on the current drive and asked about.
 - Hooks: an answer over 10,000 characters was cut and then ignored, so a hook that denied a call did not stop it. A hook that ends the run now also stops the other calls of the same step. PowerShell hooks know `${KAROX_PROJECT_DIR}`; a plugin that brings only hooks installs.
 - In a workspace that is a folder inside a repository, changed files were looked up under wrong names.

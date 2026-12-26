@@ -222,3 +222,26 @@ def test_a_refusal_is_learned_for_the_server_that_said_it(tmp_path):
     assert model_info("m-flash", tmp_path).vision is None
     remember(tmp_path, "m-old", vision=False)  # older KaroX: no server, any route
     assert model_info("m-old", tmp_path, vendor).vision is False
+
+
+def test_a_conversation_is_shortened_below_the_models_price_step(tmp_path):
+    """Haiku 5.5 costs five times as much per token once a prompt is over 100,000 tokens."""
+
+    def threshold(model, **config):
+        cfg = SessionConfig(model=model, workspace=tmp_path, home=tmp_path / "home", **config)
+        return Session(cfg, ScriptedProvider([]))._threshold()
+
+    for name in ("claude-haiku-5-5", "anthropic/claude-haiku-5.5"):
+        assert model_info(name).price_step == 100_000
+        assert threshold(name) == 90_000
+    assert threshold("claude-sonnet-5-6") == 320_000
+    assert threshold("claude-haiku-4-5") < 160_000  # no step: its window decides
+    assert threshold("claude-haiku-5-5", context_window=64_000) < 60_000  # the smaller limit
+    assert threshold("claude-haiku-5-5", compact_at_tokens=200_000) == 200_000  # asked for
+
+    (tmp_path / "home").mkdir(exist_ok=True)
+    (tmp_path / "home" / "models.json").write_text(
+        json.dumps({"models": {"my-model": {"price_step": 200_000}, "other": {"price_step": 0}}})
+    )
+    assert threshold("my-model") == 180_000
+    assert threshold("other") == 320_000

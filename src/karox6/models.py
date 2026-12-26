@@ -7,7 +7,8 @@ Four sources, the first that has a field wins:
        {"models": {"zai-org/GLM-5.3-Flash": {"vision": false, "context_window": 200000},
                    "my-local-*": {"vision": true}}}
 
-   Keys are model names or ``fnmatch`` patterns (case-insensitive).
+   Keys are model names or ``fnmatch`` patterns (case-insensitive). ``price_step`` is the
+   prompt length from which every token costs more: the conversation is shortened before.
 2. What a session learned and saved there under ``"learned"`` (a provider that answered
    "this model does not support images" -> ``{"vision": false}``).
 3. What the provider's model list said, saved there under ``"provider"`` per server
@@ -41,6 +42,7 @@ FILE_NAME = "models.json"
 class ModelInfo:
     vision: bool | None = None  # accepts image input
     context_window: int | None = None  # tokens the model accepts (None: unknown)
+    price_step: int | None = None  # every token of a longer prompt costs several times more
     source: str = "unknown"  # user | learned | provider | catalog | built-in
 
     def describe(self) -> str:
@@ -65,6 +67,8 @@ _BUILTIN: tuple[tuple[str, dict[str, Any]], ...] = (
         r"claude-(?:3|3-\d)-|claude-(?:opus|sonnet|haiku)-4(?:-[0-5])?(?:$|-\d{6,}|-latest)",
         {"vision": True, "context_window": 200_000},
     ),
+    # $0.10 / $0.50 per 1M up to 100k tokens of prompt, $0.50 / $2.50 beyond.
+    (r"^claude-haiku-5[.-]5", {"price_step": 100_000}),
     (r"claude-", {"vision": True}),
     (r"(?:^|[-_/])(?:fable|mythos)", {"vision": True}),
     (r"^(?:gpt-4o|gpt-4\.1|gpt-4\.5|gpt-5|gpt-6|o3|o4|chatgpt-4o)", {"vision": True}),
@@ -132,9 +136,10 @@ def _clean(facts: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     if isinstance(facts.get("vision"), bool):
         out["vision"] = facts["vision"]
-    window = facts.get("context_window")
-    if isinstance(window, int) and not isinstance(window, bool) and window > 0:
-        out["context_window"] = window
+    for key in ("context_window", "price_step"):
+        tokens = facts.get(key)
+        if isinstance(tokens, int) and not isinstance(tokens, bool) and tokens > 0:
+            out[key] = tokens
     return out
 
 
