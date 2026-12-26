@@ -185,7 +185,7 @@ def test_first_frame_alternate_screen_and_clean_exit(launch: Launcher) -> None:
     screen = t.lines()
     assert screen[0].startswith("╭─ KaroX ")
     assert "fake · openai-chat" in screen[1]
-    assert screen[-1].strip().startswith("fake · ws (main)")
+    assert screen[-1].strip().startswith("fake · effort default · ws (main)")
     assert screen[-1].rstrip().endswith("ctx ▱▱▱▱▱ 0% · approvals ask")
     assert typed(t) == ["›"]
     assert screen[-4].startswith("╭─")
@@ -631,6 +631,26 @@ def test_a_message_typed_while_the_agent_works_waits_its_turn(launch: Launcher) 
     assert "queued" not in activity(t)
 
 
+def test_effort_and_status_answer_while_the_answer_is_being_written(launch: Launcher) -> None:
+    words = "".join(f"word{i} " + ("\n" if i % 8 == 7 else "") for i in range(160))
+    chat = launch.start([Reply(text=words, chunk_size=6, chunk_delay=0.04)])
+    t = chat.term
+    # the test model's level is not known; the very first frame comes before the chat
+    t.wait(lambda _s: " · effort default · " in status(t))
+    t.line("write")
+    t.wait("word9")
+    t.line("/effort high")
+    t.wait("reasoning effort: high")
+    t.wait(lambda _s: " · effort high · " in status(t))
+    t.line("/status")
+    t.wait("dangerous  ask")
+    assert "esc stop" in activity(t)  # the turn still runs
+    assert "queued" not in activity(t)
+    t.wait(lambda _s: chat.idle(), 40)
+    assert "word159" in t.text()
+    assert "stopped" not in t.text()
+
+
 def test_alt_enter_while_the_agent_works_is_a_newline_not_a_stop(launch: Launcher) -> None:
     replies = [
         Reply(text="slow " * 60, chunk_size=10, chunk_delay=0.05),
@@ -937,7 +957,11 @@ def test_activity_line_and_keys_follow_the_turn(launch: Launcher) -> None:
     t.wait(lambda _s: "esc stop" in activity(t))
     line = activity(t)
     assert re.search(r"^ \S \S.* +\d+\.\ds · esc stop$", line.rstrip())  # spinner, phase
-    assert t.lines()[-2].rstrip().endswith(" enter queue a message · ctrl+o tool output ─╯")
+    assert (
+        t.lines()[-2]
+        .rstrip()
+        .endswith(" enter queue a message · / commands · ctrl+o tool output ─╯")
+    )
     t.wait(lambda _s: chat.idle(), 40)
     assert not activity(t).strip()
     assert "enter send" in t.lines()[-2]

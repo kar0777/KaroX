@@ -182,7 +182,9 @@ Esc or Ctrl+C stops the running turn and keeps the session. Enter sends; Alt+Ent
 or a trailing `\` start a new line. `@path` attaches a file, `@shot.png` (or a dragged
 picture's path) attaches a picture. Tab completes commands and paths, Ctrl+R searches the
 input history, PgUp/PgDn and the mouse wheel scroll. A message sent while the agent works
-waits its turn.
+waits its turn. Commands that only show or set something (`/effort`, `/status`, `/cost`, `/diff`,
+`/approve`, `/reasoning`, `/skills`, `/sessions`, `/mcp`, `/copy`, `/help`) answer at once; the
+others wait too. The status bar shows the effort in use when there is room for it.
 
 `/undo` records the project around each turn in a private git store under
 `<home>/snapshots`; your own repository, index and stash are never touched, ignored files

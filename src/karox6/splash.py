@@ -91,6 +91,7 @@ def first_frame(
     rows: int,
     columns: int,
     effort: str = "",
+    effort_default: str = "",
     theme: Theme | None = None,
     legacy_glyphs: bool = False,
 ) -> str | None:
@@ -121,6 +122,7 @@ def first_frame(
         context_window=context_window,
         context_pct=0,
         effort=effort,
+        effort_default=effort_default,
     )
     left, right = box_sides(glyph)
     inner = columns - len(left) - len(right) - len(glyph["prompt"])
@@ -156,6 +158,7 @@ def show(
     approval_mode: str,
     context_window: int,
     effort: str = "",
+    effort_default: str = "",
     stream: TextIO | None = None,
     theme: Theme | None = None,
     legacy_glyphs: bool = False,
@@ -184,6 +187,7 @@ def show(
         rows=size.lines,
         columns=columns,
         effort=effort,
+        effort_default=effort_default,
         theme=theme,
         legacy_glyphs=legacy_glyphs,
     )

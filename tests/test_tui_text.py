@@ -127,6 +127,22 @@ def test_status_bar_keeps_the_effort_while_the_model_shrinks():
     assert " · high" not in bar(80, model=model)  # provider default takes no space
 
 
+def test_status_bar_names_the_effort_when_there_is_room():
+    # chosen by the user: with its name where it fits, and never dropped
+    assert " · effort high · project" in bar(120, effort="high")
+    assert " · high" in bar(45, effort="high")
+    # the model's own level (nothing chosen): shown too, but the first to go
+    assert " · effort medium · project" in bar(120, effort_default="medium")
+    assert "medium" not in bar(45, effort_default="medium")
+    assert "effort high" in bar(120, effort="high", effort_default="medium")
+    # no level known for the model: only where everything fits
+    assert " · effort default · project" in bar(120, effort_default="default")
+    assert "default" not in bar(72, effort_default="default", turn_s=12.3, cost_usd=0.04)
+    for width in (200, 120, 80, 60, 45, 30, 22):
+        for level in ("medium", "default"):
+            assert cell_width(bar(width, effort_default=level)) == width
+
+
 def test_status_bar_gauge_update_and_roles():
     fragments = status_bar_fragments(snapshot(approval_mode="deny"), GLYPH, 100)
     assert ("error", "deny") in fragments

@@ -44,6 +44,7 @@ class StatusSnapshot:
     turn_s: float | None = None  # the running or the last turn (None: none yet)
     update: str = ""
     effort: str = ""  # explicit reasoning effort (empty: the provider default)
+    effort_default: str = ""  # that default ("default": KaroX does not know which it is)
 
 
 class Palette:
@@ -361,8 +362,8 @@ def status_bar_fragments(
     and its effort, project (branch) and a newer version on the left; context fill, cost,
     the turn's time and the approval mode on the right. On a narrow terminal the least
     telling parts go first (cost, time, the branch, the project, the fill gauge, the
-    context), then the model name is cut: the effort, the model and the approval mode
-    always stay."""
+    context), then the model name is cut: the model, an effort you chose and the approval
+    mode always stay. Level -1 also has the word "effort"."""
     dot = glyph["dot"]
     model = _plain_text(snap.model) or "setup"
     effort = _plain_text(snap.effort)
@@ -379,8 +380,12 @@ def status_bar_fragments(
 
     def build(level: int, clip: int = 0) -> tuple[Fragments, Fragments]:
         left: Fragments = [("", " "), ("accent+bold", clip_cells(model, clip) if clip else model)]
-        if effort:
+        if level < 0 and (effort or snap.effort_default):
+            left.append(("muted", f"{dot}effort {effort or snap.effort_default}"))
+        elif effort:
             left.append(("muted", f"{dot}{effort}"))
+        elif level < 3 and snap.effort_default not in ("", "default"):
+            left.append(("muted", f"{dot}{snap.effort_default}"))
         if level < 4 and project:
             shown = f"{project} ({branch})" if level < 3 and branch else project
             left.append(("muted", f"{dot}{shown}"))
@@ -406,7 +411,7 @@ def status_bar_fragments(
 
     left: Fragments = []
     right: Fragments = []
-    for level in range(7):
+    for level in range(-1, 7):
         left, right = build(level)
         if cells(left) + cells(right) + 1 <= width:
             break
@@ -421,7 +426,7 @@ def status_bar_fragments(
 def key_hints(mode: str) -> list[tuple[str, str]]:
     """The keys worth knowing right now, for the frame of the input box."""
     if mode == "running":  # "esc stop" is on the activity line right above
-        return [("enter", "queue a message"), ("ctrl+o", "tool output")]
+        return [("enter", "queue a message"), ("/", "commands"), ("ctrl+o", "tool output")]
     if mode == "question":
         return [("enter", "answer"), ("esc", "cancel")]
     if mode == "secret":

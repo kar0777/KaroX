@@ -640,6 +640,13 @@ def resolve_effort(
     return _canonical_effort(effort, provider_name, model, rules, base_url)
 
 
+def default_effort(model: str, base_url: str | None = None) -> str:
+    """The level a model uses when a request names none; ``default`` where KaroX does not
+    know it, empty without a model."""
+    family = family_for_model(model, base_url) if model else None
+    return (family.default if family is not None else None) or ("default" if model else "")
+
+
 def builtin_wire_effort(value: str | None, model: str, base_url: str | None = None) -> str | None:
     """Map a universal value through the built-in table for direct adapter use.
 

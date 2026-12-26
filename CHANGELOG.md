@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- Chat: `/effort`, `/status`, `/cost`, `/diff`, `/approve`, `/reasoning`, `/skills`, `/sessions`, `/mcp`, `/copy` and `/help` answer at once while the agent works; before, every command waited for the end of the turn. Tab completes commands then too, and Esc on an open command menu closes the menu instead of stopping the turn.
+- Chat: the status bar shows the effort in use, also when it is the model's own default.
+
 ## [6.0.0b8] - 2026-12-26
 
 ### Added

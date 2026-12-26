@@ -1567,6 +1567,91 @@ def test_type_ahead_keeps_alt_enter_and_each_message_its_own_pictures(
     run_timed(go())
 
 
+def test_commands_that_only_look_or_set_answer_while_the_turn_runs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from karox6 import clipboard
+
+    monkeypatch.setattr(clipboard, "grab_text", lambda: None)
+    monkeypatch.setattr(clipboard, "grab_image", _png)
+
+    async def go() -> None:
+        started, release = asyncio.Event(), asyncio.Event()
+
+        class GatedTool:
+            name, description, parameters, read_only = "wait", "gated tool", {}, True
+
+            async def run(self, args: dict[str, object], ctx: object) -> ToolResult:
+                started.set()
+                await release.wait()
+                return ToolResult("released")
+
+        with create_pipe_input() as keys:
+            ui = FullScreenTui(
+                workspace=tmp_path / "ws",
+                home=tmp_path / "home",
+                input=keys,
+                output=ScreenOutput(),
+                complete_in_thread=False,
+            )
+            replies = [Turn(calls=[("wait", {})]), Turn(text="turn over"), Turn(text="bye")]
+            app, provider = make_full_app(tmp_path, replies, ui, extra_tools=[GatedTool()])
+            text = ui.transcript
+            async with ui:
+                running = asyncio.create_task(app.run())
+                await eventually(lambda: ui.mode == "prompt")
+                keys.send_text("go\r")
+                await asyncio.wait_for(started.wait(), 3)
+                await eventually(lambda: ui.mode == "running")
+
+                def send(line: str) -> None:
+                    ui.input_buffer.text = line
+                    ui._submit(None)
+
+                # A picture waiting for the next message is not the command's.
+                keys.send_text("\x16")
+                await eventually(lambda: len(app.pending_images) == 1)
+                send("/effort")
+                await eventually(lambda: "reasoning effort: provider default" in text.plain_text)
+                assert "/effort" in text.plain_text
+                assert len(app.pending_images) == 1
+                send("/effort high")
+                await eventually(lambda: "reasoning effort: high" in text.plain_text)
+                send("/status")
+                await eventually(lambda: "workspace  " in text.plain_text)
+                send("/cost")
+                await eventually(lambda: "requests   1" in text.plain_text)
+                assert ui.mode == "running"
+                assert not ui._queued_inputs
+                assert "turn over" not in text.plain_text
+
+                # What would change the session under the turn waits, as before.
+                send("/new")
+                await asyncio.sleep(0.05)
+                assert len(ui._queued_inputs) == 1
+                assert "new session" not in text.plain_text
+
+                # Esc on an open command menu closes the menu, not the turn.
+                keys.send_text("/sta")
+                await eventually(lambda: ui.input_buffer.complete_state is not None)
+                keys.send_text("\x1b")
+                await eventually(lambda: ui.input_buffer.complete_state is None)
+                assert ui.mode == "running"
+                assert ui.input_buffer.text == "/sta"
+                ui.input_buffer.reset()
+
+                release.set()
+                await eventually(lambda: "new session" in text.plain_text)
+                assert "stopped" not in text.plain_text
+                assert text.plain_text.index("turn over") < text.plain_text.index("new session")
+                # the running turn's next request already had the new level
+                assert [r.reasoning_effort for r in provider.requests] == [None, "high"]
+                keys.send_text("/quit\r")
+                assert await asyncio.wait_for(running, 3) == 0
+
+    run_timed(go())
+
+
 def test_two_quick_enters_and_a_queued_paste_keep_pictures_with_the_right_message(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

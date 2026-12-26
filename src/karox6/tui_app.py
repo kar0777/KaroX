@@ -16,6 +16,7 @@ import time
 from bisect import bisect_right
 from collections import deque
 from collections.abc import AsyncIterator, Callable, Coroutine
+from contextvars import ContextVar
 from pathlib import Path
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, NamedTuple, cast, override
@@ -1145,6 +1146,11 @@ def _running_loop() -> asyncio.AbstractEventLoop | None:
         return None
 
 
+# What a command writes while a turn runs, held until it is done: its lines then stay
+# together however the turn streams beside it.
+_command_output: ContextVar[list[str] | None] = ContextVar("karox_command_output", default=None)
+
+
 class _FullScreenTurnView:
     """Lightweight TurnView binding ChatApp turns to the persistent FullScreenTui."""
 
@@ -1327,6 +1333,7 @@ class FullScreenTui:
         self._notice_timer: asyncio.TimerHandle | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._copy_tasks: set[asyncio.Task[None]] = set()  # a selection copy in flight
+        self._live_commands: set[asyncio.Task[None]] = set()  # answered beside a turn
 
         self._transcript = _TranscriptControl()
         self._transcript.on_copy = self._copy_selection
@@ -1606,6 +1613,10 @@ class FullScreenTui:
             self._app.invalidate()
 
     def write(self, text: str) -> None:
+        held = _command_output.get()
+        if held is not None:
+            held.append(text)
+            return
         self._transcript.append(text)
         self.invalidate()
 
@@ -1650,7 +1661,7 @@ class FullScreenTui:
         if self._notice_timer is not None:
             self._notice_timer.cancel()
             self._notice_timer = None
-        for pending in [*self._paste_tasks, *self._copy_tasks]:
+        for pending in [*self._paste_tasks, *self._copy_tasks, *self._live_commands]:
             pending.cancel()  # the clipboard thread (a daemon) is left to finish alone
         self._fail_pending(EOFError())
         try:
@@ -1861,6 +1872,27 @@ class FullScreenTui:
         self._transcript.scroll_to_bottom()
         # A blank line before and after: the agent's answer starts apart from the question.
         self.write("\n" + "\n".join(rendered) + "\n\n")
+
+    def _run_beside_turn(self, chat: ChatApp, line: str) -> None:
+        """Answer a command that only looks or sets something, without waiting for the
+        turn to end. It runs in a task, so in a context, of its own."""
+
+        async def go() -> None:
+            held: list[str] = []
+            _command_output.set(held)
+            try:
+                await chat.command(line)
+            except Exception as exc:  # said in the chat, never lost in a task
+                held.append(f"{line}: {_plain_text(str(exc))}\n")
+            finally:
+                _command_output.set(None)
+            if not self._closed:
+                self._echo_user_message(line)
+                self.write("".join(held) + "\n")
+
+        task = asyncio.ensure_future(go())
+        self._live_commands.add(task)
+        task.add_done_callback(self._live_commands.discard)
 
     def write_block(self, folded: str, full: str) -> None:
         """Lines that Ctrl+O switches between their short and their full form."""
@@ -2197,7 +2229,11 @@ class FullScreenTui:
 
         @keys.add("escape", eager=True, filter=in_running)
         def _escape_running(event: KeyPressEvent) -> None:
-            if not alt_key(event):
+            if alt_key(event):
+                return
+            if self._input_buffer.complete_state is not None:
+                self._input_buffer.cancel_completion()  # closes the menu, not the turn
+            else:
                 _stop_turn(event)
 
         # -- inline question & secret dialogs --
@@ -2369,7 +2405,7 @@ class FullScreenTui:
             del event
             self._input_buffer.insert_text("\n")
 
-        @keys.add("tab", filter=in_prompt & ~is_searching)
+        @keys.add("tab", filter=in_input & ~is_searching)
         def _tab(event: KeyPressEvent) -> None:
             del event
             buf = self._input_buffer
@@ -2378,7 +2414,7 @@ class FullScreenTui:
             else:
                 buf.start_completion(select_first=True)
 
-        @keys.add("s-tab", filter=in_prompt & ~is_searching)
+        @keys.add("s-tab", filter=in_input & ~is_searching)
         def _shift_tab(event: KeyPressEvent) -> None:
             del event
             buf = self._input_buffer
@@ -2429,6 +2465,10 @@ class FullScreenTui:
         buf.cancel_completion()
         buf.reset()
         self._end_draft()
+        chat = self._chat_app
+        if self._turn_active and chat is not None and chat.runs_now(text):
+            self._run_beside_turn(chat, text.strip())
+            return
         # The draft's pictures go with this line, not with whichever is read next (a
         # second Enter can come before the chat loop has taken the first line).
         images: list[Path] = []

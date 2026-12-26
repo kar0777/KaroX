@@ -37,7 +37,7 @@ from karox6.chat_features import (
 )
 from karox6.core import events as ev
 from karox6.core.digest import brief, clip, explain_error, is_tool_failure, outcome
-from karox6.effort import allowed_text, resolve_effort
+from karox6.effort import allowed_text, default_effort, resolve_effort
 from karox6.tools.jobs import incomplete_utf8_tail
 from karox6.tui_markdown import Markdown
 from karox6.tui_text import (
@@ -116,6 +116,23 @@ _SESSION_COMMANDS = frozenset(
         "/mcp",
         "/paste",
         "/export",
+    )
+)
+# These only look or set something for the next request: the full screen answers them at
+# once while a turn runs. The others change the session or the files and wait for its end.
+LIVE_COMMANDS = frozenset(
+    (
+        "/help",
+        "/status",
+        "/cost",
+        "/diff",
+        "/effort",
+        "/reasoning",
+        "/approve",
+        "/skills",
+        "/sessions",
+        "/mcp",
+        "/copy",
     )
 )
 DIFF_CAP = 40_000
@@ -805,6 +822,7 @@ class ChatApp:
             else self._last_turn_s,
             update=self.update_note,
             effort=cfg.reasoning_effort or "",
+            effort_default=default_effort(cfg.model or "", self._effort_url()),
         )
 
     def exit_summary(self) -> str:
@@ -1668,6 +1686,11 @@ class ChatApp:
 
     # -- commands -------------------------------------------------------------------
 
+    def runs_now(self, line: str) -> bool:
+        """Whether ``line`` is a command that can be answered while a turn runs."""
+        name = line.strip().partition(" ")[0].lower()
+        return name in LIVE_COMMANDS and self._initialize is None and self.adopt_model is None
+
     async def command(self, line: str) -> str | None:
         name, _, rest = line.partition(" ")
         arg = rest.strip()
@@ -1775,8 +1798,7 @@ class ChatApp:
                         self.config.provider_name,
                         self.config.model,
                         self.config.model_efforts,
-                        getattr(self.provider, "base_url", None)
-                        or getattr(self, "effort_base_url", None),
+                        self._effort_url(),
                     )
                 except ValueError as exc:
                     self.write(self.paint("yellow", str(exc)) + "\n")
@@ -1811,6 +1833,9 @@ class ChatApp:
             self.write(f"unknown command {name}; {meant}/help lists commands\n")
         return None
 
+    def _effort_url(self) -> str | None:
+        return getattr(self.provider, "base_url", None) or getattr(self, "effort_base_url", None)
+
     def _show_effort(self) -> None:
         now = self.config.reasoning_effort or "provider default"
         self.write(f"reasoning effort: {now}\n")
@@ -1818,7 +1843,7 @@ class ChatApp:
             self.config.provider_name,
             self.config.model,
             self.config.model_efforts,
-            getattr(self.provider, "base_url", None) or getattr(self, "effort_base_url", None),
+            self._effort_url(),
         )
         self.write(self.paint("dim", f"  {allowed}") + "\n")
 

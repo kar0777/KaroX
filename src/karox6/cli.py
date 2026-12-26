@@ -748,7 +748,7 @@ def _first_frame(args: argparse.Namespace) -> Any:
     if not workspace.is_dir():
         return None
     from karox6 import __version__, splash
-    from karox6.effort import resolve_effort
+    from karox6.effort import default_effort, resolve_effort
 
     theme, legacy = _look(args, True)
     provider_name = args.provider or default_provider(args.model, args.base_url)
@@ -767,6 +767,7 @@ def _first_frame(args: argparse.Namespace) -> Any:
         approval_mode=args.approve_dangerous,
         context_window=_initial_window(args),
         effort=effort or "",
+        effort_default=default_effort(args.model or "", args.base_url),
         theme=theme,
         legacy_glyphs=legacy,
     )
