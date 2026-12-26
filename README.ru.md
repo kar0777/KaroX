@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-6.0.0b7_beta-e0a23f" alt="Версия 6.0.0b7 beta"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-6.0.0b8_beta-e0a23f" alt="Версия 6.0.0b8 beta"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4bdc9c" alt="Лицензия: MIT"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-%3E%3D3.12-6f8a80" alt="Python 3.12 или новее"></a>
   <a href="#supported-by"><img src="https://img.shields.io/badge/поддержали-33_команды-7C3AED" alt="33 поддержавшие команды"></a>
@@ -112,6 +112,15 @@ karox mcp        # KaroX как MCP-сервер по stdio
 
 *Исправление от 13 декабря 2026: раньше здесь была цена на GLM-5.3-Flash ($3,88 у KaroX, $16,67 у Claude Code). Мы её убрали: шлюз нашего бенчмарка терял рассуждения модели у Claude Code, и он был в невыгодном положении. [Подробнее](docs/benchmarks.md#glm-53-flash) (англ.).*
 
+**Против Claude Code на Claude Haiku 5.5** (66 задач с GitHub, по одной попытке, родной API Anthropic, декабрь 2026):
+
+| CLI | решено | время на задачу (медиана) | цена всех задач | пик памяти (среднее) |
+|---|---:|---:|---:|---:|
+| KaroX 6.0.0b8 (сборка до выпуска) | 46/66 | **56 с** | $1,30 | **503 МБ** |
+| Claude Code 2.1.353 | 43/66 | 109 с | **$1,04** | 1 537 МБ |
+
+По решённым задачам ничья (95% интервал разницы от -2 до +8 задач). На задачу KaroX тратил 0,55 времени (от 0,41 до 0,72), в основном за счёт длинных задач; там, где Claude Code укладывается в две минуты, скорость одинаковая. [Подробности и оговорки](docs/benchmarks.md#claude-code-66-tasks-on-claude-haiku-55) (англ.).
+
 **Против Codex CLI** (36 задач с GitHub, по одной попытке, GLM-5.3-Flash, декабрь 2026):
 
 | CLI | решено | время на задачу (медиана) | цена задачи (медиана) | пик памяти (медиана) |
@@ -139,7 +148,7 @@ karox mcp        # KaroX как MCP-сервер по stdio
 
 ## <img src="docs/assets/icons/flask.svg" width="24" height="24" alt=""> Бета
 
-KaroX 6.0.0b7 — бета. Самая зрелая часть — агент в терминале; мост и интерфейс чата ещё растут. Команда — `karox`, пакет Python — `karox6`.
+KaroX 6.0.0b8 — бета. Самая зрелая часть — агент в терминале; мост и интерфейс чата ещё растут. Команда — `karox`, пакет Python — `karox6`.
 
 Нашли ошибку или есть идея? [Откройте issue](https://github.com/kar0777/KaroX/issues). Pull request'ы приветствуются; CI проверяет стиль, типы, тесты и скорость на всех трёх системах.
 

@@ -2,8 +2,14 @@
 
 ## [Unreleased]
 
+## [6.0.0b8] - 2026-12-26
+
 ### Added
 
+- `final_check`, on by default in projects with pytest: one call checks a finished change (new tests on the new code and on the code before, plus the tests related to the change) instead of many test runs. Commands that would run the whole suite for a small change are answered with it. `--no-final-check` turns it off.
+- `browser`: real dragging, key presses and lists of steps. `page_screenshot` shows the page at its exact size with animation in real time, and says when the page goes on below the picture.
+- A thinking level is asked for on models that need one (GLM 5.3) when you chose none.
+- Chat: the agent knows that you are there and answers in your language.
 - `--page-tests` (experimental, off by default): the `browser` tool runs a file of tests for a page being built. The model writes them once in Playwright's words (no Playwright or Node needed), KaroX runs them with real mouse and key events, three at a time, and only failures come back.
 
 ### Removed

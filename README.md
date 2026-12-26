@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-6.0.0b7_beta-e0a23f" alt="Version 6.0.0b7 beta"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-6.0.0b8_beta-e0a23f" alt="Version 6.0.0b8 beta"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4bdc9c" alt="License: MIT"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-%3E%3D3.12-6f8a80" alt="Python 3.12 or newer"></a>
   <a href="#supported-by"><img src="https://img.shields.io/badge/supporters-33-7C3AED" alt="33 supporters"></a>
@@ -124,6 +124,15 @@ Read this as a tie on solves: two points over 1,614 attempts is about one standa
 
 *Correction, 13 December 2026: this section used to compare costs on GLM-5.3-Flash ($3.88 for KaroX, $16.67 for Claude Code). We removed that because our benchmark gateway dropped the model's reasoning for Claude Code, which put it at a disadvantage. [Details](docs/benchmarks.md#glm-53-flash).*
 
+**Against Claude Code on Claude Haiku 5.5** (66 GitHub tasks, one attempt each, Anthropic's own API, December 2026):
+
+| CLI | solved | agent time per task (median) | list price, all tasks | peak memory (mean) |
+|---|---:|---:|---:|---:|
+| KaroX 6.0.0b8 (development build) | 46/66 | **56 s** | $1.30 | **503 MB** |
+| Claude Code 2.1.353 | 43/66 | 109 s | **$1.04** | 1,537 MB |
+
+Solves are a tie (95% interval of the difference: -2 to +8 tasks). Per task KaroX took 0.55 of the time (0.41 to 0.72), mostly on long tasks; on tasks that Claude Code finishes within two minutes both are equally fast. [Details and caveats](docs/benchmarks.md#claude-code-66-tasks-on-claude-haiku-55).
+
 **Against Codex CLI** (36 GitHub tasks, one attempt each, GLM-5.3-Flash, December 2026):
 
 | CLI | solved | agent time per task (median) | cost per task (median) | peak memory (median) |
@@ -151,7 +160,7 @@ Every run, table and caveat, plus how to reproduce them: [docs/benchmarks.md](do
 
 ## <img src="docs/assets/icons/flask.svg" width="24" height="24" alt=""> Beta
 
-KaroX 6.0.0b7 is a beta. The terminal agent is the most mature part; the bridge and the chat UI are still growing. The command is `karox`, and the Python package is `karox6`.
+KaroX 6.0.0b8 is a beta. The terminal agent is the most mature part; the bridge and the chat UI are still growing. The command is `karox`, and the Python package is `karox6`.
 
 Found a bug or have an idea? [Open an issue](https://github.com/kar0777/KaroX/issues). Pull requests are welcome; CI runs lint, types, tests and a speed check on all three systems.
 

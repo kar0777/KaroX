@@ -50,6 +50,27 @@ Tested versions: KaroX 6.0.0.dev79, Claude Code 2.1.329, OpenCode 2.3.2.
 
 KaroX and OpenCode are close on solves, time and cost in this run.
 
+## Claude Code, 66 tasks on Claude Haiku 5.5
+
+66 recent GitHub issues from public Python repositories, drawn before the run from tasks whose hidden tests check only what the issue states. One attempt per task per CLI, Claude Haiku 5.5 on Anthropic's own API, both CLIs side by side on the same machine. KaroX 6.0.0b8.dev48, a development build of 6.0.0b8; Claude Code 2.1.353. The plan was written before the run: [duel48h.md](https://github.com/kar0777/karox-hard12-bench/blob/devin/bench/data/prereg/duel48h.md). Harness runs 51913254406 and 51927263656.
+
+| | KaroX 6 | Claude Code | KaroX / Claude Code per task (95% CI) |
+|---|---:|---:|---:|
+| solved | 46/66 | 43/66 | difference +3 tasks (-2 to +8) |
+| agent time, sum | 139 min | 390 min | 0.55x (0.41 to 0.72) |
+| agent time, median task | 56 s | 109 s | |
+| list price, sum | $1.30 | $1.04 | 0.83x (0.73 to 0.96) |
+| CPU time, sum (57 tasks) | 89 min | 347 min | 0.42x |
+| peak memory, mean (57 tasks) | 503 MB | 1,537 MB | 0.30x |
+
+KaroX alone solved 5 tasks, Claude Code alone 2, both 41, neither 18: a tie on solves. Without the three longest Claude Code attempts the time ratio is 0.62 (0.48 to 0.79). On the 36 tasks that took Claude Code two minutes or less both were equally fast (0.94, 0.78 to 1.13); the lead comes from long tasks, where Claude Code often waited for commands it had moved to the background.
+
+The typical task was cheaper with KaroX, the sum was not: one KaroX conversation went far over 100,000 tokens, where this model costs five times as much. 6.0.0b8 shortens conversations before that point; that was checked on the recorded sessions only, not in a new run.
+
+A blind review of the 41 pairs that both solved (Gemini Neon, labels shuffled) gave KaroX +0.61 points of 10 (+0.05 to +1.17). All of it came from added tests: KaroX added some in 41 of 41 patches, Claude Code in 24.
+
+Caveats: one model, one attempt per task, Python only, and the makers of KaroX ran it.
+
 ## Codex CLI, 36 tasks
 
 36 recent GitHub issues from public Python repositories, chosen before the run from tasks whose hidden tests check only what the issue states. One attempt per task per CLI, GLM-5.3-Flash on FreeInference, the same gateway and sampling settings. KaroX 6.0.0b7, Codex CLI 0.174.0. The plan was written before the run: [codex12.md](https://github.com/kar0777/karox-hard12-bench/blob/devin/bench/data/prereg/codex12.md). Harness runs: KaroX 49013585062, Codex 49184066437.
