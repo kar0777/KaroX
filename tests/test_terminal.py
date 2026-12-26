@@ -67,7 +67,10 @@ class Chat:
 def typed(term: Terminal) -> list[str]:
     """The lines inside the input box (between its top edge and its lower edge), without
     the frame: what the user has typed, after the prompt."""
-    lines = term.lines()
+    return typed_in(term.lines())
+
+
+def typed_in(lines: list[str]) -> list[str]:
     top = max(i for i, line in enumerate(lines) if line.startswith("╭"))
     bottom = max(i for i, line in enumerate(lines) if line.startswith("╰"))
     return [line[2:].rstrip().removesuffix("│").rstrip() for line in lines[top + 1 : bottom]]
@@ -839,34 +842,45 @@ def test_long_output_scrolls_and_survives_resizing(launch: Launcher) -> None:
     wide = "wide: 日本語のテキスト and emoji 🙂 and a tab\there " + "x" * 150
     chat = launch.start([Reply(text=text, chunk_size=200), Reply(text=wide)], rows=24, cols=80)
     t = chat.term
+
+    # Each step is judged in one look: a second one may meet a screen half drawn again.
+    def at_the_end(screen: str) -> bool:
+        last = screen.split("\n")[-7]
+        return last.startswith("строка 120: слово") and "lines below" not in screen
+
     chat.turn("long output please")
-    assert t.lines()[-7].startswith("строка 120: слово")
-    t.key("pageup")
-    t.wait("↑ 17 lines below (end)")  # a page: 19 rows less 2
-    assert "строка 100:" in t.text()
+    t.wait(at_the_end)
+    t.key("pageup")  # a page: 19 rows less 2
+    t.wait(lambda s: "↑ 17 lines below (end)" in s and "строка 100:" in s)
     t.key("ctrl-home")
-    t.wait("╭─ KaroX")
-    assert t.lines()[0].startswith("╭─ KaroX")
-    assert "› long output please" in t.text()
+    t.wait(lambda s: s.startswith("╭─ KaroX") and "› long output please" in s)
     t.key("end")
-    t.wait_gone("lines below")
-    assert t.lines()[-7].startswith("строка 120: слово")
+    t.wait(at_the_end)
     for _ in range(5):  # the mouse wheel, as terminals report it
         t.send("\x1b[<64;10;10M")
     t.wait("↑ 15 lines below (end)")
     t.key("ctrl-end")
-    t.wait_gone("lines below")
+    t.wait(at_the_end)
     for rows, cols in ((30, 120), (14, 46), (24, 80)):
         t.resize(rows, cols)
-        t.wait(lambda _s, c=cols: status(t).rstrip().endswith("ask") and len(status(t)) <= c)
-        assert typed(t) == ["›"]
-        assert any(line.startswith("строка 120:") for line in t.lines())
-        assert status(t).strip().startswith("fake")  # narrow: model and approvals stay
+
+        # The chat draws twice after a resize, and the screen is blank in between.
+        def whole(screen: str, cols: int = cols) -> bool:
+            lines = screen.split("\n")
+            bar = lines[-1]  # narrow: model and approvals stay
+            return (
+                any(line.startswith("строка 120:") for line in lines)
+                and bar.strip().startswith("fake")
+                and bar.endswith("ask")
+                and len(bar) <= cols
+                and typed_in(lines) == ["›"]
+            )
+
+        t.wait(whole)
     chat.turn("wide characters")
-    screen = t.text()
     # 45 cells before the tab (wide characters count twice): the next stop is cell 48
-    assert "日本語のテキスト and emoji 🙂 and a tab   here" in screen
-    assert all(len(line) <= 80 for line in t.lines())
+    screen = t.wait("日本語のテキスト and emoji 🙂 and a tab   here")
+    assert all(len(line) <= 80 for line in screen.split("\n"))
 
 
 def test_provider_errors_are_sentences_with_a_next_step(launch: Launcher) -> None:
