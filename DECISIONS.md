@@ -95,6 +95,6 @@ are marked **[user]** and are not revisited without asking the user.
   (bench `desktop/lane_check.py`, share near 1.0), tool results, pictures, effort and output limit. A 200 answer proves
   nothing, servers drop unknown fields silently. Reason: on FreeInference KaroX forgot its plan at every step (fixed in
   dev39), and dev29 to dev37 were tuned on such runs. If the lane is at fault: repair the connection, measure again, then judge.
-- **D-030** [agent, 2026-12-25] `final_check` is on in the CLI. Whole test suites are half of KaroX's time on the
-  Haiku duels; the GLM A/B halved the time at level solves. Not confirmed on Haiku: a confirmation costs $7-8 and is
-  the user's to order. If it fails, the default goes back (`cli.py`, one word).
+- **D-030** [agent, 2026-12-25; confirmed 2026-12-26] `final_check` is on in the CLI. Whole test suites were half of KaroX's time on
+  the Haiku duels; the GLM A/B halved the time at level solves. Confirmed on Haiku against Claude Code (bench `duel48h`, 66 pairs):
+  time 0.55 [0.41, 0.72], solves 46 against 43. The default stays.

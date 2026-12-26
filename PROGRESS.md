@@ -2897,3 +2897,10 @@ By the rule of D-021 (no measurable gain: removed), with what decided it:
   again with nothing edited plus comparisons with the original code are 0.8 %. In Python projects on Haiku whole suites were 51 %.
 - 21 Claude Code sessions in real JS projects: tests are a seventh of the tool time, repeats and comparisons 4.6 % of the tests. Limit: another, larger model.
 - What fills the time there is the model itself. The tool stays pytest only.
+
+## duel48h: dev48 against Claude Code on Haiku, confirmed (2026-12-26, 66 pairs, $2.41 by the list)
+- Agent time 0.55 [0.41, 0.72] (8,315 s against 23,385 s, median 0.75), solves 46 against 43, CPU 0.42, peak memory 0.30. Computed beforehand: 0.69 [0.58, 0.84].
+- The lead is on tasks with long test suites: Claude Code runs them whole, moves them to the background after 120 s and sleeps until they end; two of its trials hit the one-hour limit. On
+  tasks it finishes within 120 s the time is level (0.94 [0.78, 1.13]).
+- Hole found: KaroX does not know that a prompt over 100,000 tokens costs five times as much on Haiku 5.5. One session grew to 184,000 and made the total dearer than Claude Code's
+  ($1.30 against $1.04) though the typical task is cheaper (0.83). Next: compaction below a model's price step, proven on recorded sessions first.
