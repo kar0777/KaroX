@@ -11,7 +11,11 @@ from pathlib import Path
 
 import pytest
 
-from karox6.context.compaction import COMPACTION_INSTRUCTION, split_for_summary
+from karox6.context.compaction import (
+    COMPACTION_INSTRUCTION,
+    checkpoint_message,
+    split_for_summary,
+)
 from karox6.core.events import RunFinished
 from karox6.core.messages import Message, Price, ToolCall, Usage
 from karox6.core.session import Session, SessionConfig
@@ -772,6 +776,12 @@ def test_small_window_still_compacts_below_its_size(tmp_path):
     cfg = config(tmp_path, context_window=6_000)
     assert cfg.compaction_threshold() == 3_000
     assert cfg.compaction_threshold(learned=4_000) == 2_000
+
+
+def test_a_checkpoint_the_model_wrapped_in_the_tags_itself_has_them_once():
+    text = checkpoint_message("<compacted-summary>\n\n## Goal\n</compacted-summary>", []).content
+    assert "<compacted-summary>\n## Goal\n</compacted-summary>\n" in text
+    assert text.count("compacted-summary>") == 2
 
 
 def test_compaction_ignores_a_preamble_before_a_tool_call(tmp_path):

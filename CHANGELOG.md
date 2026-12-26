@@ -12,6 +12,7 @@
 
 ### Fixed
 
+- Compaction: a summary that the model had put into the summary tags itself got them twice.
 - Chat: on a busy computer `/undo` could lose the files of a turn without a word. The first change of a turn now waits (up to 30 seconds) for the snapshot it is undone from; if that is not enough, the chat says so at once.
 - Cost: on models that charge several times more for long prompts (Claude Haiku 5.5: five times over 100,000 tokens) the conversation is shortened before that point. `--compact-at` still sets your own limit; `price_step` in `models.json` names it for other models.
 - Dangerous commands: an escaped quote (`echo "a \"" && rm -rf /`) hid the rest of the line from the check, and so did `bash -c "…" > /dev/sda`. In Git Bash on Windows `rm -rf /tmp/x` was taken for a folder on the current drive and asked about.

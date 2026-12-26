@@ -118,6 +118,9 @@ def split_for_summary(
 
 
 def checkpoint_message(summary: str, files_changed: list[str]) -> Message:
+    # Some models put the tags around their text themselves.
+    summary = summary.strip().removeprefix("<compacted-summary>")
+    summary = summary.removesuffix("</compacted-summary>")
     files = "\n".join(f"- {p}" for p in files_changed) or "- (none)"
     text = (
         f"{CHECKPOINT_PREAMBLE}\n\n<compacted-summary>\n{summary.strip()}\n</compacted-summary>\n\n"
