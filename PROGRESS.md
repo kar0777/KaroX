@@ -2891,3 +2891,9 @@ By the rule of D-021 (no measurable gain: removed), with what decided it:
 ## pt1 stopped by the user after 11 pages (2026-12-25)
 - dev45 with page tests: 116 of 120 checks on six pages, Claude Code 114 of 124 on six; time per page 1.22, at one common lane speed 0.94 (the lane gives 90-270 tokens a second by the minute). No
   verdict by the rule. The option stays off.
+
+## final_check for JS, Go and Rust: not built, no loss to win back (2026-12-26, recorded sessions, $0)
+- 72 KaroX trials on DeepSWE and other tasks in TypeScript, Go and Rust (bench runs 48044843103 and 48084486633, dev builds of 2026-12-08): 639 test calls are 6 % of the wall time; the same tests
+  again with nothing edited plus comparisons with the original code are 0.8 %. In Python projects on Haiku whole suites were 51 %.
+- 21 Claude Code sessions in real JS projects: tests are a seventh of the tool time, repeats and comparisons 4.6 % of the tests. Limit: another, larger model.
+- What fills the time there is the model itself. The tool stays pytest only.
