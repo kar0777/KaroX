@@ -450,6 +450,7 @@ def test_the_browser_opens_only_web_pages_and_allowed_files(monkeypatch, tmp_pat
     asyncio.run(go())
 
 
+@windows_only
 def test_a_suspended_store_app_says_so_on_every_action(monkeypatch):
     tool = DesktopTool()
     target = Target(hwnd=1, title="Calc", app="ApplicationFrameHost.exe", pid=2)
@@ -565,6 +566,7 @@ def test_a_click_in_a_row_hits_the_button_in_it():
     assert _nodes_at([row, delete, label], 720, 20) == [label, delete, row]
 
 
+@windows_only
 def test_an_action_that_closes_the_window_is_no_error(monkeypatch):
     from karox6.desktop import win
     from karox6.tools.desktop import DesktopError
