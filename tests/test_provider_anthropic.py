@@ -319,6 +319,17 @@ def test_effort_uses_adaptive_thinking_on_models_that_reject_a_budget(model, ada
     assert "thinking" not in AnthropicProvider("https://example.test", "key").build_body(plain)
 
 
+def test_newer_models_get_room_to_think_and_write():
+    """They answer with up to 128K tokens. At 32,000 Haiku 5.5 was cut while it was still
+    planning a large page, in both runs: half of the time went into that step."""
+    provider = AnthropicProvider("https://example.test", "key")
+    for model, limit in (("claude-haiku-5-5", 64_000), ("claude-haiku-4-5", 32_000)):
+        request = ModelRequest(model, "", [Message("user", "hi")])
+        assert provider.build_body(request)["max_tokens"] == limit
+        request = ModelRequest(model, "", [Message("user", "hi")], max_output_tokens=5_000)
+        assert provider.build_body(request)["max_tokens"] == 5_000
+
+
 def test_xhigh_falls_back_to_high_on_4_6():
     for model, sent in (("claude-sonnet-4-6", "high"), ("claude-opus-4-7", "xhigh")):
         request = ModelRequest(model, "", [Message("user", "hi")], reasoning_effort="xhigh")

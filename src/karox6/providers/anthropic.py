@@ -100,10 +100,12 @@ class AnthropicProvider(StreamProvider):
                 marked += 1
                 if marked == CACHE_MESSAGE_BREAKPOINTS:
                     break
+        adaptive = adaptive_thinking(request.model)
         body: dict[str, Any] = {
             "model": request.model,
             "messages": messages,
-            "max_tokens": request.max_output_tokens or 32000,
+            # Thinking counts too: models that decide how long they think need the room.
+            "max_tokens": request.max_output_tokens or (64_000 if adaptive else 32_000),
             "stream": True,
         }
         if request.system:
@@ -122,7 +124,6 @@ class AnthropicProvider(StreamProvider):
         family = family_for_model(request.model, self.base_url)
         if effort == "none" and family is not None and not family.can_disable:
             effort = family.mapping["none"]
-        adaptive = adaptive_thinking(request.model)
         budget = None
         if family is not None and family.key == "claude-4-5":
             budget = _EFFORT_BUDGETS.get(effort)

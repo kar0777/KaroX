@@ -12,6 +12,7 @@
 
 ### Fixed
 
+- Newer Claude models (4.6 and later) may answer with up to 64,000 tokens instead of 32,000: on large pages the model was cut while it was still planning.
 - Compaction: a summary that the model had put into the summary tags itself got them twice.
 - Chat: on a busy computer `/undo` could lose the files of a turn without a word. The first change of a turn now waits (up to 30 seconds) for the snapshot it is undone from; if that is not enough, the chat says so at once.
 - Cost: on models that charge several times more for long prompts (Claude Haiku 5.5: five times over 100,000 tokens) the conversation is shortened before that point. `--compact-at` still sets your own limit; `price_step` in `models.json` names it for other models.
