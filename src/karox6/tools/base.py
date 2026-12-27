@@ -58,7 +58,6 @@ class ToolContext:
     env: dict[str, str] = field(default_factory=dict)
     deadline: float | None = None  # time.monotonic() at which the run's time limit ends
     original: Baseline | None = None  # the code as the session found it (final_check)
-    file_lines: bool = False  # a reply may name a written file for its text (core/fileline)
     broad_runs: BroadRuns | None = None  # answers broad test runs with final_check
 
     def wait_cap_s(self, wanted_s: float) -> float:

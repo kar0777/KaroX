@@ -299,13 +299,6 @@ Plugins live in `~/.karox6/plugins`; your own `mcp.json` wins over a plugin's se
 same name. Installing a plugin runs nothing, but its MCP servers start with every chat:
 install plugins only from sources you trust.
 
-## Files as answers
-
-When you ask for a complete file as the answer ("reply with only the HTML"), the agent can put
-`[[file:page.html]]` on a line of its own instead of writing the file a second time; you, a
-script reading `karox run` and the saved answer all get the full text. It works only for files
-up to 2 MB that the agent wrote in this session; any other such line stays as it is.
-
 ## Looking at web pages
 
 When Chrome, Edge, Chromium or Brave is installed, the agent has a `page_screenshot` tool:

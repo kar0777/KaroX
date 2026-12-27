@@ -19,11 +19,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 
-def same_path(a: str | Path, b: str | Path) -> bool:
-    """Whether both name one file, written any way (``a/../b`` too)."""
-    return os.path.normcase(os.path.normpath(a)) == os.path.normcase(os.path.normpath(b))
-
-
 @dataclass(slots=True)
 class FileTracker:
     workspace: Path
@@ -78,10 +73,6 @@ class FileTracker:
         self._written.add(str(path))
         if observe:
             self.observe(path)
-
-    def wrote(self, path: Path) -> bool:
-        """Whether a tool of this session wrote ``path``."""
-        return any(same_path(p, path) for p in self._written)
 
     def seen(self, path: Path) -> bool:
         return self._key(path) in self._seen

@@ -1131,12 +1131,11 @@ class ChatApp:
         from karox6.clipboard import ClipboardError, in_daemon_thread
 
         session = getattr(self, "session", None)
-        said = [
+        answers = [
             m.content.rstrip()
             for m in (session.messages if session is not None else [])
             if m.role == "assistant" and m.content.strip()
         ]
-        answers = [session.with_files(text) for text in said] if session is not None else []
         low = arg.lower()
         if low == "code":
             if not answers:
@@ -1264,8 +1263,7 @@ class ChatApp:
                     self.write("\n".join([head, *rest]) + "\n")
             elif m.role == "assistant":
                 if m.content.strip():
-                    text = self.session.with_files(m.content)
-                    self.render(ev.AssistantMessage(step=0, text=text))
+                    self.render(ev.AssistantMessage(step=0, text=m.content))
                 for call in m.tool_calls:
                     calls[call.id] = call
                     self.render(ev.ToolStarted(call.id, call.name, call.arguments))
