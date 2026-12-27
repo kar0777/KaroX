@@ -44,8 +44,16 @@ def build_tools(
         from karox6.settings import default_home
         from karox6.tools.web import BrowserTool
 
-        tools.append(PageScreenshotTool(browser))
-        tools.append(BrowserTool(browser, home or default_home(), page_tests=page_tests))
+        shots = PageScreenshotTool(browser)
+        tools.append(shots)
+        tools.append(
+            BrowserTool(
+                browser,
+                home or default_home(),
+                page_tests=page_tests,
+                looked_at=lambda: shots.looked_at,
+            )
+        )
     if sys.platform == "win32" and os.environ.get("KAROX_DESKTOP", "").strip() != "0":
         from karox6.tools.desktop import DesktopTool
 

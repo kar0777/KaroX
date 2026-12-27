@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `browser` checked an outdated page: after an edit of a local page (or of a script or style it uses) the page is loaded again before the next action, and the answer says so. In 35 of 100 recorded page-building sessions a check had been made on the page as it was before the edit, without a word.
+- `browser` with no page of its own yet opens the page `page_screenshot` showed last; it used to run scripts on an empty tab and answer with puzzling errors. With nothing to open it says that no page is open.
+- `browser`: x and y work without a screenshot first and on a full-page screenshot; scripts may use `return`, or a name the page uses too; a script that reloads the page is no error; a ref that is gone comes back with the page and its refs now; an id or `data-testid` works as a ref; the space key can be pressed.
+- `page_screenshot` takes `file://` addresses.
+- A reply cut off at the output limit after long thinking, with the file only just begun, is asked to write the file whole, not in pieces.
+- Cost: tokens written to Anthropic's cache count at their price, a quarter above the input price.
+
 ## [6.0.0b9] - 2026-12-27
 
 ### Added

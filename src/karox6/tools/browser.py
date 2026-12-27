@@ -26,6 +26,8 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
 
 from karox6.browser.cdp import CDP, CDPError
 from karox6.browser.ws import ConnectionClosed
@@ -203,6 +205,7 @@ class PageScreenshotTool:
 
     def __init__(self, browser: str) -> None:
         self.browser = browser
+        self.looked_at = ""  # the address of the last page shown
         self._lock: asyncio.Lock | None = None
 
     def _lock_(self) -> asyncio.Lock:
@@ -224,6 +227,10 @@ class PageScreenshotTool:
             return ToolResult("Error: `target` is empty.", is_error=True)
         path: Path | None = None
         suffix = ""
+        if raw.lower().startswith("file:"):  # the address the browser tool gives
+            parts = urlsplit(raw)
+            if parts.netloc in ("", "localhost"):
+                raw = url2pathname(parts.path) + re.sub(r"^[^?#]*", "", raw)
         if re.match(r"^https?://", raw, re.IGNORECASE):
             url, shown = raw, raw
         else:
@@ -235,6 +242,7 @@ class PageScreenshotTool:
             if not path.is_file():
                 return ToolResult(f"Error: {raw} is not a file.", is_error=True)
             url, shown = path.resolve().as_uri() + suffix, raw
+        self.looked_at = url
         width = _clamp(args.get("width"), 1280, 200, MAX_SIDE)
         height = _clamp(args.get("height"), 800, 200, MAX_SIDE)
         wait_ms = _clamp(args.get("wait_ms"), DEFAULT_WAIT_MS, 0, MAX_WAIT_MS)

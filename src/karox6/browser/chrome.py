@@ -683,7 +683,22 @@ class Chrome:
         return None
 
     async def evaluate(self, tab: Tab, expression: str, *, timeout: float = 15.0) -> Any:
-        """The model's own JavaScript, as written. A promise it ends with is awaited: in
+        """The model's own JavaScript. A script with a `return` of its own, or with a name
+        the page has too, does not start as written: it runs in a scope of its own then."""
+        try:
+            return await self._evaluate(tab, expression, timeout=timeout)
+        except BrowserError as exc:
+            problem = str(exc)
+            if problem.startswith("SyntaxError: Illegal return"):
+                scoped = f"(async () => {{ {expression}\n}})()"
+            elif re.match(r"SyntaxError: Identifier .* already been declared", problem):
+                scoped = f"{{ {expression}\n}}"
+            else:
+                raise
+        return await self._evaluate(tab, scoped, timeout=timeout)
+
+    async def _evaluate(self, tab: Tab, expression: str, *, timeout: float) -> Any:
+        """A script as written. A promise it ends with is awaited: in
         REPL mode `awaitPromise` covers only the script's own top-level `await`, and the
         promise came back as an empty object."""
         script = {"expression": expression, "awaitPromise": True, "replMode": True}

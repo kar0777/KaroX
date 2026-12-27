@@ -4,7 +4,7 @@ import json
 import httpx
 import pytest
 
-from karox6.core.messages import Message, ToolCall
+from karox6.core.messages import Message, Price, ToolCall, Usage
 from karox6.providers.anthropic import AnthropicProvider
 from karox6.providers.base import ModelRequest, ProviderError, ToolSpec
 
@@ -159,6 +159,20 @@ USAGE_END = [
     {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 5}},
     {"type": "message_stop"},
 ]
+
+
+def test_writing_to_the_cache_costs_a_quarter_more():
+    start = {"input_tokens": 10, "cache_read_input_tokens": 200, "cache_creation_input_tokens": 400}
+    result, _ = run([{"type": "message_start", "message": {"usage": start}}, *TEXT, *END])
+    usage = result.usage
+    assert (usage.input_tokens, usage.cached_tokens, usage.written_tokens) == (610, 200, 400)
+    usage.output_tokens = 1000
+    # 10 fresh and 400 written at 1.25 of the input price, 200 read, 1,000 out
+    dollars = (10 * 0.10 + 400 * 0.125 + 200 * 0.01 + 1000 * 0.50) / 1e6
+    assert Price(0.10, 0.50, 0.01).cost(usage) == pytest.approx(dollars)
+    total = Usage()
+    total.add(usage)
+    assert Usage.from_dict(total.to_dict()) == total
 
 
 def test_thinking_roundtrip_and_merge():

@@ -15,9 +15,10 @@ import ipaddress
 import json
 import os
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
 from urllib.request import url2pathname
 
 from karox6.browser.cdp import BrowserError
@@ -78,6 +79,23 @@ PAGE_TESTS_NOTE = (
     "gets the page freshly opened with empty storage. Only failures come back, and what a "
     "test prints with console.log; test.only runs one alone. The file is kept, and "
     "action=test alone runs it again."
+)
+# Need no page, or bring one themselves.
+_PAGELESS = (
+    *("open", "tabs", "tab", "close_tab", "back", "forward", "reload"),
+    *("dialog", "show", "hide", "close", "test"),
+)
+# Other names models give an action or an argument.
+_MEANT_ACTIONS = {"key": "press", "goto": "open", "navigate": "open", "evaluate": "js"}
+_MEANT_ARGS = {"from_ref": "ref", "from_x": "x", "from_y": "y"}
+# The local files a page was made from, and which loading of the page this is.
+_PAGE_FILES = """[performance.timeOrigin, location.protocol !== 'file:' ? [] : [...new Set([
+  location.href, ...[...document.scripts].map(s => s.src),
+  ...[...document.styleSheets].map(s => s.href || ''),
+  ...performance.getEntriesByType('resource').map(e => e.name)])]
+  .filter(u => u.startsWith('file:')).slice(0, 60)]"""
+_LEFT = re.compile(
+    r"Cannot find context|target navigated or closed|context was destroyed|Promise was collected"
 )
 # Not single page actions: they do not go into a list of steps.
 _NOT_STEPS = ("steps", "show", "hide", "close", "test")
@@ -175,7 +193,15 @@ class BrowserTool:
     }
     read_only = False
 
-    def __init__(self, executable: str, home: Path, *, page_tests: bool = False) -> None:
+    def __init__(
+        self,
+        executable: str,
+        home: Path,
+        *,
+        page_tests: bool = False,
+        looked_at: Callable[[], str] = str,
+    ) -> None:
+        self.looked_at = looked_at  # the page page_screenshot showed last
         self.page_tests = page_tests
         self.actions: tuple[str, ...] = ACTIONS
         if page_tests:  # --page-tests (A/B)
@@ -196,7 +222,10 @@ class BrowserTool:
         self._idle: asyncio.TimerHandle | None = None
         self._console_seen: dict[str, int] = {}
         self._js_allowed: set[str] = set()
-        self._viewport_shot: dict[str, bool] = {}  # tab -> the last shot was the view
+        self._shot: dict[str, str] = {}  # tab -> its last screenshot: "view", "full" or "ref"
+        self._opened: set[str] = set()  # tabs that got a page by action=open
+        # tab -> which loading of its page, and the page's files with their times by then
+        self._files: dict[str, tuple[float, dict[str, int]]] = {}
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         if self._lock is None:
@@ -204,13 +233,22 @@ class BrowserTool:
         async with self._lock:
             if self._idle is not None:
                 self._idle.cancel()
+            note = ""
             try:
+                args = _meant(args)
+                ready = await self._ready(args, ctx)
+                if isinstance(ready, ToolResult):
+                    return ready
+                if note := ready:
+                    await self._remember_files()
                 result = await self._run(args, ctx)
+                result.content = note + result.content
+                await self._remember_files()
                 if outside := await self._close_outside(ctx):
                     return _error(f"{outside} is outside the files allowed here; its tab is closed")
                 return result
             except BrowserError as exc:
-                return ToolResult(f"Error: {exc}", is_error=True)
+                return ToolResult(f"{note}Error: {exc}", is_error=True)
             finally:
                 if self.chrome.running:
                     loop = asyncio.get_running_loop()
@@ -220,6 +258,64 @@ class BrowserTool:
 
     async def close(self) -> None:
         await self.chrome.stop()
+
+    async def _ready(self, args: dict[str, Any], ctx: ToolContext) -> str | ToolResult:
+        """The page an action is about. The browser is not page_screenshot: with no page of
+        its own yet it opens the one looked at last, and a page whose files have changed
+        since is loaded again, or a check would tell of the old one. Says what it did."""
+        first = args
+        if args.get("action") == "steps":
+            steps = args.get("steps")
+            first = steps[0] if isinstance(steps, list) and steps else {}
+            first = _meant(first) if isinstance(first, dict) else {}
+        if first.get("action", "open") in _PAGELESS:
+            return ""
+        chrome = self.chrome
+        tab = await chrome.tab()
+        if tab.dialog is not None:
+            return ""
+        none_yet = tab.url in ("", "about:blank") and tab.target_id not in self._opened
+        wanted = ""
+        if named := args.get("url") or first.get("url"):
+            address = _address(named, ctx)
+            if isinstance(address, ToolResult):
+                return address
+            wanted = "" if _same_page(address, tab.url) else address
+        elif none_yet and not (wanted := self.looked_at()):
+            return _error("no page is open in the browser: action=open url=... first")
+        if wanted:
+            await chrome.goto(tab, wanted)
+            tab.url = await chrome.call(tab, "location.href")
+            why = ": the browser had no page yet" if none_yet else ""
+            return f"[opened {tab.url}{why}]\n"
+        _loading, files = self._files.get(tab.target_id, (0.0, {}))
+        changed = [Path(f).name for f, then in files.items() if _changed_at(f) not in (0, then)]
+        if not changed:
+            return ""
+        await chrome.send(tab, "Page.reload")
+        await chrome.settle(tab, budget=15.0)
+        return (
+            f"[{', '.join(changed[:4])} changed after the browser had loaded the page: it was "
+            "loaded again first, so its state and refs are new]\n"
+        )
+
+    async def _remember_files(self) -> None:
+        """Which files the page came from; their times are kept from the first look at one
+        loading of the page, so no later look hides a change."""
+        chrome = self.chrome
+        tab = chrome.tabs.get(chrome.current or "") if chrome.running else None
+        if tab is None or tab.dialog is not None:
+            return
+        with contextlib.suppress(BrowserError):
+            loading, urls = await chrome.call(tab, _PAGE_FILES, timeout=2.0)
+            before, known = self._files.get(tab.target_id, (0.0, {}))
+            if before != loading:
+                known = {}
+            for url in urls:
+                path = url2pathname(urlsplit(url).path)
+                if path not in known:
+                    known[path] = _changed_at(path)
+            self._files[tab.target_id] = (loading, known)
 
     async def _close_outside(self, ctx: ToolContext) -> str:
         """A link or script can take a tab from an allowed file to any other: such a
@@ -272,6 +368,9 @@ class BrowserTool:
             return await self._open(args, ctx)
         for name in ("ref", "to_ref"):
             wanted = str(args.get(name) or "").strip()
+            if re.fullmatch(r"\[(f\d+)?e\d+\]", wanted):  # as the page text shows it
+                args = {**args, name: wanted[1:-1]}
+                continue
             if not wanted or _REF.match(wanted):
                 continue
             css = wanted.removeprefix("css=")
@@ -294,7 +393,8 @@ class BrowserTool:
         if action == "type":
             return await self._type(tab, args, ctx)
         if action == "press":
-            key = str(args.get("key") or "").strip()
+            key = str(args.get("key") or "")
+            key = key.strip() or ("Space" if key else "")
             if not key:
                 return _error("press needs key=, e.g. Enter")
             if split_keys(key)[1].lower() in ("enter", "space") and (
@@ -333,6 +433,8 @@ class BrowserTool:
         if action in ("tab", "close_tab"):
             targets = list(chrome.pages)
             index = args.get("index")
+            if index is None and action == "close_tab" and chrome.current in targets:
+                index = targets.index(chrome.current) + 1
             if not isinstance(index, int) or not 1 <= index <= len(targets):
                 return _error(f"index must be 1..{len(targets)}\n{self._tab_list()}")
             target = targets[index - 1]
@@ -350,7 +452,14 @@ class BrowserTool:
                 return blocked
             if (urlsplit(tab.url).hostname or tab.url) != host:
                 return _error("the page moved to another site meanwhile; read it again")
-            value = await chrome.evaluate(tab, code, timeout=30.0)
+            try:
+                value = await chrome.evaluate(tab, code, timeout=30.0)
+            except BrowserError as exc:
+                if not _LEFT.search(str(exc)):
+                    raise
+                await chrome.settle(tab, budget=8.0)
+                said = "The page was loaded again, or left, before the script gave a value."
+                return await self._page(tab, said, full_page=True)
             text = (
                 value
                 if isinstance(value, str)
@@ -404,7 +513,7 @@ class BrowserTool:
             return _error('steps needs steps=[{"action": "click", "ref": "e5"}, ...]')
         if len(steps) > MAX_STEPS:
             return _error(f"at most {MAX_STEPS} steps in one call, got {len(steps)}")
-        steps = list(steps)
+        steps = [_meant(step) if isinstance(step, dict) else step for step in steps]
         known = [a for a in ACTIONS if a not in _NOT_STEPS]
         for number, step in enumerate(steps, 1):
             if not isinstance(step, dict) or step.get("action") not in known:
@@ -520,21 +629,55 @@ class BrowserTool:
             tab = await chrome.new_tab("about:blank")
         else:
             tab = await chrome.tab()
+        self._opened.add(tab.target_id)
         await chrome.goto(tab, url)
         return await self._page(tab, "", full_page=True)
 
+    async def _gone(self, tab: Tab, ref: str) -> ToolResult:
+        """An error for a ref the page no longer has, with the page and its refs now."""
+        page = await self._page(tab, "", full_page=True)
+        return _error(
+            f"{ref} is not on the page any more (it changed): use a ref from the latest page "
+            f"text, this one:\n{page.content}"
+        )
+
+    async def _point(
+        self, tab: Tab, x: float, y: float, *, scroll: bool = True
+    ) -> tuple[float, float] | ToolResult:
+        """Where a point of the last screenshot is in the window now, in CSS pixels. With no
+        screenshot of this tab yet it is a point of the window."""
+        shot = self._shot.get(tab.target_id, "")
+        if shot == "ref":
+            return _error(
+                "the last screenshot shows one element only, so x and y have no place on the "
+                "page: take a screenshot without ref=, or use a ref"
+            )
+        px, py = x / (tab.shot_scale or 1.0), y / (tab.shot_scale or 1.0)
+        where = "[scrollX, scrollY, innerWidth, innerHeight]"
+        left, top, width, height = await self.chrome.call(tab, where)
+        if shot == "full":
+            px, py = px - left, py - top
+        if not (0 <= px < width and 0 <= py < height) and scroll and shot != "view":
+            to = f"scrollTo({{left: {left + px - width / 2}, top: {top + py - height / 2}, "
+            now = f"(() => {{ {to}behavior: 'instant'}}); return [scrollX, scrollY]; }})()"
+            new_left, new_top = await self.chrome.call(tab, now)
+            px, py = px + left - new_left, py + top - new_top
+        if not (0 <= px < width and 0 <= py < height):
+            return _error(
+                f"({x:g}, {y:g}) is outside the window ({width:g}x{height:g}): scroll there and "
+                "take a screenshot, or use a ref"
+            )
+        return px, py
+
     async def _target(
-        self, tab: Tab, args: dict[str, Any]
+        self, tab: Tab, args: dict[str, Any], *, scroll: bool = True
     ) -> tuple[float, float, str] | ToolResult:
         """The point to act on: a ref's centre, or x,y from the last screenshot."""
         ref = str(args.get("ref") or "").strip()
         if ref:
             spot = await self.chrome.ref_point(tab, ref)
             if not spot or spot.get("error") == "stale":
-                return _error(
-                    f"{ref} is not on the page any more (it changed): use a ref from the "
-                    "latest page text"
-                )
+                return await self._gone(tab, ref)
             if spot.get("error"):
                 return _error(f"{ref} is not visible; scroll to it or use another element")
             described = await self.chrome.on_ref(
@@ -544,13 +687,10 @@ class BrowserTool:
             return float(spot["x"]), float(spot["y"]), f"{described}{note}"
         x, y = args.get("x"), args.get("y")
         if isinstance(x, int | float) and isinstance(y, int | float):
-            if not self._viewport_shot.get(tab.target_id):
-                return _error(
-                    "x and y need a screenshot of the visible part first (not full=true "
-                    "or ref=): take one, or use a ref"
-                )
-            scale = tab.shot_scale or 1.0
-            px, py = float(x) / scale, float(y) / scale
+            point = await self._point(tab, float(x), float(y), scroll=scroll)
+            if isinstance(point, ToolResult):
+                return point
+            px, py = point
             there = ""
             with contextlib.suppress(BrowserError):
                 there = (
@@ -595,7 +735,7 @@ class BrowserTool:
                 if ref:
                     box = await chrome.ref_box(tab, ref)
                     if not box:
-                        return _error(f"{ref} is not on the page any more: read the page again")
+                        return await self._gone(tab, ref)
                     if box["width"] < 1 or box["height"] < 1:
                         return _error(f"{ref} is not visible")
                     spots[number] = _spot(box, place if number else "", part=scrolled)
@@ -621,12 +761,13 @@ class BrowserTool:
                 points.append(spot)
                 continue
             keys = ("to_x", "to_y") if number else ("x", "y")
-            target = await self._target(tab, {"x": args.get(keys[0]), "y": args.get(keys[1])})
-            if isinstance(target, ToolResult):
-                if "screenshot" in target.content and args.get(keys[0]) is not None:
-                    return target
+            if any(args.get(key) is None for key in keys):
                 needs = "to_ref= or to_x= and to_y=" if number else "ref= or x= and y="
                 return _error(f"drag needs {needs}")
+            place_at = {"x": args[keys[0]], "y": args[keys[1]]}
+            target = await self._target(tab, place_at, scroll=False)
+            if isinstance(target, ToolResult):
+                return target
             points.append(target[:2])
             names.append(target[2])
         what = f"{names[0]} to {names[1]}"
@@ -647,9 +788,7 @@ class BrowserTool:
         if ref:
             state = await chrome.on_ref(tab, ref, f"window.__karox.focus({json.dumps(ref)})")
             if state == "stale":
-                return _error(
-                    f"{ref} is not on the page any more: use a ref from the latest page text"
-                )
+                return await self._gone(tab, ref)
             what = await chrome.on_ref(
                 tab, ref, f"window.__karox.describe(window.__karox.element({json.dumps(ref)}))"
             )
@@ -726,9 +865,10 @@ class BrowserTool:
             if rect:
                 x, y = rect["x"] + rect["width"] / 2, rect["y"] + rect["height"] / 2
         elif isinstance(args.get("x"), int | float) and isinstance(args.get("y"), int | float):
-            if not self._viewport_shot.get(tab.target_id):
-                return _error("x and y need a screenshot of the visible part first")
-            x, y = float(args["x"]) / tab.shot_scale, float(args["y"]) / tab.shot_scale
+            point = await self._point(tab, float(args["x"]), float(args["y"]))
+            if isinstance(point, ToolResult):
+                return point
+            x, y = point
         await chrome.mouse(tab, "mouseWheel", x, y, deltaX=dx, deltaY=dy)
         await chrome.settle(tab, budget=2.0)
         return await self._page(tab, f"Scrolled {direction}.")
@@ -743,7 +883,7 @@ class BrowserTool:
                 return _error(f"{ref} is not visible")
             await asyncio.sleep(0.05)
         data = await chrome.screenshot(tab, clip=clip, full=bool(args.get("full")))
-        self._viewport_shot[tab.target_id] = not ref and not args.get("full")
+        self._shot[tab.target_id] = "ref" if ref else "full" if args.get("full") else "view"
         info = await chrome.call(tab, "[document.title, location.href]")
         what = (
             f"element {ref}"
@@ -1052,6 +1192,30 @@ _SUBMITTER = """(() => {
     'button:not([type]), button[type=submit], input[type=submit], input[type=image]');
   return button ? window.__karox.describe(button) : '';
 })()"""
+
+
+def _meant(args: dict[str, Any]) -> dict[str, Any]:
+    """``args`` with the names this tool uses, where another name has a plain meaning."""
+    out = {k: v for k, v in args.items() if k not in _MEANT_ARGS}
+    for name, value in args.items():
+        if name in _MEANT_ARGS:
+            out.setdefault(_MEANT_ARGS[name], value)
+    if (action := args.get("action")) in _MEANT_ACTIONS:
+        out["action"] = _MEANT_ACTIONS[action]
+    return out
+
+
+def _same_page(one: str, other: str) -> bool:
+    """Whether two addresses are the same page, whatever the place on it."""
+    return unquote(one.partition("#")[0]) == unquote(other.partition("#")[0])
+
+
+def _changed_at(path: str) -> int:
+    """When a file was last written (0: it cannot be read now)."""
+    try:
+        return os.stat(path).st_mtime_ns
+    except (OSError, ValueError):
+        return 0
 
 
 def _address(wanted: Any, ctx: ToolContext) -> str | ToolResult:

@@ -7,6 +7,7 @@ from karox6.context.compaction import COMPACTION_INSTRUCTION, PRUNE_MARKER
 from karox6.core import events as ev
 from karox6.core.messages import Message, ToolCall, Usage
 from karox6.core.session import (
+    BARELY_BEGUN_NOTICE,
     THINKING_CUT_NOTICE,
     TRUNCATION_NOTICE,
     Session,
@@ -50,6 +51,18 @@ def test_a_reply_cut_mid_text_keeps_the_write_shorter_notice(tmp_path):
     provider = ScriptedProvider([cut, Turn(text="done")])
     run(Session(config(tmp_path), provider))
     assert provider.requests[1].messages[-1].content == TRUNCATION_NOTICE
+
+
+def test_a_file_barely_begun_at_the_limit_is_not_to_be_split(tmp_path):
+    def cut(chars: int) -> Turn:
+        call = ("write", '{"file_path": "a.html"' + " " * chars)
+        spent = Usage(input_tokens=10, output_tokens=64_000, requests=1)
+        return Turn(calls=[call], reasoning="r", finish_reason="length", usage=spent)
+
+    for chars, told in ((0, BARELY_BEGUN_NOTICE), (150_000, TRUNCATION_NOTICE)):
+        provider = ScriptedProvider([cut(chars), Turn(text="done")])
+        run(Session(config(tmp_path), provider))
+        assert provider.requests[1].messages[-1].content == told
 
 
 def test_effort_is_eased_after_all_thinking_cuts_and_restored_by_a_reply(tmp_path):

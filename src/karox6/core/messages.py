@@ -9,7 +9,7 @@ interpreted by the core.
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import Any, Literal
 
 Role = Literal["system", "user", "assistant", "tool"]
@@ -138,6 +138,7 @@ def image_note(image: dict[str, str]) -> str:
 class Usage:
     input_tokens: int = 0  # all prompt tokens, cached ones included
     cached_tokens: int = 0  # part of input_tokens served from a prompt cache
+    written_tokens: int = 0  # part of input_tokens put into the cache at a higher price
     output_tokens: int = 0  # completion tokens, reasoning included
     reasoning_tokens: int = 0  # part of output_tokens spent on reasoning
     requests: int = 0
@@ -145,6 +146,7 @@ class Usage:
     def add(self, other: Usage) -> None:
         self.input_tokens += other.input_tokens
         self.cached_tokens += other.cached_tokens
+        self.written_tokens += other.written_tokens
         self.output_tokens += other.output_tokens
         self.reasoning_tokens += other.reasoning_tokens
         self.requests += other.requests
@@ -153,6 +155,7 @@ class Usage:
         return {
             "input_tokens": self.input_tokens,
             "cached_tokens": self.cached_tokens,
+            "written_tokens": self.written_tokens,
             "output_tokens": self.output_tokens,
             "reasoning_tokens": self.reasoning_tokens,
             "requests": self.requests,
@@ -160,8 +163,11 @@ class Usage:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Usage:
-        fields = ("input_tokens", "cached_tokens", "output_tokens", "reasoning_tokens", "requests")
-        return cls(**{k: int(data.get(k, 0) or 0) for k in fields})
+        return cls(**{f.name: int(data.get(f.name, 0) or 0) for f in fields(cls)})
+
+
+# A provider that charges for writing to its cache (Anthropic) takes this much of the input price.
+CACHE_WRITE = 1.25
 
 
 @dataclass(slots=True)
@@ -176,7 +182,7 @@ class Price:
         cached_rate = self.input if self.cached is None else self.cached
         fresh = max(usage.input_tokens - usage.cached_tokens, 0)
         return (
-            fresh * self.input
+            (fresh + usage.written_tokens * (CACHE_WRITE - 1)) * self.input
             + usage.cached_tokens * cached_rate
             + usage.output_tokens * self.output
         ) / 1_000_000

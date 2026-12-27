@@ -349,11 +349,11 @@ def test_real_input_drag_keys_and_steps(monkeypatch, tmp_path):
             slid = await call(action="drag", ref="#knob", to_ref="#pad", place="right")
             assert "started no drag and drop" in slid.content
             assert int((await js("parseInt(knob.style.left)")).split()[-1]) > 200
-            # by position: pixels of a screenshot, never guessed ones
+            # by position: the answer names what was there, and the payment check sees it
             await call(action="open", url="play.html")
             unseen = await call(action="drag", x=10, y=10, to_x=50, to_y=50)
             assert unseen.is_error
-            assert "screenshot" in unseen.content
+            assert unseen.meta["blocked_rule"] == "browser-payment"
             await call(action="screenshot")
             at = json.loads(
                 (await js("(r => [r.x + 15, r.y + 15])(knob.getBoundingClientRect())")).split(
@@ -845,3 +845,153 @@ def test_dialogs_errors_pictures_and_tabs_of_a_real_page(monkeypatch, tmp_path):
             await tool.close()
 
     asyncio.run(go())
+
+
+COUNT = """<!doctype html><title>Count</title><body style="margin:0">
+<button id="b" data-testid="more" style="position:absolute;left:0;top:0;width:200px;height:60px"
+ onclick="n.textContent = +n.textContent + 1">More</button>
+<button data-testid="low" style="position:absolute;left:0;top:1500px;width:200px;height:60px"
+ onclick="n.textContent = 'low'">Low</button>
+<p id="n" style="margin-top:80px">0</p><input id="text">
+<script>const step = 1;</script><script src="part.js"></script></body>"""
+
+
+def _call_browser(tmp_path: Path, go: Any, *, looked_at: str = "") -> None:
+    """Runs ``go(call)`` with a browser tool on a folder with a small page."""
+    found = find_browser()
+    if found is None:
+        pytest.skip("no Chromium-family browser installed")
+    (tmp_path / "count.html").write_text(COUNT, encoding="utf-8")
+    (tmp_path / "part.js").write_text("window.part = 'first'", encoding="utf-8")
+    ctx, _asked = _context(tmp_path)
+    tool = BrowserTool(found, tmp_path / "home", looked_at=lambda: looked_at)
+
+    async def call(**args: Any) -> ToolResult:
+        return await tool.run(args, ctx)
+
+    async def main() -> None:
+        try:
+            await go(call)
+        finally:
+            await tool.close()
+
+    asyncio.run(main())
+
+
+def test_the_page_looked_at_is_opened_when_the_browser_has_none(monkeypatch, tmp_path):
+    monkeypatch.delenv("KAROX_BROWSER", raising=False)
+
+    async def go(call: Any) -> None:
+        seen = await call(action="js", code="n.textContent")
+        assert "Result: 0" in seen.content
+        assert "count.html" in seen.content  # says which page it took
+        await call(action="click", ref="#b")
+        # known now: nothing more to say, and the page keeps its state
+        again = await call(action="js", code="n.textContent")
+        assert again.content == "Result: 1"
+
+    _call_browser(tmp_path, go, looked_at=(tmp_path / "count.html").as_uri())
+
+
+def test_without_any_page_the_browser_says_so(monkeypatch, tmp_path):
+    monkeypatch.delenv("KAROX_BROWSER", raising=False)
+
+    async def go(call: Any) -> None:
+        for args in (
+            {"action": "js", "code": "document.querySelector('#n').textContent"},
+            {"action": "steps", "steps": [{"action": "snapshot"}]},
+        ):
+            nothing = await call(**args)
+            assert nothing.is_error
+            assert "no page is open" in nothing.content
+        # an address beside another action is the page meant
+        meant = await call(
+            action="steps", url="count.html", steps=[{"action": "click", "ref": "#b"}]
+        )
+        assert not meant.is_error, meant.content
+        kept = await call(action="js", url="count.html", code="n.textContent")
+        assert kept.content == "Result: 1"  # open already: not loaded again
+
+    _call_browser(tmp_path, go)
+
+
+def test_a_page_changed_on_disk_is_loaded_again_before_it_is_checked(monkeypatch, tmp_path):
+    monkeypatch.delenv("KAROX_BROWSER", raising=False)
+
+    async def go(call: Any) -> None:
+        page = await call(action="open", url="count.html")
+        await call(action="click", ref="#b")
+        assert (await call(action="js", code="n.textContent")).content == "Result: 1"
+        (tmp_path / "part.js").write_text("window.part = 'second one'", encoding="utf-8")
+        fresh = await call(action="js", code="part + n.textContent")
+        assert "Result: second one0" in fresh.content
+        assert "part.js changed" in fresh.content
+        assert (await call(action="js", code="part")).content == "Result: second one"
+        (tmp_path / "part.js").write_text("window.part = 'third'", encoding="utf-8")
+        broke = await call(action="js", code="part.nothing.here")
+        assert broke.is_error
+        assert "part.js changed" in broke.content
+        (tmp_path / "count.html").write_text(COUNT.replace(">More<", ">Add<"), encoding="utf-8")
+        gone = await call(action="click", ref=_ref(page.content, 'button "More"'))
+        assert gone.is_error
+        assert 'button "Add"' in gone.content  # the page as it is, with refs to use
+
+    _call_browser(tmp_path, go)
+
+
+def test_a_point_needs_no_screenshot_first(monkeypatch, tmp_path):
+    monkeypatch.delenv("KAROX_BROWSER", raising=False)
+
+    async def go(call: Any) -> None:
+        count = {"action": "js", "code": "n.textContent"}
+        await call(action="open", url="count.html")
+        hit = await call(action="click", x=100, y=30)
+        assert not hit.is_error, hit.content
+        assert (await call(**count)).content == "Result: 1"
+        # below the window: a place of the whole page's picture
+        await call(action="screenshot", full=True)
+        low = await call(action="click", x=100, y=1530)
+        assert not low.is_error, low.content
+        assert (await call(**count)).content == "Result: low"
+        await call(action="screenshot")
+        outside = await call(action="click", x=100, y=5000)
+        assert outside.is_error
+        assert "outside" in outside.content
+        await call(action="screenshot", ref="#b")
+        unknown = await call(action="click", x=10, y=10)
+        assert unknown.is_error
+        assert "one element" in unknown.content
+        dragged = await call(action="steps", steps=[
+            {"action": "reload"},
+            {"action": "screenshot"},
+            {"action": "drag", "from_x": 10, "from_y": 10, "to_x": 50, "to_y": 20},
+            {"action": "key", "key": " "},
+        ])  # fmt: skip
+        assert not dragged.is_error, dragged.content
+
+    _call_browser(tmp_path, go)
+
+
+def test_scripts_run_the_way_models_write_them(monkeypatch, tmp_path):
+    monkeypatch.delenv("KAROX_BROWSER", raising=False)
+
+    async def go(call: Any) -> None:
+        async def js(code: str) -> str:
+            return (await call(action="js", code=code)).content
+
+        await call(action="open", url="count.html")
+        assert await js("const a = 2; return a + 1;") == "Result: 3"
+        assert await js("await 0; return {a: [1]}") == 'Result: {"a": [1]}'
+        assert await js("const step = 5; step * 2") == "Result: 10"  # the page has a `step`
+        wrong = await js("return n.nothing.here;")
+        assert "TypeError" in wrong
+        left = await call(action="js", code="(async () => { location.reload(); return 1 })()")
+        assert not left.is_error, left.content
+        await call(action="click", ref="more")  # a data-testid or an id is a name too
+        await call(action="click", ref="b")
+        assert await js("n.textContent") == "Result: 2"
+        await call(action="snapshot")
+        bracketed = await call(action="click", ref="[e1]")
+        assert not bracketed.is_error, bracketed.content
+
+    _call_browser(tmp_path, go)

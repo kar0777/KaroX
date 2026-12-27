@@ -170,10 +170,9 @@ class AnthropicProvider(StreamProvider):
                 model = msg.get("model")
                 u = msg.get("usage") or {}
                 usage.cached_tokens = int(u.get("cache_read_input_tokens") or 0)
+                usage.written_tokens = int(u.get("cache_creation_input_tokens") or 0)
                 usage.input_tokens = (
-                    int(u.get("input_tokens") or 0)
-                    + usage.cached_tokens
-                    + int(u.get("cache_creation_input_tokens") or 0)
+                    int(u.get("input_tokens") or 0) + usage.cached_tokens + usage.written_tokens
                 )
             elif kind == "content_block_start":
                 idx = int(event.get("index", 0))

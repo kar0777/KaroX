@@ -341,10 +341,15 @@ function choose(ref, wanted) {
   return 'ok';
 }
 
-// A CSS selector instead of a ref: the first visible match gets a ref.
+// A CSS selector instead of a ref (or a bare id or data-testid): the first visible match gets a ref.
 function select(css) {
-  let all;
-  try { all = [...document.querySelectorAll(css)]; } catch (e) { return { error: 'not a valid CSS selector' }; }
+  let all = [], wrong = false;
+  try { all = [...document.querySelectorAll(css)]; } catch (e) { wrong = true; }
+  if (!all.length) {
+    const named = document.getElementById(css) || document.querySelector('[data-testid="' + CSS.escape(css) + '"]');
+    if (named) all = [named];
+    else if (wrong) return { error: 'not a valid CSS selector' };
+  }
   if (!all.length) return { error: 'nothing on the page matches it' };
   return { ref: refFor(all.find(visible) || all[0]) };
 }

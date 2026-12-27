@@ -414,3 +414,23 @@ def test_a_page_that_cannot_be_opened_says_why(monkeypatch, tmp_path):
     result = asyncio.run(tool.run({"target": "http://127.0.0.1:9/x"}, _ctx(tmp_path)))
     assert result.is_error
     assert "cannot open the page: net::ERR_" in result.content
+
+
+def test_a_file_address_is_a_page_too(monkeypatch, tmp_path):
+    page = tmp_path / "my page.html"
+    page.write_text("<p>x</p>", encoding="utf-8")
+    tool = browser.PageScreenshotTool("unused")
+    asked: list[str] = []
+
+    async def shots(_browser, url, _shots, _wait):
+        asked.append(url)
+        return 0, "", [(b"png", (1280, 800))]
+
+    monkeypatch.setattr(browser, "_shots", shots)
+    for target in (page.as_uri() + "?a=1#b", "my page.html?a=1#b"):
+        result = asyncio.run(tool.run({"target": target}, _ctx(tmp_path)))
+        assert not result.is_error, result.content
+        assert asked[-1] == page.resolve().as_uri() + "?a=1#b"
+        assert tool.looked_at == asked[-1]
+    away = asyncio.run(tool.run({"target": "file://server/share/a.html"}, _ctx(tmp_path)))
+    assert away.is_error

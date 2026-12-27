@@ -112,6 +112,16 @@ THINKING_CUT_NOTICE = (
     "what you have already worked out, decide on the next single action, and take it now "
     "with a tool call (or give your answer). Keep your thinking for this step brief."
 )
+# The same with the call just begun (haiku-pages1: three of four cuts, 60 characters of a
+# write after 64,000 tokens). "Split the file" made the model write a page that fits a
+# reply in six pieces.
+BARELY_BEGUN_NOTICE = (
+    "Your previous response was cut off at the output token limit: nearly all of it went to "
+    "thinking, and what you were writing had only begun. Do not start the analysis over. Use "
+    "what you have already worked out and write it now, whole: this response has the full "
+    "limit again, so a file does not need to be split."
+)
+ROOMY_REPLY = 20_000  # output tokens: a limit this high holds a whole file
 # Asked for after a reply that was all reasoning: one step lower than the configured effort.
 EASIER_EFFORT = {"max": "high", "xhigh": "high", "high": "medium", "medium": "low"}
 # An empty reply (reasoning only, no text and no tool call) repeats when the same request
@@ -452,7 +462,14 @@ class Session:
                         self._ease_effort(emit)
                         self._notice("truncated", THINKING_CUT_NOTICE, emit)
                     else:
-                        self._notice("truncated", TRUNCATION_NOTICE, emit)
+                        written = len(message.content) + sum(
+                            len(call.arguments) for call in message.tool_calls
+                        )
+                        spent = response.usage.output_tokens
+                        # text has about three characters a token
+                        barely = spent >= ROOMY_REPLY and written < spent
+                        notice = BARELY_BEGUN_NOTICE if barely else TRUNCATION_NOTICE
+                        self._notice("truncated", notice, emit)
                     continue
                 truncations = 0  # the limit is on consecutive cut-off replies
                 self._effort = None  # a reply came through: back to the configured effort
