@@ -17,12 +17,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from karox6.core.fileline import hint
 from karox6.core.messages import IMAGE_MAX_BYTES, IMAGE_TYPES
 from karox6.tools.atomic import write_atomic
 from karox6.tools.base import ToolContext, ToolResult
 
 READ_LIMIT = 2000
 READ_MAX_LINE = 2000
+LONG_FILE_CHARS = 8000  # worth a word on how to give it to the user without writing it again
 READ_MAX_BYTES = 50 * 1024
 READ_MAX_FILE_BYTES = 64 * 1024 * 1024  # larger files: grep or a shell slice
 BINARY_PROBE = 8000
@@ -263,8 +265,11 @@ class WriteTool:
         ctx.files.record_write(path)
         lines = content.count("\n") + (0 if content.endswith("\n") or not content else 1)
         verb = "Updated" if existed else "Created"
+        told = _outside_note(ctx, path)
+        if ctx.file_lines and len(content) >= LONG_FILE_CHARS:
+            told += hint(shown)
         return ToolResult(
-            f"{verb} {shown} ({lines} lines).{_outside_note(ctx, path)}",
+            f"{verb} {shown} ({lines} lines).{told}",
             meta={"path": str(path)},
         )
 

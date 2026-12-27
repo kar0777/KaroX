@@ -74,6 +74,11 @@ class FileTracker:
         if observe:
             self.observe(path)
 
+    def wrote(self, path: Path) -> bool:
+        """Whether a tool of this session wrote ``path`` (written any way, ``a/../b`` too)."""
+        wanted = os.path.normcase(os.path.normpath(path))
+        return any(os.path.normcase(os.path.normpath(p)) == wanted for p in self._written)
+
     def seen(self, path: Path) -> bool:
         return self._key(path) in self._seen
 

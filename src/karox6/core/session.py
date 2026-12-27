@@ -35,6 +35,7 @@ from karox6.core import events as ev
 from karox6.core import freshread
 from karox6.core.config import SessionConfig as SessionConfig  # noqa: PLC0414
 from karox6.core.digest import is_tool_failure
+from karox6.core.fileline import FileLines
 from karox6.core.loopguard import (
     LoopGuard,
     ProgressGuard,
@@ -121,6 +122,7 @@ BARELY_BEGUN_NOTICE = (
     "what you have already worked out and write it now, whole: this response has the full "
     "limit again, so a file does not need to be split."
 )
+FILE_LINE_BYTES = 2_000_000  # a bigger file is not put into a reply
 ROOMY_REPLY = 20_000  # output tokens: a limit this high holds a whole file
 # Asked for after a reply that was all reasoning: one step lower than the configured effort.
 EASIER_EFFORT = {"max": "high", "xhigh": "high", "high": "medium", "medium": "low"}
@@ -206,6 +208,7 @@ class Session:
         self._start_context: list[str] = []  # SessionStart's, until a prompt is accepted
         self._hook_halt = ""  # a hook said {"continue": false}: why
         self._subagents = 0
+        self.file_lines = True  # [[file:PATH]] in a reply shows the file (not a subagent's)
         self._tool_map = {t.name: t for t in self.tools}
         self._looked: _Looked | None = None  # the fresh look, until the second one
         self._read_size = 0  # of the files at the early read
@@ -308,6 +311,7 @@ class Session:
             approve=self._make_approver(emit),
             emit=emit,
             deadline=self._deadline,
+            file_lines=self.file_lines,
         )
         if "final_check" in self._tool_map:
             if self._broad_runs is None:  # the code as the session found it, once
@@ -441,7 +445,7 @@ class Session:
                 emit(
                     ev.AssistantMessage(
                         step=steps,
-                        text=message.content,
+                        text=self._with_files(message.content),
                         tool_calls=[c.to_dict() for c in message.tool_calls],
                         finish_reason=response.finish_reason,
                     )
@@ -474,7 +478,7 @@ class Session:
                 truncations = 0  # the limit is on consecutive cut-off replies
                 self._effort = None  # a reply came through: back to the configured effort
                 if not message.tool_calls:
-                    final_text = message.content
+                    final_text = self._with_files(message.content)
                     if response.finish_reason == "content_filter":
                         # The provider cut the reply; it is not the model's final answer.
                         status, reason = "error", "the provider stopped the reply (content_filter)"
@@ -483,7 +487,7 @@ class Session:
                         told, seen = await eyes
                         eyes = None
                         if told:
-                            kept_text = message.content
+                            kept_text = final_text
                             self._notice("fresh_read", told, emit, seen)
                             final_text = ""
                             continue
@@ -495,14 +499,14 @@ class Session:
                         asked = await self._fresh_eyes(built, steps, started, emit)
                         told, seen = await asked if asked else NOTHING
                         if told:
-                            kept_text = message.content
+                            kept_text = final_text
                             self._notice("fresh_read", told, emit, seen)
                             final_text = ""
                             continue
                     elif self._looked is not None:
                         told, seen = await self._second_look(steps, started, emit)
                         if told:
-                            kept_text = message.content
+                            kept_text = final_text
                             self._notice("fresh_read", told, emit, seen)
                             final_text = ""
                             continue
@@ -674,18 +678,20 @@ class Session:
     ) -> ModelResponse | None:
         request = self._request()
         timing = _CallTiming()
+        shown = FileLines(self._file_text)
 
         def on_delta(delta: Delta) -> None:
             timing.delta()
-            if self.config.stream_deltas:
-                emit(
-                    ev.TextDelta(delta.text)
-                    if delta.kind == "text"
-                    else ev.ReasoningDelta(delta.text)
-                )
+            if not self.config.stream_deltas:
+                return
+            if delta.kind != "text":
+                emit(ev.ReasoningDelta(delta.text))
+            elif text := shown.feed(delta.text):
+                emit(ev.TextDelta(text))
 
         def on_retry(attempt: int, delay: float, exc: ProviderError) -> None:
             timing.retry(delay)
+            shown.flush()  # of the attempt that broke off
             emit(ev.Retry(attempt=attempt, delay_s=round(delay, 2), error=str(exc)))
 
         call = complete_with_retry(
@@ -699,6 +705,8 @@ class Session:
                 response = await asyncio.wait_for(call, max(remaining, 1.0))
             except TimeoutError:
                 return None
+        if rest := shown.flush():
+            emit(ev.TextDelta(rest))
         self._account(step, response, emit, timing=timing)
         return response
 
@@ -819,6 +827,20 @@ class Session:
             kept = [i for i in m.images if str(i.get("path")) not in self._retired_pictures]
             out.append(replace(m, images=kept, content=f"{m.content}\n{notes}".strip()))
         return out
+
+    def _file_text(self, name: str) -> str | None:
+        """For ``[[file:...]]`` in a reply: a text file this session wrote, nothing else."""
+        if not self.file_lines:
+            return None
+        with contextlib.suppress(Exception):
+            path = Path(name)
+            path = path if path.is_absolute() else self.workspace / path
+            if self.files.wrote(path) and path.stat().st_size <= FILE_LINE_BYTES:
+                return path.read_text(encoding="utf-8").replace("\r\n", "\n")
+        return None
+
+    def _with_files(self, text: str) -> str:
+        return FileLines(self._file_text).expand(text)
 
     def _ease_effort(self, emit: Callable[[ev.Event], None]) -> None:
         """After a reply that spent the whole output limit on reasoning: ask for one step
@@ -1188,6 +1210,7 @@ class Session:
             tools=[ShellTool(self.shell), ReadTool(), GrepTool(), GlobTool()],
             session_id=f"{self.session_id}.agent-{number}",
         )
+        child.file_lines = False  # its report is for a model: the file's text would fill it
         tag = f"agent-{number}"
         final, status, reason, steps = "", "error", "", 0
         async for event in child.run(prompt):
