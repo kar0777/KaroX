@@ -12,6 +12,14 @@ from collections.abc import Callable
 START = "[[file:"
 _LINE = re.compile(r"^[ \t]*\[\[file:([^\[\]\r\n]+)\]\][ \t]*$", re.MULTILINE)
 
+# Said with the task and not only when the file is written: by the end of a long session
+# the model had forgotten a hint that came 80 messages earlier.
+RULE = (
+    "When the answer is to be the full text of a file you wrote, put [[file:PATH]] in it on a "
+    "line of its own (inside the code block, if one is asked for): KaroX puts the text of the "
+    "file there. Do not write the file out a second time."
+)
+
 
 def hint(path: str) -> str:
     return (

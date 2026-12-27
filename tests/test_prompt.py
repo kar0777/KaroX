@@ -10,6 +10,7 @@ to add tests.
 import asyncio
 import re
 
+from karox6.core.fileline import RULE as FILE_LINE_RULE
 from karox6.core.prompt import BASE_PROMPT, build_system_prompt
 from karox6.core.session import Session, SessionConfig
 from karox6.providers.scripted import ScriptedProvider, Turn
@@ -94,14 +95,14 @@ def test_prompt_names_no_project_library_or_test_runner():
 
 def test_the_model_receives_the_rules(tmp_path):
     system = _first_request_system(tmp_path)
-    assert system.startswith(BASE_PROMPT + "\n\nEnvironment:")
+    assert system.startswith(f"{BASE_PROMPT}\n\n{FILE_LINE_RULE}\n\nEnvironment:")
     assert "Its examples are samples" in system
     assert "inputs the task did not spell out" in system
 
 
 def test_an_appended_variant_follows_the_rules_it_extends(tmp_path):
     system = _first_request_system(tmp_path, system_append="Variant rule.")
-    assert system.startswith(BASE_PROMPT + "\n\nVariant rule.\n\nEnvironment:")
+    assert system.startswith(f"{BASE_PROMPT}\n\n{FILE_LINE_RULE}\n\nVariant rule.\n\nEnvironment:")
     assert build_system_prompt(tmp_path, detect_shell(), base="Other base.").startswith(
         "Other base.\n\nEnvironment:"
     )

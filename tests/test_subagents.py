@@ -48,6 +48,8 @@ def test_subagent_reports_back(tmp_path):
     assert [m.role for m in parent.messages] == ["user", "assistant", "tool", "assistant"]
     child_request = provider.requests[1]
     assert SUBAGENT_APPEND in child_request.system
+    assert "[[file:" in provider.requests[0].system  # its own reply may name a written file
+    assert "[[file:" not in child_request.system
     assert [m.content for m in child_request.messages] == ["Where is x set?"]
     child_tools = {s.name for s in child_request.tools}
     assert "agent" not in child_tools

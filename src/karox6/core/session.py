@@ -35,6 +35,7 @@ from karox6.core import events as ev
 from karox6.core import freshread
 from karox6.core.config import SessionConfig as SessionConfig  # noqa: PLC0414
 from karox6.core.digest import is_tool_failure
+from karox6.core.fileline import RULE as FILE_LINE_RULE
 from karox6.core.fileline import FileLines
 from karox6.core.loopguard import (
     LoopGuard,
@@ -159,6 +160,7 @@ class Session:
         messages: list[Message] | None = None,
         usage: Usage | None = None,
         cost_usd: float = 0.0,
+        file_lines: bool = True,
     ) -> None:
         self.config = config
         self.provider = provider
@@ -208,7 +210,7 @@ class Session:
         self._start_context: list[str] = []  # SessionStart's, until a prompt is accepted
         self._hook_halt = ""  # a hook said {"continue": false}: why
         self._subagents = 0
-        self.file_lines = True  # [[file:PATH]] in a reply shows the file (not a subagent's)
+        self.file_lines = file_lines  # [[file:PATH]] in a reply shows the file
         self._tool_map = {t.name: t for t in self.tools}
         self._looked: _Looked | None = None  # the fresh look, until the second one
         self._read_size = 0  # of the files at the early read
@@ -233,6 +235,8 @@ class Session:
             from karox6.skills import listing
 
             append = "\n\n".join(p for p in (append, listing(self.skills)) if p)
+        if file_lines and config.system_prompt is None and "write" in self._tool_map:
+            append = "\n\n".join(p for p in (FILE_LINE_RULE, append) if p)
         base = config.system_prompt
         if base is None and "final_check" in self._tool_map:
             base = FINAL_CHECK_PROMPT
@@ -1223,8 +1227,8 @@ class Session:
             shell=self.shell,
             tools=[ShellTool(self.shell), ReadTool(), GrepTool(), GlobTool()],
             session_id=f"{self.session_id}.agent-{number}",
+            file_lines=False,  # its report is for a model: the file's text would fill it
         )
-        child.file_lines = False  # its report is for a model: the file's text would fill it
         tag = f"agent-{number}"
         final, status, reason, steps = "", "error", "", 0
         async for event in child.run(prompt):
