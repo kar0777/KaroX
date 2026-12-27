@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [6.0.0b10] - 2026-12-27
+
 ### Fixed
 
 - `browser` checked an outdated page: after an edit of a local page (or of a script or style it uses) the page is loaded again before the next action, and the answer says so. In 35 of 100 recorded page-building sessions a check had been made on the page as it was before the edit, without a word.
