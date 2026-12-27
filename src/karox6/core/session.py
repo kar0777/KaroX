@@ -87,7 +87,7 @@ from karox6.tools.base import (
 )
 from karox6.tools.baseline import Baseline, Snapshotting
 from karox6.tools.broadrun import BroadRuns
-from karox6.tools.files import FileTracker
+from karox6.tools.files import FileTracker, same_path
 from karox6.tools.jobs import JobManager
 from karox6.tools.registry import build_tools
 from karox6.tools.shell import ShellInfo, detect_shell
@@ -445,7 +445,7 @@ class Session:
                 emit(
                     ev.AssistantMessage(
                         step=steps,
-                        text=self._with_files(message.content),
+                        text=self.with_files(message.content),
                         tool_calls=[c.to_dict() for c in message.tool_calls],
                         finish_reason=response.finish_reason,
                     )
@@ -478,7 +478,7 @@ class Session:
                 truncations = 0  # the limit is on consecutive cut-off replies
                 self._effort = None  # a reply came through: back to the configured effort
                 if not message.tool_calls:
-                    final_text = self._with_files(message.content)
+                    final_text = self.with_files(message.content)
                     if response.finish_reason == "content_filter":
                         # The provider cut the reply; it is not the model's final answer.
                         status, reason = "error", "the provider stopped the reply (content_filter)"
@@ -835,11 +835,25 @@ class Session:
         with contextlib.suppress(Exception):
             path = Path(name)
             path = path if path.is_absolute() else self.workspace / path
-            if self.files.wrote(path) and path.stat().st_size <= FILE_LINE_BYTES:
+            if self._wrote(path) and path.stat().st_size <= FILE_LINE_BYTES:
                 return path.read_text(encoding="utf-8").replace("\r\n", "\n")
         return None
 
-    def _with_files(self, text: str) -> str:
+    def _wrote(self, path: Path) -> bool:
+        if self.files.wrote(path):
+            return True
+        # before a resume: the calls of the saved conversation that went through
+        done = {m.tool_call_id for m in self.messages if m.role == "tool" and not m.is_error}
+        return any(
+            call.name == "write"
+            and call.id in done
+            and same_path(self.workspace / str(call.input().get("file_path")), path)
+            for m in self.messages
+            for call in m.tool_calls
+        )
+
+    def with_files(self, text: str) -> str:
+        """``text`` of a reply as the user is to get it: its file lines filled in."""
         return FileLines(self._file_text).expand(text)
 
     def _ease_effort(self, emit: Callable[[ev.Event], None]) -> None:

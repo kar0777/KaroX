@@ -81,3 +81,18 @@ def test_a_reply_gives_the_user_the_file_the_session_wrote(tmp_path):
     assert "".join(e.text for e in events if isinstance(e, ev.TextDelta)) == wanted
     # the conversation keeps the short line
     assert session.messages[-1].content == reply
+
+
+def test_a_resumed_session_still_knows_its_files(tmp_path):
+    page = "<p>line</p>\n" * 1000
+    (tmp_path / "secret.txt").write_text("key", encoding="utf-8")
+    turns = [
+        Turn(calls=[("write", {"file_path": "page.html", "content": page})]),
+        Turn(calls=[("write", {"file_path": "secret.txt", "content": "x"})]),  # refused: unread
+        Turn(text="```html\n[[file:page.html]]\n```"),
+    ]
+    _, session = _run(tmp_path, turns)
+    config = SessionConfig(model="test", workspace=tmp_path, home=tmp_path / "home")
+    again = Session(config, ScriptedProvider([]), messages=session.messages)
+    assert again.with_files(session.messages[-1].content) == f"```html\n{page.rstrip()}\n```"
+    assert again.with_files("[[file:secret.txt]]") == "[[file:secret.txt]]"

@@ -693,6 +693,21 @@ def test_copy_puts_the_last_answer_or_its_code_on_the_clipboard(tmp_path):
     assert "usage: /copy" in term.text
 
 
+def test_copy_takes_the_file_and_not_its_name(tmp_path):
+    page = "<p>line</p>\n" * 1000
+    copied = []
+    chat(
+        tmp_path,
+        [
+            Turn(calls=[("write", {"file_path": "page.html", "content": page})]),
+            Turn(text="Here:\n```html\n[[file:page.html]]\n```"),
+        ],
+        ["the page please", "/copy", "/copy code", "/quit"],
+        copy_to_clipboard=lambda text: copied.append(text) or "fake",
+    )
+    assert copied == [f"Here:\n```html\n{page.rstrip()}\n```", page.rstrip()]
+
+
 def test_copy_without_an_answer_says_so_and_a_clipboard_error_is_shown(tmp_path):
     from karox6.clipboard import ClipboardError
 

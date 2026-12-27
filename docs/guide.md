@@ -299,6 +299,13 @@ Plugins live in `~/.karox6/plugins`; your own `mcp.json` wins over a plugin's se
 same name. Installing a plugin runs nothing, but its MCP servers start with every chat:
 install plugins only from sources you trust.
 
+## Files as answers
+
+When you ask for a complete file as the answer ("reply with only the HTML"), the agent can put
+`[[file:page.html]]` on a line of its own instead of writing the file a second time; you, a
+script reading `karox run` and the saved answer all get the full text. It works only for files
+up to 2 MB that the agent wrote in this session; any other such line stays as it is.
+
 ## Looking at web pages
 
 When Chrome, Edge, Chromium or Brave is installed, the agent has a `page_screenshot` tool:
@@ -333,6 +340,10 @@ input, as from a mouse and keyboard: the page moves focus, fires blur and runs i
 and drop. Events that a script in the page makes do none of that, so the agent is told to
 check the pages it builds this way. `steps` runs a list of actions in one call and stops at
 the first that fails.
+
+A page of your workspace is loaded again before the next action when its file, or a script or
+style it uses, has changed since. With no page open yet, `browser` takes the one that
+`page_screenshot` showed last.
 
 Logins, CAPTCHAs and payments are yours: `action=show` opens the window on your screen
 for you to do the step, and the agent goes on after it. A click on a buy, pay, order or
