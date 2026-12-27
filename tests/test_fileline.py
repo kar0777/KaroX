@@ -10,7 +10,10 @@ from karox6.core.session import Session, SessionConfig
 from karox6.providers.base import Delta
 from karox6.providers.scripted import ScriptedProvider, Turn
 
-FILES = {"a.html": "<p>one</p>\n<p>two</p>\n"}
+FILES = {
+    "a.html": "<p>one</p>\n<p>two</p>\n",
+    "mark.md": "x [[file:a.html]]\n[[file:a.html]]\n",  # its own marks stay
+}
 
 
 @pytest.mark.parametrize(
@@ -19,7 +22,11 @@ FILES = {"a.html": "<p>one</p>\n<p>two</p>\n"}
         ("```html\n[[file:a.html]]\n```", "```html\n<p>one</p>\n<p>two</p>\n```"),
         ("[[file: a.html ]]", "<p>one</p>\n<p>two</p>"),
         ("[[file:other.html]]\n", "[[file:other.html]]\n"),  # not a file it may show
-        ("see [[file:a.html]] there", "see [[file:a.html]] there"),  # words around it
+        # among other words it names the file: the user is not to see the marks
+        ("see [[file:a.html]] there", "see a.html there"),
+        ("It is [[file:a.html]].\n[[file:a.html]] is new", "It is a.html.\na.html is new"),
+        ("a [[file:other.html]] [[b]] [[file:x\n[[", "a [[file:other.html]] [[b]] [[file:x\n[["),
+        ("[[file:mark.md]]\nin [[file:mark.md]]", "x [[file:a.html]]\n[[file:a.html]]\nin mark.md"),
         ("[[a, b], [c]]\n\n[x] [", "[[a, b], [c]]\n\n[x] ["),
         ("plain\n", "plain\n"),
     ],
@@ -37,6 +44,9 @@ def test_other_text_is_not_held_back():
     assert lines.feed("Hel") == "Hel"
     assert lines.feed("lo\n[") == "lo\n"
     assert lines.feed("1] done") == "[1] done"
+    assert lines.feed(" a[") == " a"
+    assert lines.feed("0] and [[fi") == "[0] and "
+    assert lines.feed("ne]]") == "[[fine]]"
 
 
 class _Streaming(ScriptedProvider):

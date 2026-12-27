@@ -10,14 +10,19 @@ import re
 from collections.abc import Callable
 
 START = "[[file:"
-_LINE = re.compile(r"^[ \t]*\[\[file:([^\[\]\r\n]+)\]\][ \t]*$", re.MULTILINE)
+_MARK = r"\[\[file:([^\[\]\r\n]+)\]\]"
+_INLINE = re.compile(_MARK)
+_LINE = re.compile(rf"^[ \t]*{_MARK}[ \t]*$|{_MARK}", re.MULTILINE)
+# the end of a text that may be the start of a mark
+_OPEN = re.compile(r"\[(?:\[(?:f(?:i(?:l(?:e(?::[^\[\]\r\n]*\]?)?)?)?)?)?)?$")
 
 # Said with the task and not only when the file is written: by the end of a long session
 # the model had forgotten a hint that came 80 messages earlier.
 RULE = (
-    "When the answer is to be the full text of a file you wrote, put [[file:PATH]] in it on a "
-    "line of its own (inside the code block, if one is asked for): KaroX puts the text of the "
-    "file there. Do not write the file out a second time."
+    "When the user asked for the full text of a file you wrote as the answer, put "
+    "[[file:PATH]] in it on a line of its own (inside the code block, if one is asked for): "
+    "KaroX puts the text of the file there. Do not write the file out a second time. In every "
+    "other answer name a file by its path alone."
 )
 
 
@@ -37,34 +42,39 @@ class FileLines:
         self._given = False  # the start of the current line is out already
 
     def expand(self, text: str) -> str:
-        if START not in text:
-            return text
+        return self._fill(_LINE, text)
 
+    def _fill(self, marks: re.Pattern[str], text: str) -> str:
         def put(match: re.Match[str]) -> str:
-            found = self._read(match[1].strip())
-            return match[0] if found is None else found.rstrip("\r\n")
+            name = match[match.lastindex or 0].strip()
+            found = self._read(name)
+            if found is None:
+                return match[0]
+            # among other words the mark only names the file
+            alone = marks is _LINE and match.lastindex == 1
+            return found.rstrip("\r\n") if alone else name
 
-        return _LINE.sub(put, text)
+        return marks.sub(put, text) if START in text else text
 
     def feed(self, piece: str) -> str:
-        """The next streamed piece as the user is to see it; only what may be a file line
+        """The next streamed piece as the user is to see it; only what may be a mark
         waits for its end."""
         out = []
         for part in re.findall(r"[^\n]*\n|[^\n]+", piece):
-            if self._given:
-                out.append(part)
-                self._given = not part.endswith("\n")
-                continue
             self._held += part
             start = self._held.lstrip(" \t")
             if part.endswith("\n"):
                 out.append(self.flush())
-            elif not (start.startswith(START) or START.startswith(start)):
-                out.append(self._held)
-                self._held, self._given = "", True
+            elif self._given or not (start.startswith(START) or START.startswith(start)):
+                open_ = _OPEN.search(self._held)
+                end = open_.start() if open_ else len(self._held)
+                ready, self._held = self._held[:end], self._held[end:]
+                out.append(self._fill(_INLINE, ready))
+                self._given = True
         return "".join(out)
 
     def flush(self) -> str:
         """What was held back: the reply, or its line, has ended."""
-        held, self._held, self._given = self._held, "", False
-        return self.expand(held)
+        held, given = self._held, self._given
+        self._held, self._given = "", False
+        return self._fill(_INLINE if given else _LINE, held)
