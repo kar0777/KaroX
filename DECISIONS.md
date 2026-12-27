@@ -98,3 +98,9 @@ are marked **[user]** and are not revisited without asking the user.
 - **D-030** [agent, 2026-12-25; confirmed 2026-12-26] `final_check` is on in the CLI. Whole test suites were half of KaroX's time on
   the Haiku duels; the GLM A/B halved the time at level solves. Confirmed on Haiku against Claude Code (bench `duel48h`, 66 pairs):
   time 0.55 [0.41, 0.72], solves 46 against 43. The default stays.
+- **D-031** [agent, 2026-12-27] `final_check` does NOT end the related tests early. The case for it: half of KaroX's wall time in the `duel48h` pairs was
+  `final_check` (3479 of 7127 s), 9 of 135 recorded checks went past 120 s with 54% of the time of all, and none found anything after 99 s. Tried with the
+  nearest test files first, on 22 recorded changes with planted breaks the new tests do not see (bench `verify13`, bars written before: 95% of all breaks
+  found, 90% where the check ended early). 120 s: 0.34 of the time, but 70 of 75 breaks (93%) and 42 of 47 (89%). 240 s: the four breaks of mempalace-3087
+  were missed again, 90% was out of reach. The first try (`verify12`) had failed as well. Code: branch `early-end`. Kept from it: a killed run reports what ran, and a
+  test that hangs because of the change fails the check. Open idea: answer after two minutes and let the rest run on, in a chat only.

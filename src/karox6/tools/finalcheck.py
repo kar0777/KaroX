@@ -13,6 +13,7 @@ import ast
 import asyncio
 import contextlib
 import glob
+import json
 import os
 import re
 import shlex
@@ -44,6 +45,7 @@ VERIFIED = (
     "The change is verified. Leave the whole suite to CI: run no more tests unless you edit "
     "the code again or the user asked for them."
 )
+PLUGIN = Path(__file__).with_name("pytest_plugin") / "karox_live_report.py"
 MAX_IDS = 100  # failing related tests asked about one by one on the original code
 
 _PYTHON = r"(?:[\w.:~+\\/-]*[\\/])?(?:python|pypy)[\w.]*"
@@ -73,6 +75,7 @@ class Outcome:
     cases: dict[str, str] = field(default_factory=dict)
     peak_mb: int | None = None
     stopped: bool = False  # by KaroX, to free memory: runs again later
+    running: list[str] = field(default_factory=list)  # tests without an end at the time limit
 
     @property
     def bad(self) -> list[str]:
@@ -106,6 +109,35 @@ def read_cases(path: Path) -> dict[tuple[str, str], str]:
         # a test that passes and then errors in teardown is listed twice
         out[key] = "bad" if "bad" in (state, out.get(key)) else state
     return out
+
+
+Case = tuple[str, str]
+
+
+def read_live(path: Path) -> tuple[dict[Case, str], list[Case]]:
+    """What the plugin wrote: cases named as in the JUnit report, the tests without an end."""
+    cases: dict[Case, str] = {}
+    running: dict[Case, None] = {}  # several under pytest-xdist
+    try:
+        rows = path.read_text(encoding="ascii", errors="replace").splitlines()
+    except OSError:
+        return cases, []
+    for row in rows:
+        try:
+            kind, node = json.loads(row)
+        except ValueError:
+            continue  # killed while writing it
+        address, bracket, params = node.partition("[")
+        file, *inner = address.split("::")
+        names = [file.replace("/", ".").removesuffix(".py"), *inner]
+        key = (".".join(names[:-1]), names[-1] + bracket + params)
+        if kind == "start":
+            running[key] = None
+        elif kind == "end":
+            running.pop(key, None)
+        else:
+            cases[key] = "bad" if cases.get(key) == "bad" else kind
+    return cases, list(running)
 
 
 class FinalCheckTool:
@@ -264,6 +296,7 @@ class _Check:
     absent: set[str] = field(default_factory=set)  # targets that name no test
     changed: set[str] = field(default_factory=set)  # new tests the change added or edited
     runs: int = 0
+    live: bool = True  # False once a pytest could not load the plugin
     direct: str | None = None  # the interpreter itself, for runs in the snapshot
 
     @property
@@ -471,9 +504,16 @@ class _Check:
         argv = [*(python or self.python), "-m", "pytest"]
         argv += self.extra if options is None else options
         argv += ["-q", "-rfE", "-p", "no:cacheprovider", "--continue-on-collection-errors"]
+        more = dict(env or {})
+        live = stem.with_suffix(".live")
+        if self.live:
+            argv += ["-p", PLUGIN.stem]
+            paths = {**os.environ, **self.ctx.env, **more}.get("PYTHONPATH")
+            more["PYTHONPATH"] = os.pathsep.join(p for p in (paths, str(PLUGIN.parent)) if p)
+            more["KAROX_LIVE_REPORT"] = str(live)
         argv.append("--maxfail=0")  # the project's own configuration may say -x
         argv += ["--junit-prefix=", f"--junitxml={report.as_posix()}", *targets]
-        full = shell_env({**self.ctx.env, **(env or {})})
+        full = shell_env({**self.ctx.env, **more})
         argv[0] = shutil.which(argv[0], path=full.get("PATH")) or argv[0]
         started = time.monotonic()
         try:
@@ -515,10 +555,25 @@ class _Check:
         out.code = None if run.killed or late else run.returncode
         if run.active:  # a process a test left behind
             await run.kill()
-        for case, state in read_cases(report).items():
+        cases, running = read_live(live)
+        for case, state in (read_cases(report) or cases).items():
             out.cases[self._id(case, targets)] = state
-        with contextlib.suppress(OSError):
-            report.unlink()
+        if out.code is None:
+            out.running = [self._id(case, targets) for case in running]
+        for file in (report, live):
+            with contextlib.suppress(OSError):
+                file.unlink()
+        if self.live and not cases and f'Error importing plugin "{PLUGIN.stem}"' in out.text:
+            self.live = False
+            return await self._pytest(
+                targets,
+                cwd,
+                env,
+                together,
+                yields=yields,
+                python=python,
+                options=options,
+            )
         return out
 
     # -- the original code ----------------------------------------------------------
@@ -724,11 +779,13 @@ class _Check:
             return
         self.related = any(v == "ok" and i not in new for i, v in rest.cases.items())
         label = "All tests on your change" if new else "Related tests on your change"
-        until = ", stopped at the time limit: the tests after that did not run"
+        until = ""
+        if rest.code is None:
+            until = ", stopped at the time limit: the tests after that did not run"
         self.cut = self.cut or rest.code is None
-        self.lines.append(
-            f"{label}: {rest.count()} ({rest.seconds:.1f} s{until if rest.code is None else ''})."
-        )
+        self.lines.append(f"{label}: {rest.count()} ({rest.seconds:.1f} s{until}).")
+        if rest.running:
+            await self._unended(rest.running)
         self._bad_end(rest)
         ids = [i for i in rest.bad if i not in new]
         if not ids:
@@ -794,6 +851,32 @@ class _Check:
         self.unknown = self.unknown or bool(open_)
         if (suspects or self.unknown) and not self.tails:
             self.tails.append(("tests on your change", rest.text))
+
+    async def _unended(self, ids: list[str]) -> None:
+        """Tests that were running at the time limit: slow ones, or ones the change hangs?"""
+        self._list("  running when it was stopped", ids)
+        started = time.monotonic()
+        old = await self._statuses(ids)
+        took = time.monotonic() - started
+        fine = [i for i in ids if old.get(i) == "ok"]
+        if not fine:
+            return
+        until, self.deadline = (
+            self.deadline,
+            min(self.deadline, time.monotonic() + max(10.0, 3 * took)),
+        )
+        again = await self._pytest(
+            [_rel(i, self) for i in fine], self.cwd, options=_plain_options(self.extra)
+        )
+        self.deadline = until
+        hang = again.code is None and again.seconds > 2 * took
+        stuck = [i for i in fine if i in again.bad or (hang and i in again.running)]
+        self._list(
+            f"  pass on a copy of the original code (in {took:.0f} s at most), but on your "
+            f"change fail or do not end (alone, {again.seconds:.0f} s)",
+            stuck,
+        )
+        self.failed = self.failed or bool(stuck)
 
     def _list(self, label: str, ids: list[str]) -> None:
         if ids:

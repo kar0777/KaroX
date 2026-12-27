@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `final_check` on Windows lost every result when the time limit came. Now it reports what ran until then and, on every system, names the test that was running. A test that hangs only with the change fails the check; before, the check counted as passed as far as it ran.
+
 ## [6.0.0b10] - 2026-12-27
 
 ### Fixed

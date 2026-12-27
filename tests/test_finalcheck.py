@@ -14,6 +14,7 @@ from karox6.core.prompt import BASE_PROMPT, FINAL_CHECK_PROMPT
 from karox6.tools import baseline, finalcheck, memuse
 from karox6.tools.baseline import Baseline
 from karox6.tools.finalcheck import PYTHON_CMD, FinalCheckTool
+from karox6.tools.proc import ProcessRun
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -649,7 +650,6 @@ def test_a_related_file_that_did_not_import_before(ctx, repo):
 # -- the time limit --------------------------------------------------------------------
 
 
-@pytest.mark.skipif(os.name == "nt", reason="no Ctrl+C for a hidden process group")
 @pytest.mark.parametrize("broken", [False, True])
 def test_what_ran_until_the_time_limit_counts(ctx, repo, monkeypatch, broken):
     fix(repo, lib=FIXED.replace("a + b", "a + b + 1") if broken else FIXED)
@@ -674,7 +674,6 @@ def test_what_ran_until_the_time_limit_counts(ctx, repo, monkeypatch, broken):
         assert "[final_check: passed as far as it ran" in text
 
 
-@pytest.mark.skipif(os.name == "nt", reason="no Ctrl+C for a hidden process group")
 def test_new_tests_after_the_time_limit_still_run(ctx, repo):
     fix(repo)
     (repo / "tests" / "test_a_slow.py").write_text(
@@ -1224,7 +1223,6 @@ def test_a_file_whose_tests_all_skip_did_not_pass():
     assert finalcheck._state(run, "v.py") == "unknown"
 
 
-@pytest.mark.skipif(os.name == "nt", reason="no Ctrl+C for a hidden process group")
 def test_new_tests_cut_in_the_common_run_are_said_to_be_cut(ctx, repo, monkeypatch):
     fix(repo)
     (repo / "tests" / "test_slow.py").write_text(
@@ -1437,3 +1435,80 @@ def test_the_value_of_an_unknown_option_may_be_a_path(tmp_path, monkeypatch):
     (tmp_path / "tests").mkdir()
     assert finalcheck._plain_options(["--envfile", ".env"]) == ["--envfile", ".env"]
     assert finalcheck._plain_options(["--runslow", "tests"]) == ["--runslow"]
+
+
+# -- results of a run that is killed ---------------------------------------------------
+
+
+def slow_file(ws, name, count, seconds):
+    (ws / "tests" / name).write_text(
+        "import time\nimport pytest\n\n\n"
+        f"@pytest.mark.parametrize('n', range({count}))\n"
+        f"def test_n(n):\n    time.sleep({seconds})\n"
+    )
+
+
+def test_a_killed_run_keeps_its_results_and_names_the_hanging_test(ctx, repo, monkeypatch):
+    async def deaf(self, grace_s):  # as on Windows
+        return False
+
+    monkeypatch.setattr(ProcessRun, "interrupt", deaf)
+    fix(repo)
+    slow_file(repo, "test_hang.py", 1, 120)
+    text = check(
+        ctx,
+        new_tests=["tests/test_lib.py::test_sub"],
+        related_tests=["tests/test_lib.py", "tests/test_hang.py"],
+        timeout=10,
+    ).content
+    assert "New tests on your change: 1 passed" in text
+    assert "also failed on the original code: tests/test_lib.py::test_old_bug" in text
+    assert "running when it was stopped: tests/test_hang.py::test_n[0]" in text
+    assert "[final_check: passed as far as it ran" in text
+
+
+def test_a_test_the_change_hangs_fails_the_check(ctx, repo):
+    (repo / "tests" / "test_loop.py").write_text(
+        "from lib import add\n\n\ndef test_loop():\n    n = 0\n"
+        "    while add(n, 1) < 3:\n        n += 1\n"
+    )
+    git(repo, "add", ".")
+    git(repo, "commit", "-qm", "loop")
+    ctx.original = Baseline.snapshot(repo, ctx.session_dir / "b", ctx.shell)
+    fix(repo, lib=FIXED.replace("return a + b", "return a + b if b != 1 else 0"))
+    text = check(
+        ctx,
+        new_tests=["tests/test_lib.py::test_sub"],
+        related_tests=["tests/test_loop.py"],
+        timeout=10,
+    ).content
+    assert "running when it was stopped: tests/test_loop.py::test_loop" in text
+    assert "do not end (alone, " in text
+    assert "[final_check: FAILED" in text
+
+
+def test_a_pytest_that_cannot_load_the_plugin_runs_without_it(ctx, repo, monkeypatch, tmp_path):
+    monkeypatch.setattr(finalcheck, "PLUGIN", tmp_path / "nowhere" / "karox_live_report.py")
+    fix(repo)
+    text = check(
+        ctx, new_tests=["tests/test_lib.py::test_sub"], related_tests=["tests/test_lib.py"]
+    ).content
+    assert "New tests on your change: 1 passed." in text
+    assert "importing plugin" not in text
+
+
+def test_live_rows_are_named_as_in_the_junit_report(tmp_path):
+    (tmp_path / "a.live").write_text(
+        '["start", "tests/a/test_x.py::C::test_y[p::q/1]"]\n'
+        '["ok", "tests/a/test_x.py::C::test_y[p::q/1]"]\n'
+        '["bad", "tests/a/test_x.py::C::test_y[p::q/1]"]\n'
+        '["end", "tests/a/test_x.py::C::test_y[p::q/1]"]\n'
+        '["bad", "tests/test_broken.py"]\n["start", "tests/test_z.py::t"]\n'
+        '["start", "b"]\n["end", "b"]\n["ok'
+    )
+    cases, running = finalcheck.read_live(tmp_path / "a.live")
+    assert cases == {
+        ("tests.a.test_x.C", "test_y[p::q/1]"): "bad",
+        ("", "tests.test_broken"): "bad",
+    }
+    assert running == [("tests.test_z", "t")]

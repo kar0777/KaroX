@@ -2912,3 +2912,7 @@ By the rule of D-021 (no measurable gain: removed), with what decided it:
   moved only the messages, and said so only when it was used (seen as three false test failures under load). Now the first tool
   that may change files waits for the snapshot (30 s at most), and a snapshot that comes too late is said at once. A snapshot
   takes 0.1 s here, the first one 0.4-1.4 s, so a normal computer waits for nothing.
+- After b10: ending `final_check` after two (or four) minutes of the nearest related tests was built, checked on planted breaks and taken out again (D-031).
+  What stays: a run killed at the time limit keeps its results (a pytest plugin writes them as they come; Windows cannot interrupt a hidden process) and a
+  test the change hangs fails the check. Also looked at and left alone: KaroX's own overhead (none; 0.45 s per request are the bench gateway, the same
+  for Claude Code), steps after a passed check (114 requests, 204 s over 62 tasks, mostly the answer itself).
