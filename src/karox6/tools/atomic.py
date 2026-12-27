@@ -35,7 +35,7 @@ def write_atomic(path: Path, data: bytes) -> None:
             return
     try:
         fd, tmp_name = tempfile.mkstemp(prefix=".karox-", suffix=".tmp", dir=target.parent)
-    except OSError:
+    except PermissionError:
         # The directory forbids new files: write in place, as before.
         target.write_bytes(data)
         return

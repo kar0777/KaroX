@@ -365,20 +365,33 @@ def test_edit_keeps_mixed_line_endings(ctx):
     assert (ctx.workspace / "file").read_bytes() == b"a = 1\r\nb = 20\nc = 3\n"
 
 
-def test_failed_write_leaves_the_old_file(ctx, monkeypatch):
-    from karox6.tools import atomic
-
+@pytest.mark.parametrize("operation", ["tempfile.mkstemp", "os.replace"])
+def test_failed_write_leaves_the_old_file(ctx, monkeypatch, operation):
     (ctx.workspace / "file").write_text("keep me\n")
     read(ctx)
 
-    def boom(src, dst):
+    def boom(*args, **kwargs):
         raise OSError(28, "No space left on device")
 
-    monkeypatch.setattr(atomic.os, "replace", boom)
+    monkeypatch.setattr(f"karox6.tools.atomic.{operation}", boom)
     result = edit(ctx, "keep me", "changed")
     assert result.is_error
+    assert "No space left on device" in result.content
     assert (ctx.workspace / "file").read_text() == "keep me\n"
     assert [p.name for p in ctx.workspace.iterdir()] == ["file"]  # no temp file left
+
+
+def test_edit_in_place_when_directory_forbids_new_files(ctx, monkeypatch):
+    path = ctx.workspace / "file"
+    path.write_text("old\n")
+    read(ctx)
+
+    def denied(**kwargs):
+        raise PermissionError(13, "Permission denied")
+
+    monkeypatch.setattr("karox6.tools.atomic.tempfile.mkstemp", denied)
+    assert not edit(ctx, "old", "new").is_error
+    assert path.read_text() == "new\n"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
