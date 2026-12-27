@@ -174,9 +174,9 @@ test('storage set before the page', async ({ page }) => {
   await page.goto('/'); await expect(page.locator('li')).toHaveCount(1);
 });
 """
-    if sys.platform == "linux":
-        # Chrome 159 there shows a file:// page its old localStorage after 3 of 100 reloads
-        # (plain Playwright, too: 33 of 1063; over http 0 of 379; on Windows never).
+    if sys.platform != "win32":
+        # Chrome 159 on Linux shows a file:// page its old localStorage after 3 of 100 reloads
+        # (plain Playwright, too: 33 of 1063; over http 0 of 379; seen once on macOS, on Windows never).
         code = "\n".join(line for line in code.split("\n") if "// kept" not in line)
     few = "test('few', async ({ page }) => { await page.locator('#add').dispatchEvent('click'); await expect(page.locator('li')).toHaveCount(1); });"
     call = {"url": "index.html", "code": code}
