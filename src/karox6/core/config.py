@@ -35,7 +35,9 @@ class SessionConfig:
     model_efforts: dict[str, tuple[str, ...]] = field(default_factory=dict)
     price: Price | None = None
     apply_patch: bool = False
-    replay_reasoning: str = "turn"  # all | turn | none
+    # all | turn | none. DeepSeek, GLM and Kimi ask for the thinking of every earlier turn;
+    # taking it out also changes the history, so the cache of the last turn was lost.
+    replay_reasoning: str = "all"
     loop_hard_stop: int = 20
     snapshot_on_finish: bool = True  # copy changed files to submissions/NN (grading)
     max_parallel: int = 10

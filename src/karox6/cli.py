@@ -407,7 +407,7 @@ def _add_session_args(p: argparse.ArgumentParser, settings: dict[str, Any] | Non
         action="store_true",
         help="do not copy changed files to <session>/submissions at the end of the run",
     )
-    p.add_argument("--replay-reasoning", choices=["turn", "all", "none"], default="turn")
+    p.add_argument("--replay-reasoning", choices=["all", "turn", "none"], default="all")
     p.add_argument("--system-prompt-file", type=Path, default=None)
     p.add_argument(
         "--append-system-prompt",

@@ -108,11 +108,15 @@ def cache_key_helps(model: str, base_url: str) -> bool:
     return _host_is(base_url, "api.openai.com") and bool(_CACHE_BY_KEY.match(model.lower()))
 
 
+def _zhipu_api(base_url: str) -> bool:
+    return _host_is(base_url, "api.z.ai") or _host_is(base_url, "open.bigmodel.cn")
+
+
 def _thinking_toggle_api(family_key: str, base_url: str) -> bool:
     if family_key == "deepseek":
         return _host_is(base_url, "api.deepseek.com")
     if family_key == "glm-5-2":
-        return _host_is(base_url, "api.z.ai") or _host_is(base_url, "open.bigmodel.cn")
+        return _zhipu_api(base_url)
     return False
 
 
@@ -215,6 +219,15 @@ class OpenAIChatProvider:
             }
         if request.cache_key and cache_key_helps(request.model, self.base_url):
             body["prompt_cache_key"] = request.cache_key
+        if (
+            _zhipu_api(self.base_url)
+            and "no_thinking" not in quirks
+            and "glm-" in body["model"].lower()
+        ):
+            # Before GLM-5.4 the server forgets the thinking of earlier turns unless asked not to.
+            thinking = body.setdefault("thinking", {"type": "enabled"})
+            if thinking["type"] == "enabled":
+                thinking["clear_thinking"] = False
         if self.stream:
             body["stream"] = True
             if "no_stream_options" not in quirks:

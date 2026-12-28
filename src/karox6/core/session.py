@@ -914,7 +914,7 @@ class Session:
         """Drop reasoning the provider should not see again (``replay_reasoning`` policy)."""
         mode = self.config.replay_reasoning
         if mode == "all":
-            return messages
+            return list(messages)
         boundary = len(messages) if mode == "none" else 0
         if mode == "turn":
             for i in range(len(messages) - 1, -1, -1):

@@ -617,3 +617,14 @@ def test_older_openai_models_get_a_cache_key():
     assert [key(openai, m) for m in ("gpt-5", "gpt-5-mini", "gpt-5.5", "gpt-4.1")] == ["s1"] * 4
     assert key(openai, "gpt-5.6-sol") is key(openai, "gpt-6.2-sol") is None
     assert key("https://gateway.test/v1", "gpt-5") is None  # a server may refuse the field
+
+
+def test_glm_is_asked_to_keep_its_earlier_thinking():
+    def thinking(url, model="glm-5.3-flash", effort="high"):
+        asked = ModelRequest(model, "", [Message("user", "hello")], reasoning_effort=effort)
+        return OpenAIChatProvider(url).build_body(asked).get("thinking")
+
+    zhipu = "https://api.z.ai/api/paas/v4"
+    assert thinking(zhipu) == {"type": "enabled", "clear_thinking": False}
+    assert thinking(zhipu, "glm-5.2", "none") == {"type": "disabled"}
+    assert thinking("https://gateway.test/v1") is None

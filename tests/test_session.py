@@ -1217,3 +1217,20 @@ def test_only_a_chat_asks_for_the_longer_cache(tmp_path):
         run(session)
         assert provider.requests[0].pauses is chat
         assert provider.requests[0].cache_key == session.session_id
+
+
+def test_a_new_message_only_adds_to_the_conversation(tmp_path):
+    """What was sent stays as it was: a changed start is no longer in the provider's cache,
+    and DeepSeek, GLM and Kimi want the thinking of every earlier turn back."""
+    turns = [Turn(calls=[("bash", {"command": "echo hi"})]), Turn(text="one"), Turn(text="two")]
+    provider = ScriptedProvider(turns)
+    session = Session(config(tmp_path, chat=True), provider)
+    run(session, "first")
+    for message in session.messages:
+        if message.role == "assistant":
+            message.reasoning = "because"
+    before = [m.to_dict() for m in session._request().messages]
+    run(session, "second")
+    after = [m.to_dict() for m in provider.requests[-1].messages]
+    assert after[: len(before)] == before
+    assert len(after) == len(before) + 1
