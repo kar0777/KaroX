@@ -262,18 +262,28 @@ def enabled(setting: Any = None) -> bool:
     return setting is not False
 
 
+def _line_chars(skill: Skill, longest: int) -> int:
+    return len(skill.name) + min(len(skill.description), longest) + 5  # "- ", ": ", newline
+
+
 def listing(skills: list[Skill]) -> str:
     """The system prompt's part: what each skill is for, so the model knows when to load
     one (never the bodies)."""
     skills = [s for s in skills if s.kind == "skill"]
     if not skills:
         return ""
+    shown = skills[:MAX_SKILLS]
+    # With many skills every description gets shorter; a skill the list leaves out is one
+    # the model never thinks of.
+    longest = DESCRIPTION_MAX_CHARS
+    while longest > 40 and sum(_line_chars(s, longest) for s in shown) > LIST_MAX_CHARS:
+        longest = longest * 9 // 10
     lines: list[str] = []
     budget = LIST_MAX_CHARS
-    for skill in skills[:MAX_SKILLS]:
+    for skill in shown:
         text = skill.description
-        if len(text) > DESCRIPTION_MAX_CHARS:
-            text = text[: DESCRIPTION_MAX_CHARS - 1].rstrip() + "…"
+        if len(text) > longest:
+            text = text[: longest - 1].rstrip() + "…"
         line = f"- {skill.name}: {text}"
         if len(line) > budget:
             break

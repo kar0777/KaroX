@@ -74,6 +74,11 @@ def test_listing_is_bounded_and_lists_no_bodies(tmp_path, user_home):
     text = listing(discover(tmp_path / "ws", None))
     assert "SECRET BODY" not in text
     assert len(text) < 13_000
+    assert "- s79: ddd" in text  # shorter descriptions rather than unknown skills
+    for i in range(80, 230):
+        _skill(root, f"s{i:03d}", "d" * 500)
+    text = listing(discover(tmp_path / "ws", None))
+    assert len(text) < 13_000
     assert "more skills" in text
     assert listing([]) == ""
 

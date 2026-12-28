@@ -248,7 +248,9 @@ Tokens come from the environment variable named in `bearer_token_env`, never fro
 `${VAR}` (or `${env:VAR}`) in `env`, `args`, `headers` and `url` is taken from the
 environment too, so configs written for other MCP clients work as they are. Pictures a
 server returns (a browser screenshot) are saved to a file named in the tool's output.
-Their tools appear to the agent as `mcp__<server>__<tool>`. Tools marked read-only by the
+Their tools appear to the agent as `mcp__<server>__<tool>`. When their definitions are long
+together (more than about 4,000 tokens), the agent gets the names only and looks a tool up
+when it needs it, so connected servers cost little while they are not used. Tools marked read-only by the
 server run in parallel with other reads; large outputs are cut and the rest saved to a file the
 agent can read. `timeout` (seconds, default 600) limits each call; a call that runs over it,
 or that you interrupt, is cancelled on the server too. A server that fails to start is skipped
