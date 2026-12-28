@@ -36,6 +36,7 @@
 - Many tools of MCP servers (more than about 4,000 tokens of definitions) are no longer sent with every request. The model sees their names, looks a definition up with `mcp_tools` and runs a tool with `mcp_call`. Hooks and the display still see the tool's own name.
 - With many skills installed the model sees all their names, with shorter descriptions. Before, the list ended when it was full, and it never heard of the later ones.
 - `read` and `edit` work on UTF-16 text files (what `>` writes in Windows PowerShell) and keep their encoding. `edit` refuses a file over 64 MB at once; before, a failed search in a 300 MB log took more than a minute. A PDF is reported as a binary file.
+- `karox run ... | head` and other broken outputs end the run. Before, it could hang for good when the output closed while a command was starting.
 
 ## [6.0.0b10] - 2026-12-27
 

@@ -689,10 +689,11 @@ async def _run_async(args: argparse.Namespace, task: str) -> int:
             config, provider, approver=approver, extra_tools=mcp_tools, **session_kwargs
         )
         render = _JsonRenderer() if args.json else _TextRenderer()
-        async for event in session.run(task):
-            render(event)
-            if event.type == "run_finished":
-                status = getattr(event, "status", "error")
+        async with contextlib.aclosing(session.run(task)) as events:
+            async for event in events:
+                render(event)
+                if event.type == "run_finished":
+                    status = getattr(event, "status", "error")
     finally:
         await provider.aclose()
         await _close_mcp(mcp_handles)

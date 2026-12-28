@@ -1357,20 +1357,21 @@ class Session:
         )
         tag = f"agent-{number}"
         final, status, reason, steps = "", "error", "", 0
-        async for event in child.run(prompt):
-            if isinstance(event, ev.ToolStarted | ev.ToolFinished):
-                ctx.emit(
-                    replace(event, call_id=f"{tag}:{event.call_id}", name=f"{tag}/{event.name}")
-                )
-            elif isinstance(event, ev.Retry):
-                ctx.emit(event)
-            elif isinstance(event, ev.RunFinished):
-                final, status, reason, steps = (
-                    event.final_text,
-                    event.status,
-                    event.reason,
-                    event.steps,
-                )
+        async with contextlib.aclosing(child.run(prompt)) as events:
+            async for event in events:
+                if isinstance(event, ev.ToolStarted | ev.ToolFinished):
+                    ctx.emit(
+                        replace(event, call_id=f"{tag}:{event.call_id}", name=f"{tag}/{event.name}")
+                    )
+                elif isinstance(event, ev.Retry):
+                    ctx.emit(event)
+                elif isinstance(event, ev.RunFinished):
+                    final, status, reason, steps = (
+                        event.final_text,
+                        event.status,
+                        event.reason,
+                        event.steps,
+                    )
         self.usage.add(child.usage)
         self.cost_usd += child.cost_usd
         with contextlib.suppress(Exception):

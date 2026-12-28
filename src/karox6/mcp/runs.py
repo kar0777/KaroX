@@ -376,12 +376,13 @@ class RunManager:
 
     async def _drive(self, run: Run) -> None:
         try:
-            async for event in run.session.run(run.task):
-                self._record(run, event)
-                if event.type == "run_finished":
-                    run.status = getattr(event, "status", "error")
-                    run.reason = getattr(event, "reason", "")
-                    run.final_text = getattr(event, "final_text", "")
+            async with contextlib.aclosing(run.session.run(run.task)) as events:
+                async for event in events:
+                    self._record(run, event)
+                    if event.type == "run_finished":
+                        run.status = getattr(event, "status", "error")
+                        run.reason = getattr(event, "reason", "")
+                        run.final_text = getattr(event, "final_text", "")
         except asyncio.CancelledError:
             run.status, run.reason = "cancelled", "cancelled by the client"
         except Exception as exc:
