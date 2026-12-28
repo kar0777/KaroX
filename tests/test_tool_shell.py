@@ -374,11 +374,13 @@ def test_finished_reported_jobs_are_forgotten_beyond_a_limit():
     from karox6.tools.jobs import KEEP_FINISHED, JobManager
 
     jobs = JobManager()
-    done = SimpleNamespace(active=False, returncode=0, killed=False, command="true")
+    done = SimpleNamespace(active=False, returncode=0, killed=False, flooded=False, command="true")
     for _ in range(KEEP_FINISHED + 10):
         jobs.register(done)  # type: ignore[arg-type]
         jobs.drain_finished()
-    running = jobs.register(SimpleNamespace(active=True, returncode=None, command="sleep"))
+    running = jobs.register(
+        SimpleNamespace(active=True, returncode=None, flooded=False, command="sleep")
+    )
     assert len(jobs._jobs) == KEEP_FINISHED + 1
     assert jobs.get("1") is None
     assert jobs.get(str(KEEP_FINISHED + 10)) is not None
@@ -532,6 +534,7 @@ def test_a_look_at_a_job_whose_shell_left_does_not_hide_its_end(ctx):
 
     async def scenario():
         run = SimpleNamespace(
+            flooded=False,
             active=True,
             returncode=0,
             command="serve &",
