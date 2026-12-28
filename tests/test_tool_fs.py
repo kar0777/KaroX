@@ -516,3 +516,33 @@ def test_edit_refuses_a_huge_file_at_once(ctx, monkeypatch):
     monkeypatch.setattr("karox6.tools.fs.READ_MAX_FILE_BYTES", 10)
     (ctx.workspace / "file").write_text("x" * 20)
     assert "too large" in edit(ctx, "x", "y").content
+
+
+@pytest.fixture
+def russian(monkeypatch):
+    monkeypatch.setattr("karox6.tools.proc._code_pages", lambda: ("cp866", "cp1251"))
+
+
+def test_an_old_file_in_a_code_page_is_read_and_edited(ctx, russian):
+    path = ctx.workspace / "file"
+    path.write_bytes("Имя;Сумма\r\nИванов;10\r\n".encode("cp1251"))
+    shown = read(ctx).content
+    assert "1: Имя;Сумма\n2: Иванов;10" in shown
+    assert "cp1251" in shown
+    assert not edit(ctx, "Иванов", "Петров").is_error
+    assert path.read_bytes() == "Имя;Сумма\r\nПетров;10\r\n".encode("cp1251")
+    refused = edit(ctx, "Петров", "→")
+    assert refused.is_error
+    assert "cp1251" in refused.content
+    assert path.read_bytes() == "Имя;Сумма\r\nПетров;10\r\n".encode("cp1251")
+
+
+@pytest.mark.parametrize(
+    "data", [b"x = 'caf\xe9'\n", "привет\n".encode() + "мир\n".encode("cp1251"), b"\xd0\x98\xd0"]
+)
+def test_a_page_that_does_not_fit_is_not_guessed(ctx, russian, data):
+    path = ctx.workspace / "file"
+    path.write_bytes(data + b"\ny = 1\n")
+    assert "\ufffd" in read(ctx).content
+    assert not edit(ctx, "y = 1", "y = 2").is_error
+    assert path.read_bytes() == data + b"\ny = 2\n"

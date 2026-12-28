@@ -20,6 +20,7 @@ from typing import Any
 from karox6.core.messages import IMAGE_MAX_BYTES, IMAGE_TYPES
 from karox6.tools.atomic import write_atomic
 from karox6.tools.base import ToolContext, ToolResult
+from karox6.tools.proc import best_page, is_utf8
 
 READ_LIMIT = 2000
 READ_MAX_LINE = 2000
@@ -49,6 +50,27 @@ def _utf16(data: bytes) -> str | None:
         except UnicodeDecodeError:
             pass
     return None
+
+
+# "cafй": a Latin letter beside one of another script, so the page was guessed wrong
+_MIXED_WORD = re.compile(r"[A-Za-z][\u0370-\uffff]|[\u0370-\uffff][A-Za-z]")
+
+
+def _code_page(data: bytes, pages: tuple[str, ...] | None = None) -> str | None:
+    """The Windows code page of an old text file (a CSV of Excel, a PHP page); None for
+    anything that is UTF-8 in part, does not read well or would not be written back the same."""
+    if is_utf8(data) or any(not n.isascii() and is_utf8(n) for n in data.split(b"\n")):
+        return None
+    page = best_page(data, pages)
+    if page is None:
+        return None
+    try:
+        text = data.decode(page)
+        if text.encode(page) != data or _MIXED_WORD.search(text):
+            return None
+    except UnicodeError:
+        return None
+    return page
 
 
 def _too_large(shown: str, size: int) -> ToolResult:
@@ -180,7 +202,8 @@ def _read_file(
         )
     ctx.files.observe(path)
     ctx.files.record_read(path)
-    content = data[2:].decode(codec) if codec else _decode(data)
+    page = None if codec else _code_page(data)
+    content = data[2:].decode(codec) if codec else data.decode(page) if page else _decode(data)
     lines = content.replace("\r\n", "\n").split("\n")
     if lines and lines[-1] == "":
         lines.pop()
@@ -214,6 +237,8 @@ def _read_file(
         footer = f"(End of file - {total} lines.)"
     else:
         footer = f"(Showing lines {offset}-{last} of {total}. Use offset={last + 1} to continue.)"
+    if page:
+        footer += f" (The file is in {page}, not UTF-8; edit keeps that.)"
     body = "\n".join(out)
     used = sum(len(e.encode("utf-8")) + 1 for e in out)
     return (
@@ -340,6 +365,7 @@ class EditTool:
         bom = data[:2] if codec else b"\xef\xbb\xbf" if data[:3] == b"\xef\xbb\xbf" else b""
         # surrogateescape keeps bytes that are not UTF-8 (a Latin-1 fixture) as they were
         # instead of turning them into U+FFFD on write.
+        codec = codec or (None if bom else _code_page(data))
         errors = "strict" if codec else "surrogateescape"
         raw = data[len(bom) :].decode(codec or "utf-8", errors)
         crlfs = raw.count("\r\n")
@@ -375,7 +401,14 @@ class EditTool:
             )
         if crlf:
             updated = updated.replace("\n", "\r\n")
-        payload = bom + updated.encode(codec or "utf-8", errors)
+        try:
+            payload = bom + updated.encode(codec or "utf-8", errors)
+        except UnicodeEncodeError as exc:
+            return ToolResult(
+                f"Error: {shown} is in {codec}, which cannot hold {exc.object[exc.start]!r}. "
+                "Use other characters, or convert the file to UTF-8 first.",
+                is_error=True,
+            )
         try:
             write_atomic(path, payload)
         except OSError as exc:

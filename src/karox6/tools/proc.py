@@ -79,7 +79,7 @@ def _readable(text: str) -> int:
     return sum(c.isalpha() + c.islower() for c in text if c > "\x7f")
 
 
-def _is_utf8(line: bytes) -> bool:
+def is_utf8(line: bytes) -> bool:
     try:
         line.decode("utf-8")
     except UnicodeDecodeError:
@@ -95,15 +95,22 @@ def _cut_utf8(line: bytes) -> bool:
         for end in range(4):
             part = line[start : len(line) - end]
             lost = line[:start] + line[len(line) - end :]
-            if all(byte > 0x7F for byte in lost) and not part.isascii() and _is_utf8(part):
+            if all(byte > 0x7F for byte in lost) and not part.isascii() and is_utf8(part):
                 return True
     return False
+
+
+def best_page(data: bytes, pages: tuple[str, ...] | None = None) -> str | None:
+    """The code page of this computer in which ``data`` reads best; None without any."""
+    pages = _code_pages() if pages is None else pages
+    sample = data[:200_000]
+    return max(pages, key=lambda name: _readable(sample.decode(name, "replace")), default=None)
 
 
 def decode_output(data: bytes, pages: tuple[str, ...] | None = None) -> str:
     """Program output as text. It is UTF-8 with, on Windows, lines in a code page between:
     a Russian ``ping`` or a file name in ``dir`` came back as a row of U+FFFD."""
-    if _is_utf8(data):
+    if is_utf8(data):
         return data.decode("utf-8")
     lines = data.split(b"\n")
     if pages is None:
@@ -111,14 +118,14 @@ def decode_output(data: bytes, pages: tuple[str, ...] | None = None) -> str:
     foreign = [
         number
         for number, line in enumerate(lines)
-        if not _is_utf8(line)
+        if not is_utf8(line)
         and not _CONTROL.search(line)  # a binary file
         and not (number in (0, len(lines) - 1) and _cut_utf8(line))
     ]
     if not pages or not foreign:
         return data.decode("utf-8", "replace")
-    sample = b"\n".join(lines[number] for number in foreign[:200])
-    page = max(pages, key=lambda name: _readable(sample.decode(name, "replace")))
+    page = best_page(b"\n".join(lines[number] for number in foreign[:200]), pages)
+    assert page is not None
     out = [line.decode("utf-8", "replace") for line in lines]
     for number in foreign:
         out[number] = lines[number].decode(page, "replace")
