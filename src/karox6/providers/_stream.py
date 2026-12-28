@@ -7,7 +7,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from karox6.providers.base import STREAM_IDLE_S, ProviderError, stream_lines
+from karox6.providers.base import STREAM_IDLE_S, ProviderError, json_post, stream_lines
 from karox6.providers.openai_chat import _http_error, _sse_error_status
 
 if TYPE_CHECKING:
@@ -50,7 +50,7 @@ class StreamProvider:
         import httpx
 
         try:
-            async with self._http().stream("POST", url, json=body, headers=headers) as resp:
+            async with self._http().stream("POST", url, **json_post(body, headers)) as resp:
                 if resp.status_code >= 400:
                     await resp.aread()
                     raise _http_error(resp.status_code, resp.text, resp.headers)

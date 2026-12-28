@@ -17,6 +17,7 @@ from karox6.providers.base import (
     ModelResponse,
     ProviderError,
     is_empty,
+    json_post,
 )
 
 CACHE_MESSAGE_BREAKPOINTS = 2
@@ -88,7 +89,7 @@ class AnthropicProvider(StreamProvider):
             blocks: list[dict[str, Any]] = []
             if role == "assistant":
                 blocks.extend(m.extra.get("anthropic_thinking") or [])
-                if m.content:
+                if m.content.strip():  # the API refuses a text of spaces
                     blocks.append({"type": "text", "text": m.content})
                 for call in m.tool_calls:
                     use = {"type": "tool_use", "id": call.id, "name": call.name}
@@ -209,7 +210,7 @@ class AnthropicProvider(StreamProvider):
             betas = [headers.get("anthropic-beta"), BINDING_BETA]
             headers["anthropic-beta"] = ",".join(b for b in betas if b)
         try:
-            reply = await self._http().post(url, json=body, headers=headers, timeout=60)
+            reply = await self._http().post(url, **json_post(body, headers), timeout=60)
             said = reply.json().get("usage") if reply.status_code == 200 else None
             read = int(said["cache_read_input_tokens"]) if said else 0
             written = int(said.get("cache_creation_input_tokens") or 0) if said else 0

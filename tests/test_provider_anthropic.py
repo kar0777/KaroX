@@ -589,3 +589,19 @@ def test_the_cache_is_read_once_more_without_output(status):
     request.pauses = True  # a chat: its entry lives an hour
     assert asyncio.run(invoke(request))[1] is None
     assert len(sent) == 1
+
+
+def test_what_json_cannot_carry_is_replaced_not_a_dead_chat():
+    messages = [
+        Message("user", "half \ud83d and whole \ud83d\ude00"),
+        Message(
+            "assistant", "\n\n", tool_calls=[ToolCall("t1", "sum", '{"x": NaN, "s": "\\ud83d"}')]
+        ),
+        Message("tool", "ok", tool_call_id="t1", name="sum"),
+    ]
+    _, sent = run([*TEXT, *END], request=ModelRequest("model", "system", messages))
+    first, second, _ = sent["body"]["messages"]
+    assert first["content"][0]["text"] == "half \ufffd and whole \U0001f600"
+    (use,) = second["content"]  # no text block of spaces
+    assert use["input"] == {"x": "nan", "s": "\ufffd"}
+    assert sent["headers"]["content-type"] == "application/json"

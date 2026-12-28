@@ -26,6 +26,7 @@ from karox6.providers.base import (
     ProviderError,
     StreamStalled,
     is_empty,
+    json_post,
     retry_after_seconds,
     stream_lines,
 )
@@ -260,7 +261,7 @@ class OpenAIChatProvider:
         acc = _Accumulator()
         try:
             if body.get("stream"):
-                async with self._http().stream("POST", url, json=body, headers=headers) as resp:
+                async with self._http().stream("POST", url, **json_post(body, headers)) as resp:
                     if resp.status_code >= 400:
                         await resp.aread()
                         raise _http_error(resp.status_code, resp.text, resp.headers)
@@ -286,7 +287,7 @@ class OpenAIChatProvider:
                             "transport", "stream ended before the response finished"
                         )
             else:
-                resp = await self._http().post(url, json=body, headers=headers)
+                resp = await self._http().post(url, **json_post(body, headers))
                 if resp.status_code >= 400:
                     raise _http_error(resp.status_code, resp.text, resp.headers)
                 acc.feed_complete(resp.json())

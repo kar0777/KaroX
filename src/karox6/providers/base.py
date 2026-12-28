@@ -9,6 +9,8 @@ are thin: no prompt logic, no retries of their own — retries live in
 from __future__ import annotations
 
 import asyncio
+import json
+import math
 import random
 import re
 import time
@@ -416,3 +418,35 @@ def _body_wait(text: str) -> float | None:
             key = "ms" if unit.startswith(("ms", "mil")) else unit[0]
             return float(match.group(1)) * _UNIT_SECONDS[key]
     return None
+
+
+def json_post(body: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
+    """``content`` and ``headers`` of a JSON request. What JSON or UTF-8 cannot carry
+    (half an emoji in a pasted text or a tool argument, NaN in arguments a model wrote)
+    is replaced: it sits in the conversation, so every later request failed on it too."""
+
+    def dump(value: Any) -> str:
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+    try:
+        text = dump(body)
+    except ValueError:
+        text = dump(_finite(body))
+    try:
+        content = text.encode("utf-8")
+    except UnicodeEncodeError:  # two halves next to each other are one character
+        whole = text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+        content = whole.encode("utf-8")
+    if not any(name.lower() == "content-type" for name in headers):
+        headers = {"Content-Type": "application/json", **headers}
+    return {"content": content, "headers": headers}
+
+
+def _finite(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _finite(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_finite(v) for v in value]
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    return value
