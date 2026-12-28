@@ -517,3 +517,11 @@ def test_a_server_that_does_not_know_the_binding_rule_is_asked_without_it():
     asyncio.run(invoke())
     assert [beta is not None for _body, beta in seen] == [True, False, False]
     assert "thinking" not in seen[-1][0]
+
+
+def test_newer_claude_models_have_a_stand_in():
+    stand_in = AnthropicProvider.stand_in
+    assert stand_in("claude-sonnet-5-6") == "claude-sonnet-5-5"
+    assert stand_in("claude-opus-5-6") == "claude-opus-4-8"
+    assert stand_in("claude-haiku-5-5") is None
+    assert stand_in("some-other-model") is None

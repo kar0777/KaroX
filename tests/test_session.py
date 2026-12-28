@@ -1141,3 +1141,42 @@ def test_compact_at_does_not_exceed_what_the_model_takes():
     big = SessionConfig(model="m", workspace=Path(), home=Path(), compact_at_tokens=200_000)
     assert big.compaction_threshold(32_000) < 32_000
     assert big.compaction_threshold(1_000_000) == 200_000
+
+
+class _WithStandIn(ScriptedProvider):
+    """Has a second model for what the first one declines, and none for the second."""
+
+    @staticmethod
+    def stand_in(model):
+        return {"claude-sonnet-5-6": "claude-sonnet-5-5"}.get(model)
+
+
+def test_a_declined_request_goes_on_with_the_stand_in_model(tmp_path):
+    """Sonnet 5.6 declined a harmless DNA task at the first request and the run ended."""
+    declined = Turn(finish_reason="content_filter")
+    provider = _WithStandIn([declined, Turn(calls=[("bash", {"command": "echo 1"})]), Turn("done")])
+    session = Session(config(tmp_path), provider)
+    session.config.model = "claude-sonnet-5-6"
+    events = run(session)
+    assert finish(events).status == "completed"
+    assert finish(events).final_text == "done"
+    asked = [(r.model, r.reasoning_effort) for r in provider.requests]
+    # stays there, at the effort the first model would have used (its own default is high)
+    assert asked == [("claude-sonnet-5-6", None)] + [("claude-sonnet-5-5", "medium")] * 2
+    said = [e.text for e in events if e.type == "notice" and e.kind == "stand_in"]
+    assert len(said) == 1
+    assert "claude-sonnet-5-5" in said[0]
+    # the declined reply is not kept: an empty turn would be refused by the API
+    assert [m.role for m in session.messages] == ["user", "assistant", "tool", "assistant"]
+    session.config.model = "another"  # /model: the user's choice counts again
+    assert session._request().model == "another"
+
+
+def test_a_request_every_model_declines_ends_the_run(tmp_path):
+    provider = _WithStandIn([Turn(finish_reason="content_filter")] * 5)
+    session = Session(config(tmp_path), provider)
+    session.config.model = "claude-sonnet-5-6"
+    events = run(session)
+    assert finish(events).status == "error"
+    assert "content_filter" in finish(events).reason
+    assert len(provider.requests) == 2

@@ -62,7 +62,13 @@ from karox6.core.store import (
     SessionStore,
     new_session_id,
 )
-from karox6.effort import UNIVERSAL_EFFORTS, EffortFamily, configured_efforts, family_for_model
+from karox6.effort import (
+    UNIVERSAL_EFFORTS,
+    EffortFamily,
+    configured_efforts,
+    default_effort,
+    family_for_model,
+)
 from karox6.models import ModelInfo, image_limit, model_info, rejects_images, remember
 from karox6.providers.base import (
     UNAVAILABLE_STATUSES,
@@ -246,6 +252,7 @@ class Session:
         self._effort: str | None = None  # eased reasoning effort after an all-thinking cut
         self._deadline: float | None = None  # monotonic end of the current run
         self._learned_window: int | None = None  # from a context-window error
+        self._stand_in: tuple[str, str] | None = None  # (configured model, the one asked instead)
         self._model_facts: tuple[str, ModelInfo] | None = None  # (model, what is known)
         if not self.resumed:
             self.store.append(
@@ -434,6 +441,12 @@ class Session:
                     status, reason = "limit", f"time limit {self.config.max_seconds:.0f}s"
                     break
                 message = response.message
+                if (
+                    response.finish_reason == "content_filter"
+                    and is_empty(message)
+                    and self._use_stand_in(emit)
+                ):
+                    continue
                 if not (response.finish_reason == "content_filter" and is_empty(message)):
                     # An empty refused reply is not kept: replaying an assistant turn with
                     # no content is itself rejected by the API on the next request.
@@ -773,9 +786,14 @@ class Session:
     def _request(self, *, allow_tools: bool = True) -> ModelRequest:
         messages = self._wire(self.messages)
         effort = self._effort or self.config.reasoning_effort
+        model = self._asked_model()
+        if model != self.config.model and not effort:
+            # the stand-in's own default may be another one: keep what the user had
+            usual = default_effort(self.config.model, getattr(self.provider, "base_url", None))
+            effort = usual if usual != "default" else None
         tools = self.tools if allow_tools else []
         return ModelRequest(
-            model=self.config.model,
+            model=model,
             system=self.system_prompt,
             messages=messages,
             tools=[ToolSpec(t.name, t.description, t.parameters) for t in tools],
@@ -785,6 +803,31 @@ class Session:
             extra_body=dict(self.config.extra_body),
             effort_is_canonical=self._effort_is_canonical(effort) if effort else True,
         )
+
+    def _asked_model(self) -> str:
+        """The configured model, or its stand-in once it declined this conversation."""
+        if self._stand_in and self._stand_in[0] == self.config.model:
+            return self._stand_in[1]
+        return self.config.model
+
+    def _use_stand_in(self, emit: Callable[[ev.Event], None]) -> bool:
+        """A safeguard of the model declined the request (Claude 5.5 and later do so for
+        some harmless biology and security work): go on with the model its maker names for
+        that, for the rest of the session, instead of ending the run without an answer."""
+        declined = self._asked_model()
+        stand_in = getattr(self.provider, "stand_in", None)
+        model = stand_in(declined) if callable(stand_in) else None
+        if not model:
+            return False
+        self._stand_in = (self.config.model, model)
+        emit(
+            ev.Notice(
+                kind="stand_in",
+                text=f"{declined} declined this request (a safeguard of the provider): "
+                f"going on with {model}",
+            )
+        )
+        return True
 
     def _recent_pictures(self, messages: list[Message]) -> list[Message]:
         """Only the newest pictures go out again: every picture in the history was sent

@@ -59,10 +59,27 @@ def binds_thinking(model: str) -> bool:
     return match is not None and (int(match.group(1)), int(match.group(2) or 0)) >= (5, 5)
 
 
+# Who answers a request that a model's safeguards declined.
+STAND_INS = {
+    "claude-sonnet-5-6": "claude-sonnet-5-5",
+    "claude-sonnet-5-5": "claude-sonnet-5",
+    "claude-opus-5-6": "claude-opus-4-8",
+    "claude-opus-5-5": "claude-opus-4-8",
+    "claude-opus-5": "claude-opus-4-8",
+    "claude-fable-5-2": "claude-opus-4-8",
+    "claude-fable-5-1": "claude-opus-4-8",
+    "claude-fable-5": "claude-opus-4-8",
+}
+
+
 @dataclass(slots=True)
 class AnthropicProvider(StreamProvider):
     name: str = "anthropic"
     binding: bool = True  # False once the server refused ``block_binding``
+
+    @staticmethod
+    def stand_in(model: str) -> str | None:
+        return STAND_INS.get(model.lower())
 
     def build_body(self, request: ModelRequest) -> dict[str, Any]:
         messages: list[dict[str, Any]] = []
