@@ -575,3 +575,33 @@ def test_a_command_that_prints_without_end_is_stopped(ctx, monkeypatch):
         assert job.run.log_path.stat().st_size < 4_000_000
 
     asyncio.run(scenario())
+
+
+RUSSIAN = ("cp866", "cp1251")
+
+
+@pytest.mark.parametrize("page", RUSSIAN)
+def test_output_in_a_windows_code_page_is_readable(page):
+    from karox6.tools.proc import decode_output
+
+    said = "Ответ от 127.0.0.1: число байт=32\r\nФайл не найден: отчёт.txt\r\n"
+    assert decode_output(said.encode(page), RUSSIAN) == said
+    mixed = "сборка →\n".encode() + said.encode(page) + "готово ✓\n".encode()
+    assert decode_output(mixed, RUSSIAN) == f"сборка →\n{said}готово ✓\n"
+
+
+def test_western_pages_are_told_apart():
+    from karox6.tools.proc import decode_output
+
+    said = 'Der Befehl "zürück" wurde nicht gefunden, größere Änderung nötig\n'
+    for page in ("cp850", "cp1252"):
+        assert decode_output(said.encode(page), ("cp850", "cp1252")) == said
+
+
+def test_cut_utf8_and_binary_output_are_not_taken_for_a_code_page():
+    from karox6.tools.proc import decode_output
+
+    whole = "привет мир\nещё строка".encode()
+    assert decode_output(whole[1:-1], RUSSIAN) == "\ufffdривет мир\nещё строк\ufffd"
+    assert decode_output(b"\x00\x01\xff\xfe\n", RUSSIAN) == "\x00\x01\ufffd\ufffd\n"
+    assert decode_output("да\n".encode("cp866"), ()) == "\ufffd\ufffd\n"

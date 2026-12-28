@@ -50,7 +50,7 @@ from pathlib import Path
 from typing import Any
 
 from karox6.lifetime import child_priority, join_karox_job
-from karox6.tools.proc import kill_tree
+from karox6.tools.proc import decode_output, kill_tree
 from karox6.tools.shell import ShellInfo
 
 EVENTS = ("PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop", "SessionStart")
@@ -391,4 +391,4 @@ def _close(proc: asyncio.subprocess.Process) -> None:
 
 
 def _text(raw: bytes) -> str:
-    return raw.decode("utf-8", "replace")
+    return decode_output(raw)

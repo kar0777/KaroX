@@ -18,7 +18,7 @@ from karox6.lifetime import bind_to_karox, child_priority, join_karox_job
 HEAD_CAP = 64 * 1024
 TAIL_CAP = 64 * 1024
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[()][A-Z0-9]")
-
+_CONTROL = re.compile(rb"[\x00-\x07\x0b\x0e-\x1a\x1c-\x1f]")
 
 SILENT_NOTE_S = 120
 # A pipe (not `||`) into a filter that can print only after its input ends; `tail -f`
@@ -63,8 +63,70 @@ def flood_note(run: ProcessRun) -> str:
     )
 
 
+def _code_pages() -> tuple[str, ...]:
+    """What Windows programs print in when it is not UTF-8: the console's page (``ping``,
+    ``dir``, Windows PowerShell), then the one of window programs."""
+    if sys.platform != "win32":
+        return ()
+    import ctypes
+
+    kernel = ctypes.windll.kernel32
+    pages = dict.fromkeys((kernel.GetOEMCP(), kernel.GetACP()))
+    return tuple(f"cp{page}" for page in pages if page != 65001)
+
+
+def _readable(text: str) -> int:
+    return sum(c.isalpha() + c.islower() for c in text if c > "\x7f")
+
+
+def _is_utf8(line: bytes) -> bool:
+    try:
+        line.decode("utf-8")
+    except UnicodeDecodeError:
+        return False
+    return True
+
+
+def _cut_utf8(line: bytes) -> bool:
+    """A UTF-8 line that lost a part of its first or last character, or is only that part."""
+    if len(line) == 1:
+        return True
+    for start in range(4):
+        for end in range(4):
+            part = line[start : len(line) - end]
+            lost = line[:start] + line[len(line) - end :]
+            if all(byte > 0x7F for byte in lost) and not part.isascii() and _is_utf8(part):
+                return True
+    return False
+
+
+def decode_output(data: bytes, pages: tuple[str, ...] | None = None) -> str:
+    """Program output as text. It is UTF-8 with, on Windows, lines in a code page between:
+    a Russian ``ping`` or a file name in ``dir`` came back as a row of U+FFFD."""
+    if _is_utf8(data):
+        return data.decode("utf-8")
+    lines = data.split(b"\n")
+    if pages is None:
+        pages = _code_pages()
+    foreign = [
+        number
+        for number, line in enumerate(lines)
+        if not _is_utf8(line)
+        and not _CONTROL.search(line)  # a binary file
+        and not (number in (0, len(lines) - 1) and _cut_utf8(line))
+    ]
+    if not pages or not foreign:
+        return data.decode("utf-8", "replace")
+    sample = b"\n".join(lines[number] for number in foreign[:200])
+    page = max(pages, key=lambda name: _readable(sample.decode(name, "replace")))
+    out = [line.decode("utf-8", "replace") for line in lines]
+    for number in foreign:
+        out[number] = lines[number].decode(page, "replace")
+    return "\n".join(out)
+
+
 def clean_text(data: bytes) -> str:
-    text = data.decode("utf-8", errors="replace")
+    text = decode_output(data)
     text = text.replace("\r\n", "\n")
     return _ANSI.sub("", text)
 

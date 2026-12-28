@@ -43,6 +43,7 @@ ENV_OVERRIDES = {
     # open(path, "w") without an encoding wrote in the ANSI code page (cp1251...) and
     # failed on the first character outside it; UTF-8 mode makes it UTF-8 everywhere
     "PYTHONUTF8": "1",
+    "WSL_UTF8": "1",  # wsl.exe itself prints UTF-16 otherwise
 }
 
 
