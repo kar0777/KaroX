@@ -33,6 +33,7 @@
 - `final_check` in a project whose pytest cannot load KaroX's reporting plugin: when two of its runs went on at once, the second could be reported as failed although its tests pass.
 - `grep` no longer keeps every match in memory: a word in every line of a 42 MB log took 19 s and 2.5 GB, now 1.3 s and 90 MB. A match far into a long line says at which column it is, and one unreadable file no longer switches to the slow search.
 - A chat or run that loses the network (a laptop asleep, a change of Wi-Fi) waits for it for up to 10 minutes and then goes on. Before, it gave up after about 15 s. A server that never answered is still given up quickly.
+- Many tools of MCP servers (more than about 4,000 tokens of definitions) are no longer sent with every request. The model sees their names, looks a definition up with `mcp_tools` and runs a tool with `mcp_call`. Hooks and the display still see the tool's own name.
 
 ## [6.0.0b10] - 2026-12-27
 

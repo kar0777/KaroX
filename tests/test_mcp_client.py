@@ -11,6 +11,7 @@ from karox6.mcp.protocol import McpServer
 from karox6.mcp.runs import RunManager
 from karox6.mcp.transport import HttpMcp
 from karox6.providers.scripted import ScriptedProvider, Turn
+from karox6.tools.base import ToolResult
 
 FAKE = str(Path(__file__).with_name("fake_mcp_server.py"))
 TOKEN = "k" * 24
@@ -71,6 +72,68 @@ def test_session_uses_mcp_tool(tmp_path):
         assert result.content == "echo: from model"
 
     asyncio.run(go())
+
+
+class Remote:
+    """A tool of a server with a definition of ordinary size."""
+
+    read_only = True
+
+    def __init__(self, server, name):
+        self.name, self.description = f"mcp__{server}__{name}", f"{name} of {server}. " * 20
+        self.parameters = {
+            "type": "object",
+            "properties": {"id": {"type": "integer"}},
+            "required": ["id"],
+        }
+
+    async def run(self, args, ctx):
+        return ToolResult(f"{self.name} got {args}")
+
+
+def test_many_mcp_tools_are_shown_by_name_only(tmp_path):
+    tools = [
+        Remote(s, f"{v}_{n}")
+        for s in ("hub", "desk")
+        for v in ("get", "list")
+        for n in "abcdefghijklmnop"
+    ]
+    asked = [
+        ("mcp_tools", {"query": "mcp__hub__get_a, mcp__desk__list_b"}),
+        ("mcp_tools", {"query": "get hub"}),
+        ("mcp_call", {"tool": "mcp__hub__get_a", "arguments": {"id": 7}}),
+        ("mcp_call", {"tool": "mcp__hub__get_a", "arguments": {}}),
+        ("mcp_call", {"tool": "get_a"}),
+        ("mcp__desk__list_b", {"id": "3"}),
+    ]
+
+    def session(tools, turns):
+        cfg = SessionConfig(model="t", workspace=tmp_path, home=tmp_path / "home")
+        return Session(cfg, ScriptedProvider(turns), extra_tools=tools)
+
+    async def go():
+        chat = session(tools, [Turn(calls=[call]) for call in asked] + [Turn(text="ok")])
+        events = [e async for e in chat.run("go")]
+        return chat, events
+
+    chat, events = asyncio.run(go())
+    sent = {t.name: t for t in chat.provider.requests[0].tools}
+    assert "mcp_call" in sent
+    assert not any(name.startswith("mcp__") for name in sent)
+    assert "mcp__hub__: get_a, get_b" in sent["mcp_call"].description
+    first, search, ran, wrong, short, direct = [m for m in chat.messages if m.role == "tool"]
+    assert first.content.count("arguments: {") == 2
+    assert "40 more match" in search.content
+    assert (ran.name, ran.content) == ("mcp_call", "mcp__hub__get_a got {'id': 7}")
+    assert "missing required 'id'" in wrong.content
+    assert '"properties"' in wrong.content
+    assert "Did you mean mcp__hub__get_a or mcp__desk__get_a?" in short.content
+    assert direct.content == "mcp__desk__list_b got {'id': 3}"
+    # the display and the hooks see the tool itself
+    assert [e.name for e in events if e.type == "tool_started"][2] == "mcp__hub__get_a"
+    # a few tools stay as they are
+    few = session(tools[:3], [])
+    assert "mcp__hub__get_a" in {t.name for t in few.tools}
 
 
 def test_http_server_with_bearer(tmp_path, monkeypatch):

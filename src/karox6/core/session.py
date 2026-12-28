@@ -220,6 +220,14 @@ class Session:
         self._hook_halt = ""  # a hook said {"continue": false}: why
         self._subagents = 0
         self._tool_map = {t.name: t for t in self.tools}
+        self._shelved: set[str] = set()  # tools the model sees by name only (mcp.shelf)
+        if mcp := [t for t in self.tools if t.name.startswith("mcp__")]:
+            from karox6.mcp.shelf import shelve
+
+            if shelf := shelve(mcp):
+                self._shelved = {t.name for t in mcp}
+                self.tools = [t for t in self.tools if t.name not in self._shelved] + shelf
+                self._tool_map.update((t.name, t) for t in shelf)
         self._looked: _Looked | None = None  # the fresh look, until the second one
         self._read_size = 0  # of the files at the early read
         self._broken: list[dict[str, str]] = []  # files whose page opened with an error
@@ -988,13 +996,20 @@ class Session:
         self, calls: list[ToolCall], ctx: ToolContext, emit: Callable[[ev.Event], None]
     ) -> str | None:
         """Execute one assistant message's calls; append results. Returns a stop reason or None."""
+        asked = calls
+        if self._shelved:
+            from karox6.mcp.shelf import unwrap
+
+            calls = [self._known(unwrap(call), call) for call in asked]
         results: list[Message | None] = [None] * len(calls)
         index = 0
         sem = asyncio.Semaphore(max(self.config.max_parallel, 1))
 
         async def one(i: int) -> None:
             async with sem:
-                results[i] = await self._run_one(calls[i], ctx, emit)
+                result = await self._run_one(calls[i], ctx, emit)
+                # The history pairs a result with the call the model made (mcp_call).
+                results[i] = result if asked[i] is calls[i] else replace(result, name=asked[i].name)
 
         try:
             while index < len(calls):
@@ -1097,6 +1112,9 @@ class Session:
                 return value
         return None
 
+    def _known(self, inner: ToolCall, asked: ToolCall) -> ToolCall:
+        return inner if self._lookup(inner.name) is not None else asked
+
     async def _run_one(
         self, call: ToolCall, ctx: ToolContext, emit: Callable[[ev.Event], None]
     ) -> Message:
@@ -1119,6 +1137,9 @@ class Session:
                     f"Error: {exc}. Send the call again with corrected arguments.",
                     True,
                 )
+                if tool.name in self._shelved:
+                    schema = json.dumps(tool.parameters, ensure_ascii=False)
+                    content += f" {tool.name} takes: {schema}"
             else:
                 notes: list[str] = []
                 if self._hook_halt:  # by an earlier call of this step
