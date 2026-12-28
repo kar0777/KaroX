@@ -8,6 +8,7 @@
 - When a safeguard of a Claude model declines a request (Sonnet 5.6 did so for a harmless DNA analysis), KaroX goes on with the model that takes over for it, for example Sonnet 5.5, and says so. Before, the run ended at once without an answer.
 - Claude 5.6 has its own row of effort levels: `medium` by default, and `none` becomes `low`, because these models and Opus 5.5 refuse to switch thinking off.
 - `final_check` on Windows lost every result when the time limit came. Now it reports what ran until then and, on every system, names the test that was running. A test that hangs only with the change fails the check; before, the check counted as passed as far as it ran.
+- `final_check` in a project whose pytest cannot load KaroX's reporting plugin: when two of its runs went on at once, the second could be reported as failed although its tests pass.
 
 ## [6.0.0b10] - 2026-12-27
 

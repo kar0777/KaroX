@@ -2916,3 +2916,7 @@ By the rule of D-021 (no measurable gain: removed), with what decided it:
   What stays: a run killed at the time limit keeps its results (a pytest plugin writes them as they come; Windows cannot interrupt a hidden process) and a
   test the change hangs fails the check. Also looked at and left alone: KaroX's own overhead (none; 0.45 s per request are the bench gateway, the same
   for Claude Code), steps after a passed check (114 requests, 204 s over 62 tasks, mostly the answer itself).
+- Sonnet 5.6 duel, why the blind review rates KaroX lower (6.56 against 7.44 on 17 tasks both solve). Stated requirements checked one by one (Gemini Neon, 17 tasks): KaroX misses 2, Claude Code 1, so the
+  gap is not work left undone. Read in the code: real are the blocking `register` in an async batch (langchain), an empty file against a non-empty one merged without a conflict (go-git), taint lost over `break`
+  (bandit), a public package that mirrors the new API forgotten (opa); not faults are the vitest and dateutil ones, which the task orders. On Haiku the same review rated both level where both add tests.
+- CI failure on f1d2ab5: a race in `final_check`, reproduced and fixed (24e34ca, not pushed).

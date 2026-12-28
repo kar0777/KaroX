@@ -506,7 +506,8 @@ class _Check:
         argv += ["-q", "-rfE", "-p", "no:cacheprovider", "--continue-on-collection-errors"]
         more = dict(env or {})
         live = stem.with_suffix(".live")
-        if self.live:
+        plugged = self.live  # another run may find out first that the plugin cannot load
+        if plugged:
             argv += ["-p", PLUGIN.stem]
             paths = {**os.environ, **self.ctx.env, **more}.get("PYTHONPATH")
             more["PYTHONPATH"] = os.pathsep.join(p for p in (paths, str(PLUGIN.parent)) if p)
@@ -563,7 +564,7 @@ class _Check:
         for file in (report, live):
             with contextlib.suppress(OSError):
                 file.unlink()
-        if self.live and not cases and f'Error importing plugin "{PLUGIN.stem}"' in out.text:
+        if plugged and not cases and f'Error importing plugin "{PLUGIN.stem}"' in out.text:
             self.live = False
             return await self._pytest(
                 targets,

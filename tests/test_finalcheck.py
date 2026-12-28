@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -1495,6 +1496,21 @@ def test_a_pytest_that_cannot_load_the_plugin_runs_without_it(ctx, repo, monkeyp
     ).content
     assert "New tests on your change: 1 passed." in text
     assert "importing plugin" not in text
+
+
+def test_every_run_that_goes_on_at_once_does_without_the_plugin(ctx, repo, monkeypatch, tmp_path):
+    monkeypatch.setattr(finalcheck, "PLUGIN", tmp_path / "nowhere" / "karox_live_report.py")
+    one = finalcheck._Check(ctx, [PY], [], repo, time.monotonic() + 300)
+
+    async def at_once():
+        runs: list[ProcessRun] = []
+        return await asyncio.gather(
+            *(one._pytest(["tests/test_lib.py::test_add"], repo, together=runs) for _ in range(3))
+        )
+
+    outs = asyncio.run(at_once())
+    assert [out.code for out in outs] == [0, 0, 0]
+    assert all(list(out.cases.values()) == ["ok"] for out in outs)
 
 
 def test_live_rows_are_named_as_in_the_junit_report(tmp_path):
