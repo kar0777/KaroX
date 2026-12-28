@@ -36,7 +36,27 @@ def _display(path: Path, ctx: ToolContext) -> str:
 
 
 def _is_binary(data: bytes) -> bool:
-    return b"\0" in data[:BINARY_PROBE]
+    return b"\0" in data[:BINARY_PROBE] or data.startswith(b"%PDF-")
+
+
+def _utf16(data: bytes) -> str | None:
+    """The codec of a UTF-16 text with a byte order mark (Windows PowerShell's ``>``)."""
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        codec = "utf-16-le" if data[0] == 0xFF else "utf-16-be"
+        try:
+            if "\0" not in data[2:].decode(codec):  # not UTF-32, not a binary file
+                return codec
+        except UnicodeDecodeError:
+            pass
+    return None
+
+
+def _too_large(shown: str, size: int) -> ToolResult:
+    return ToolResult(
+        f"Error: {shown} is {size // (1024 * 1024)} MB, too large to "
+        "read whole; use grep, or shell head/tail/sed -n on the part you need.",
+        is_error=True,
+    )
 
 
 def _shown_text(text: str) -> str:
@@ -143,18 +163,12 @@ def _read_file(
             # A FIFO without a writer or a device would block the whole session.
             return ToolResult(f"Error: {shown} is not a regular file.", is_error=True), 0
         if info.st_size > READ_MAX_FILE_BYTES:
-            return (
-                ToolResult(
-                    f"Error: {shown} is {info.st_size // (1024 * 1024)} MB, too large to "
-                    "read whole; use grep, or shell head/tail/sed -n on the part you need.",
-                    is_error=True,
-                ),
-                0,
-            )
+            return _too_large(shown, info.st_size), 0
         data = path.read_bytes()
     except OSError as exc:
         return ToolResult(f"Error: cannot read {shown}: {exc}", is_error=True), 0
-    if _is_binary(data):
+    codec = _utf16(data)
+    if codec is None and _is_binary(data):
         kind = IMAGE_TYPES.get(path.suffix.lower())
         if kind is not None and len(data) <= IMAGE_MAX_BYTES:
             # A picture: shown to a model that takes pictures, right after this result.
@@ -166,7 +180,8 @@ def _read_file(
         )
     ctx.files.observe(path)
     ctx.files.record_read(path)
-    lines = _decode(data).replace("\r\n", "\n").split("\n")
+    content = data[2:].decode(codec) if codec else _decode(data)
+    lines = content.replace("\r\n", "\n").split("\n")
     if lines and lines[-1] == "":
         lines.pop()
     total = len(lines)
@@ -313,15 +328,20 @@ class EditTool:
         elif ctx.files.check_fresh(path):
             unsure = "changed on disk since it was last read"
         try:
+            size = path.stat().st_size
+            if size > READ_MAX_FILE_BYTES:
+                return _too_large(shown, size)
             data = path.read_bytes()
         except OSError as exc:
             return ToolResult(f"Error: cannot read {shown}: {exc}", is_error=True)
-        if _is_binary(data):
+        codec = _utf16(data)
+        if codec is None and _is_binary(data):
             return ToolResult(f"Error: {shown} is a binary file.", is_error=True)
-        had_bom = data.startswith(b"\xef\xbb\xbf")
+        bom = data[:2] if codec else b"\xef\xbb\xbf" if data[:3] == b"\xef\xbb\xbf" else b""
         # surrogateescape keeps bytes that are not UTF-8 (a Latin-1 fixture) as they were
         # instead of turning them into U+FFFD on write.
-        raw = (data[3:] if had_bom else data).decode("utf-8", "surrogateescape")
+        errors = "strict" if codec else "surrogateescape"
+        raw = data[len(bom) :].decode(codec or "utf-8", errors)
         crlfs = raw.count("\r\n")
         mixed = 0 < crlfs < raw.count("\n")
         crlf = crlfs > 0 and not mixed
@@ -355,9 +375,7 @@ class EditTool:
             )
         if crlf:
             updated = updated.replace("\n", "\r\n")
-        payload = updated.encode("utf-8", "surrogateescape")
-        if had_bom:
-            payload = b"\xef\xbb\xbf" + payload
+        payload = bom + updated.encode(codec or "utf-8", errors)
         try:
             write_atomic(path, payload)
         except OSError as exc:

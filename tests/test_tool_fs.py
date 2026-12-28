@@ -494,3 +494,25 @@ def test_reading_several_files_shows_their_pictures(ctx):
     (ctx.workspace / "notes.md").write_text("hello\n", encoding="utf-8")
     result = asyncio.run(ReadTool().run({"file_paths": ["shot.png", "notes.md"]}, ctx))
     assert result.images == [ctx.workspace / "shot.png"]
+
+
+@pytest.mark.parametrize("codec", ["utf-16-le", "utf-16-be"])
+def test_utf16_with_a_mark_is_read_and_edited_as_text(ctx, codec):
+    path = ctx.workspace / "file"
+    mark = "\ufeff".encode(codec)
+    path.write_bytes(mark + "строка один\r\nстрока два\r\n".encode(codec))
+    assert "1: строка один\n2: строка два\n" in read(ctx).content
+    assert not edit(ctx, "два", "три").is_error
+    assert path.read_bytes() == mark + "строка один\r\nстрока три\r\n".encode(codec)
+
+
+def test_other_binary_files_with_that_mark_and_pdfs_stay_binary(ctx):
+    for data in (b"\xff\xfe\0\0a\0\0\0", b"%PDF-1.4\n%x"):
+        (ctx.workspace / "file").write_bytes(data)
+        assert "binary" in read(ctx).content
+
+
+def test_edit_refuses_a_huge_file_at_once(ctx, monkeypatch):
+    monkeypatch.setattr("karox6.tools.fs.READ_MAX_FILE_BYTES", 10)
+    (ctx.workspace / "file").write_text("x" * 20)
+    assert "too large" in edit(ctx, "x", "y").content

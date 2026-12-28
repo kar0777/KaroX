@@ -35,6 +35,7 @@
 - A chat or run that loses the network (a laptop asleep, a change of Wi-Fi) waits for it for up to 10 minutes and then goes on. Before, it gave up after about 15 s. A server that never answered is still given up quickly.
 - Many tools of MCP servers (more than about 4,000 tokens of definitions) are no longer sent with every request. The model sees their names, looks a definition up with `mcp_tools` and runs a tool with `mcp_call`. Hooks and the display still see the tool's own name.
 - With many skills installed the model sees all their names, with shorter descriptions. Before, the list ended when it was full, and it never heard of the later ones.
+- `read` and `edit` work on UTF-16 text files (what `>` writes in Windows PowerShell) and keep their encoding. `edit` refuses a file over 64 MB at once; before, a failed search in a 300 MB log took more than a minute. A PDF is reported as a binary file.
 
 ## [6.0.0b10] - 2026-12-27
 
