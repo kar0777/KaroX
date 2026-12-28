@@ -8,6 +8,7 @@
 
 ### Fixed
 
+- Project rules: an `AGENTS.md`, `CLAUDE.md` or `KAROX.md` deeper in the repository was never read. It is now shown with the first call that touches its folder, and again after the conversation was shortened. `@file` imports of a `CLAUDE.md`, `CLAUDE.local.md`, the folders between the git root and the workspace, and your own `~/.karox6/AGENTS.md` count too. Rules over 16,000 characters were cut without a word; now 32,000 are shown and the model is told where to read the rest.
 - Cost of a chat with Claude: its cache now lives for an hour. An answer after more than five minutes had the whole conversation written to the cache again, at 25 times the price of reading it (Opus and Sonnet 5.6).
 - Claude through OpenRouter was never cached: every step paid the full price for the whole conversation.
 - GPT-6.2 and later through the Responses API: the system prompt is cached too; as `instructions` it was billed in full with every request. OpenAI models before GPT-5.6 get a cache key.

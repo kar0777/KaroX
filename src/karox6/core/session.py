@@ -52,11 +52,13 @@ from karox6.core.messages import (
 from karox6.core.prompt import (
     BASE_PROMPT,
     FINAL_CHECK_PROMPT,
+    _git_root,
     build_system_prompt,
     with_chat,
     with_page_tests,
     without_moment,
 )
+from karox6.core.rules import nested_instructions, touched
 from karox6.core.snapshot import write_snapshot
 from karox6.core.store import (
     CANCELLED_RESULT,
@@ -192,11 +194,11 @@ class Session:
             if has_pytest(self.workspace):
                 self.tools.append(FinalCheckTool())
         self.skills: list[Any] = []
+        self._git_root = _git_root(self.workspace)
         if config.skills and tools is None:
-            from karox6.core.prompt import _git_root
             from karox6.skills import SkillTool, discover
 
-            self.skills = discover(self.workspace, config.home, git_root=_git_root(self.workspace))
+            self.skills = discover(self.workspace, config.home, git_root=self._git_root)
             if any(s.kind == "skill" for s in self.skills):
                 self.tools.append(SkillTool(self.skills))
         self.hooks: Any = None  # karox6.hooks.Hooks when the user or a plugin has some
@@ -245,7 +247,12 @@ class Session:
         if config.chat and config.system_prompt is None:
             base = with_chat(base or BASE_PROMPT)
         self.system_prompt = build_system_prompt(
-            self.workspace, self.shell, base=base, append=append
+            self.workspace,
+            self.shell,
+            base=base,
+            append=append,
+            git_root=self._git_root,
+            home=config.home,
         )
         if self.resumed:
             self._keep_prompt(self.session_id)
@@ -992,12 +999,51 @@ class Session:
         last = results[-1]
         if notes and last is not None:
             results[-1] = replace(last, content=last.content + "\n\n" + "\n".join(notes))
+        await self._add_rules(calls, results, ctx, emit)
         for result in results:
             assert result is not None
             self._append(result)
         for text in self.guard.take_reminders():
             self._notice("loop_guard", text, emit)
         return stop
+
+    async def _add_rules(
+        self,
+        calls: list[ToolCall],
+        results: list[Message | None],
+        ctx: ToolContext,
+        emit: Callable[[ev.Event], None],
+    ) -> None:
+        """Show the instruction files of a folder with the first result about it. What was
+        shown is read off the conversation, so after a compaction they come again."""
+        shown = {path for m in self.messages for path in m.meta.get("rules", ())}
+        paths: list[Path] = []
+        for call in calls:
+            try:
+                args = json.loads(call.arguments or "{}")
+                named = touched(call.name, args) if isinstance(args, dict) else []
+                found = [ctx.resolve(p) for p in named]
+            except (ValueError, OSError, RuntimeError):
+                continue
+            paths += found
+            if call.name == "read":
+                shown.update(str(p) for p in found)
+        if not paths:
+            return
+        text, files = await asyncio.to_thread(
+            nested_instructions, paths, self.workspace, self._git_root, shown
+        )
+        last = results[-1]
+        if text and last is not None:
+            results[-1] = replace(
+                last, content=f"{last.content}\n\n{text}", meta={**last.meta, "rules": files}
+            )
+            root = self._git_root or self.workspace
+            names = ", ".join(
+                Path(f).relative_to(root).as_posix() if Path(f).is_relative_to(root) else f
+                for f in files
+            )
+            emit(ev.Notice(kind="rules", text=f"instructions read: {names}"))
 
     def _lookup(self, name: str) -> Tool | None:
         tool = self._tool_map.get(name)

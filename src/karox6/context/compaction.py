@@ -90,7 +90,8 @@ def prune_tool_results(messages: list[Message], keep_last: int = 6) -> int:
             continue
         new = m.content[:PRUNE_HEAD] + PRUNE_MARKER + m.content[-PRUNE_TAIL:]
         removed += len(m.content) - len(new)
-        messages[i] = replace(m, content=new, meta={**m.meta, "pruned": True})
+        kept = {k: v for k, v in m.meta.items() if k != "rules"}  # no longer whole
+        messages[i] = replace(m, content=new, meta={**kept, "pruned": True})
     return removed
 
 
