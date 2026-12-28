@@ -14,7 +14,9 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
+import time
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -22,8 +24,11 @@ from typing import Any
 from karox6.context.spill import write_spill
 from karox6.lifetime import bind_to_karox, join_karox_job
 from karox6.tools.base import ToolContext, ToolResult
+from karox6.tools.files import heavy_folders, leaving_out, repo_root
 
 GLOB_MAX = 100
+GREP_TIMEOUT_S = 60
+WALK_TIMEOUT_S = 15
 GREP_MAX = 250
 GREP_LINE_MAX = 500
 GREP_CONTEXT_MAX = 10
@@ -114,18 +119,29 @@ def _list_files(root: Path, *, include_ignored: bool) -> list[str]:
         if listed is not None:
             return listed
     out: list[str] = []
+    top = len(str(root)) + (not str(root).endswith(os.sep))
+    until = time.monotonic() + WALK_TIMEOUT_S
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS]
-        rel_dir = Path(dirpath).relative_to(root).as_posix()
-        for name in filenames:
-            out.append(name if rel_dir == "." else f"{rel_dir}/{name}")
+        folder = dirpath[top:].replace(os.sep, "/")
+        out += [f"{folder}/{name}" for name in filenames] if folder else filenames
+        if time.monotonic() > until:  # a disk of data below: what was found has to do
+            break
     return out
 
 
+def _skipped(root: Path) -> list[str]:
+    """The repository's huge untracked folders below ``root``, relative to it."""
+    repo = repo_root(root)
+    below = [repo / f for f in heavy_folders(repo) if (repo / f).is_relative_to(root)]
+    return [folder.relative_to(root).as_posix() for folder in below if folder != root]
+
+
 def _git_ls_files(root: Path) -> list[str] | None:
+    listing = ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
     try:
         proc = subprocess.run(
-            ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+            [*listing, *leaving_out(_skipped(root))],
             cwd=root,
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -136,8 +152,7 @@ def _git_ls_files(root: Path) -> list[str] | None:
         return None
     if proc.returncode != 0:
         return None
-    files = [p for p in proc.stdout.decode("utf-8", "replace").split("\0") if p]
-    return [p for p in files if (root / p).is_file()]
+    return [p for p in proc.stdout.decode("utf-8", "replace").split("\0") if p]
 
 
 def _resolve_root(args: dict[str, Any], ctx: ToolContext) -> Path:
@@ -193,16 +208,16 @@ class GlobTool:
 
 def _glob(root: Path, pattern: str) -> list[str]:
     regex = glob_regex(pattern)
+    stamped: list[tuple[float, str]] = []
     for include_ignored in (False, True):
-        files = [f for f in _list_files(root, include_ignored=include_ignored) if regex.match(f)]
-        if files:
+        for rel in _list_files(root, include_ignored=include_ignored):
+            if regex.match(rel):
+                with contextlib.suppress(OSError):  # listed by git, deleted on disk
+                    st = (root / rel).stat()
+                    if stat.S_ISREG(st.st_mode):  # not a submodule
+                        stamped.append((st.st_mtime, rel))
+        if stamped:
             break
-    stamped = []
-    for rel in files:
-        try:
-            stamped.append(((root / rel).stat().st_mtime, rel))
-        except OSError:
-            continue
     stamped.sort(key=lambda item: (-item[0], item[1]))
     return [rel for _, rel in stamped]
 
@@ -276,12 +291,20 @@ class GrepTool:
                 return ToolResult(f"Error: invalid regular expression: {exc}", is_error=True)
             hits = await asyncio.to_thread(_grep_py, root, regex, include)
         if mode == "files":
-            return _format_files(hits, base, ctx)
-        if mode == "count":
-            return _format_counts(hits, base, ctx)
-        if context:
-            hits = await asyncio.to_thread(_with_context, hits, base, context)
-        return _format_hits(hits, base, ctx)
+            result = _format_files(hits, base, ctx)
+        elif mode == "count":
+            result = _format_counts(hits, base, ctx)
+        else:
+            if context:
+                hits = await asyncio.to_thread(_with_context, hits, base, context)
+            result = _format_hits(hits, base, ctx)
+        if skipped := [f"{_prefix(root, ctx)}{folder}/" for folder in _skipped(root)]:
+            shown = ", ".join(skipped[:5]) + (", ..." if len(skipped) > 5 else "")
+            result.content += (
+                f"\n\n(Not searched: untracked folders with very many files: {shown}. To "
+                "search one, give it as `path`.)"
+            )
+        return result
 
 
 async def _grep_rg(
@@ -292,6 +315,8 @@ async def _grep_rg(
     argv = [rg, "--no-config", "--json", "--crlf", *flags, "--regexp", pattern]
     if include:
         argv += ["--glob", include]
+    for folder in _skipped(root):  # after the include: the last glob that matches wins
+        argv += ["--glob", "!/" + re.sub(r"([\\*?\[\]{}!])", r"\\\1", folder)]
     argv.append(".")
     cwd = root if root.is_dir() else root.parent
     if not root.is_dir():
@@ -309,9 +334,13 @@ async def _grep_rg(
         return None
     bind_to_karox(proc.pid)
     try:
-        out, err = await asyncio.wait_for(proc.communicate(), 60)
-    except TimeoutError:
-        return None
+        out, err = await asyncio.wait_for(proc.communicate(), GREP_TIMEOUT_S)
+    except TimeoutError:  # the slower search in Python would take longer still
+        return ToolResult(
+            f"Error: the search took more than {GREP_TIMEOUT_S} s and was stopped. Narrow it "
+            "with `path` or `include`.",
+            is_error=True,
+        )
     finally:
         if proc.returncode is None:  # timed out or cancelled: rg must not search on
             with contextlib.suppress(ProcessLookupError):

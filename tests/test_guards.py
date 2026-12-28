@@ -114,8 +114,8 @@ def test_git_failure_keeps_previous_hash_and_timeout_disables_guard(
     cfg = SessionConfig(model="m", workspace=ws, home=tmp_path / "home_to")
     events = run(Session(cfg, provider))
     assert finished(events).status == "completed"
-    # Call 1 at initialize(), call 2 on step 1 raises TimeoutExpired -> disabled, 0 calls after!
-    assert timeout_calls == 2
+    # Call 1 at initialize(), calls 2 and 3 time out on step 1: disabled, no call after
+    assert timeout_calls == 3
     assert not [e for e in events if isinstance(e, ev.Notice) and e.kind == "progress_guard"]
 
 

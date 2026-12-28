@@ -225,3 +225,48 @@ def test_grep_literal_with_spaces(ctx, backend):
     found = call(GrepTool(), ctx, pattern="def foo (", literal=True, ignore_case=True)
     assert found.content == "a.py\nLine 1: DEF foo (x)"
     assert "DEF" in call(GrepTool(), ctx, pattern="(?m)^def", ignore_case=True).content
+
+
+def test_a_huge_untracked_folder_does_not_slow_git_down(ctx, tmp_path, monkeypatch):
+    from karox6.tools import files as files_mod
+    from karox6.tools.search import _glob
+
+    repo = tmp_path / "repo"
+    (repo / "logs" / "day").mkdir(parents=True)
+    (repo / "new").mkdir()
+    for n in range(12):
+        (repo / "logs" / "day" / f"{n}.log").write_text("x")
+    (repo / "new" / "a.py").write_text("x")
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    monkeypatch.setattr(files_mod, "FOLDER_FILES", 10)
+    monkeypatch.setattr(files_mod, "_heavy", {})
+    asked = []
+    once = files_mod._git_once
+
+    def slow(workspace, args, limit):
+        asked.append(args)
+        if len(asked) == 1:
+            raise subprocess.TimeoutExpired("git", limit)
+        return once(workspace, args, limit)
+
+    monkeypatch.setattr(files_mod, "_git_once", slow)
+    tracker = files_mod.FileTracker(repo)
+    assert files_mod.heavy_folders(repo) == ("logs",)
+    (repo / "new" / "b.py").write_text("x")
+    (repo / "logs" / "day" / "more.log").write_text("x")
+    (repo / "logs" / "mine.txt").write_text("x")
+    tracker.record_write(repo / "logs" / "mine.txt")
+    assert tracker.changed_files() == ["logs/mine.txt", "new/b.py"]
+    assert _glob(repo, "*.py")
+    assert not [p for p in _glob(repo, "*") if p.startswith("logs/")]
+    assert len(_glob(repo, "*.log")) == 13  # nothing else matches: looked for everywhere
+    assert "day/1.log" in _glob(repo / "logs", "**/*")  # asked for this folder
+    assert sorted(_glob(repo / "new", "*")) == ["a.py", "b.py"]
+    ctx.workspace = repo
+    for searcher in (ripgrep(), None):
+        monkeypatch.setattr("karox6.tools.search.ripgrep", lambda exe=searcher: exe)
+        found = call(GrepTool(), ctx, pattern="x").content
+        assert "a.py" in found
+        assert "1.log" not in found
+        assert "Not searched: untracked folders with very many files: logs/." in found
+        assert "1.log" in call(GrepTool(), ctx, pattern="x", path="logs").content

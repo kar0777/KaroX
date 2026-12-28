@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from karox6.tools.base import msys_to_windows
+from karox6.tools.files import without_heavy
 from karox6.tools.proc import ProcessRun, kill_tree
 from karox6.tools.shell import ShellInfo, shell_env
 
@@ -214,7 +215,8 @@ class Baseline:
             if head is None or head.returncode != 0:
                 return None
             rev = head.stdout.decode().strip()
-        listed = _git(root, "ls-files", "-z", "-o", "--exclude-standard", timeout=60, stop=stop)
+        others = ("ls-files", "-z", "-o", "--exclude-standard", *without_heavy(root))
+        listed = _git(root, *others, timeout=60, stop=stop)
         if listed is None or listed.returncode != 0:
             return None  # which files the snapshot lacks is unknown: no claim of absence
         untracked = frozenset(

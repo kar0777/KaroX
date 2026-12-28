@@ -23,8 +23,8 @@ from typing import Any
 
 from karox6.lifetime import Job
 from karox6.tools.files import (
-    STATUS,
     StatusItem,
+    git_status,
     is_ignored,
     norm_path,
     parse_status,
@@ -306,10 +306,15 @@ def _git_snapshot(
     prefix: str = "",
     depth: int = 0,
 ) -> tuple[dict[str, _EntryState], str | None] | None:
-    proc = _run_git(root, *STATUS)
-    if proc is None or proc.returncode != 0:
+
+    def run(args: tuple[str, ...], limit: float) -> bytes | None:
+        proc = _run_git(root, *args, timeout=limit)
+        return proc.stdout if proc is not None and proc.returncode == 0 else None
+
+    out = git_status(root, run)
+    if out is None:
         return None
-    items, head = parse_status(proc.stdout)
+    items, head = parse_status(out)
     untracked_count = sum(1 for it in items if not it.tracked)
     hash_untracked = untracked_count <= _MAX_UNTRACKED_CONTENT_HASH
     entries: dict[str, _EntryState] = {}
