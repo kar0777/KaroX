@@ -182,6 +182,49 @@ class AnthropicProvider(StreamProvider):
         body.update(request.extra_body)
         return body
 
+    def _address(self) -> tuple[str, dict[str, str]]:
+        headers = {
+            "content-type": "application/json",
+            "anthropic-version": "2023-06-01",
+            **self.headers,
+        }
+        if self.api_key:
+            headers["x-api-key"] = self.api_key
+        return self.base_url.rstrip("/") + "/v1/messages", headers
+
+    async def keep_warm(self, request: ModelRequest) -> Usage | None:
+        """Read the cache entry of ``request`` once more so that it lives five minutes
+        longer: the same request with no output, billed as a cache read. None when it
+        cannot be done or the entry was not found (then there is nothing to keep)."""
+        import httpx
+
+        body = self.build_body(request)
+        thinking = body.get("thinking") or {}
+        if request.pauses or thinking.get("type") == "enabled":  # an hour already; refused
+            return None
+        body["max_tokens"] = 0
+        del body["stream"]
+        url, headers = self._address()
+        if "block_binding" in thinking:
+            betas = [headers.get("anthropic-beta"), BINDING_BETA]
+            headers["anthropic-beta"] = ",".join(b for b in betas if b)
+        try:
+            reply = await self._http().post(url, json=body, headers=headers, timeout=60)
+            said = reply.json().get("usage") if reply.status_code == 200 else None
+            read = int(said["cache_read_input_tokens"]) if said else 0
+            written = int(said.get("cache_creation_input_tokens") or 0) if said else 0
+            fresh = int(said.get("input_tokens") or 0) if said else 0
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+        if not said:
+            return None
+        return Usage(
+            input_tokens=fresh + read + written,
+            cached_tokens=read,
+            written_tokens=written,
+            requests=1,
+        )
+
     async def complete(
         self, request: ModelRequest, on_delta: DeltaCallback | None = None
     ) -> ModelResponse:
@@ -254,14 +297,7 @@ class AnthropicProvider(StreamProvider):
                 done = True
             return done
 
-        headers = {
-            "content-type": "application/json",
-            "anthropic-version": "2023-06-01",
-            **self.headers,
-        }
-        if self.api_key:
-            headers["x-api-key"] = self.api_key
-        url = self.base_url.rstrip("/") + "/v1/messages"
+        url, headers = self._address()
 
         def flowing() -> bool:
             return bool(text) or any(fragments.values())

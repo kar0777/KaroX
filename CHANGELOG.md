@@ -10,6 +10,7 @@
 
 - Project rules: an `AGENTS.md`, `CLAUDE.md` or `KAROX.md` deeper in the repository was never read. It is now shown with the first call that touches its folder, and again after the conversation was shortened. `@file` imports of a `CLAUDE.md`, `CLAUDE.local.md`, the folders between the git root and the workspace, and your own `~/.karox6/AGENTS.md` count too. Rules over 16,000 characters were cut without a word; now 32,000 are shown and the model is told where to read the rest.
 - Cost of a chat with Claude: its cache now lives for an hour. An answer after more than five minutes had the whole conversation written to the cache again, at 25 times the price of reading it (Opus and Sonnet 5.6).
+- `karox run` with Claude: a command or reply of more than five minutes no longer costs the cache. Until the next request the entry is read once more every 270 seconds, at 5 % of the input price; the loss was 1.4 to 3.4 % of the price of recorded sessions.
 - Claude through OpenRouter was never cached: every step paid the full price for the whole conversation.
 - GPT-6.2 and later through the Responses API: the system prompt is cached too; as `instructions` it was billed in full with every request. OpenAI models before GPT-5.6 get a cache key.
 - A new message in a chat no longer takes the model's thinking out of the turns before (`--replay-reasoning` is `all` by default). DeepSeek refuses such a request with HTTP 400, GLM and Kimi lose the thread, and the whole last turn was paid again because it was no longer in the cache. GLM on Z.ai is asked to keep it.

@@ -558,3 +558,34 @@ def test_an_hour_in_the_cache_costs_double():
     usage.output_tokens = 0
     dollars = (10 * 2 + 100 * 2.5 + 300 * 4) / 1e6
     assert Price(2, 10, 0.1).cost(usage) == pytest.approx(dollars)
+
+
+@pytest.mark.parametrize("status", [200, 400])
+def test_the_cache_is_read_once_more_without_output(status):
+    sent = []
+
+    def handler(req):
+        sent.append((json.loads(req.content), req.headers.get("anthropic-beta")))
+        usage = {"input_tokens": 3, "cache_read_input_tokens": 900, "output_tokens": 0}
+        return httpx.Response(status, json={"content": [], "usage": usage})
+
+    async def invoke(request):
+        provider = AnthropicProvider("https://example.test", "key")
+        provider._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        body = provider.build_body(request)
+        try:
+            return body, await provider.keep_warm(request)
+        finally:
+            await provider.aclose()
+
+    request = ModelRequest("claude-sonnet-5-6", "system", [Message("user", "hello")])
+    body, usage = asyncio.run(invoke(request))
+    assert len(sent) == 1
+    assert sent[0][0] == {**{k: v for k, v in body.items() if k != "stream"}, "max_tokens": 0}
+    assert "thinking-binding" in sent[0][1]
+    assert usage == (
+        Usage(input_tokens=903, cached_tokens=900, requests=1) if status == 200 else None
+    )
+    request.pauses = True  # a chat: its entry lives an hour
+    assert asyncio.run(invoke(request))[1] is None
+    assert len(sent) == 1

@@ -1234,3 +1234,32 @@ def test_a_new_message_only_adds_to_the_conversation(tmp_path):
     after = [m.to_dict() for m in provider.requests[-1].messages]
     assert after[: len(before)] == before
     assert len(after) == len(before) + 1
+
+
+@pytest.mark.parametrize(("cached", "asked"), [(900, 2), (0, 1)])
+def test_a_long_command_keeps_the_prompt_cache_alive(tmp_path, monkeypatch, cached, asked):
+    from karox6.core import session as module
+
+    class Caching(ScriptedProvider):
+        kept: list = []
+
+        async def keep_warm(self, request):
+            self.kept.append(request)
+            return Usage(input_tokens=1000, cached_tokens=cached, requests=1)
+
+    class Slow(RecordingTool):
+        async def run(self, args, ctx):
+            await asyncio.sleep(0.5)
+            return ToolResult("done")
+
+    monkeypatch.setattr(module, "WARM_EVERY_S", 0.1)
+    monkeypatch.setattr(module, "MAX_WARM", 2)
+    Caching.kept = []
+    provider = Caching([Turn(calls=[("slow", {"value": "x"})]), Turn(text="done")])
+    session = Session(config(tmp_path), provider, tools=[Slow("slow", False, [])])
+    done = finish(run(session))
+    assert done.status == "completed"
+    assert len(provider.kept) == asked
+    assert provider.kept[0].messages == provider.requests[0].messages
+    assert session._warmer is None
+    assert done.usage["cached_tokens"] == cached * asked

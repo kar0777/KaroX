@@ -104,6 +104,8 @@ if TYPE_CHECKING:
     from karox6.tools.browser import PageScreenshotTool, Shot
 
 GENERIC_TOOL_CAP = 60_000
+WARM_EVERY_S = 270.0  # a cache entry of Claude lives 300 s
+MAX_WARM = 12  # about an hour
 SUBAGENT_MAX_STEPS = 40
 SUBAGENT_MAX_SECONDS = 900.0
 TRUNCATION_NOTICE = (
@@ -259,6 +261,7 @@ class Session:
         self._last_input_tokens = 0
         self._last_cached_tokens = 0  # of the last request that measured the context
         self._chars_since_measure = 0
+        self._warmer: asyncio.Task[None] | None = None  # keeps the prompt cache (_keep_warm)
         self._effort: str | None = None  # eased reasoning effort after an all-thinking cut
         self._deadline: float | None = None  # monotonic end of the current run
         self._learned_window: int | None = None  # from a context-window error
@@ -622,6 +625,7 @@ class Session:
             status, reason = "error", f"internal error: {type(exc).__name__}: {exc}"
             emit(ev.ErrorEvent(code="internal", message=reason))
         finally:
+            self._cool_down()
             if eyes is not None:
                 eyes.cancel()
                 await asyncio.gather(eyes, return_exceptions=True)
@@ -706,6 +710,7 @@ class Session:
         emit: Callable[[ev.Event], None],
     ) -> ModelResponse | None:
         request = self._request()
+        self._keep_warm(step, request, emit)
         timing = _CallTiming()
 
         def on_delta(delta: Delta) -> None:
@@ -734,6 +739,36 @@ class Session:
                 return None
         self._account(step, response, emit, timing=timing)
         return response
+
+    def _keep_warm(
+        self, step: int, request: ModelRequest, emit: Callable[[ev.Event], None]
+    ) -> None:
+        """Until the next request, keep the provider's cache of this one alive: Claude's
+        lives five minutes from the start of a request, and after a longer reply or
+        command the whole conversation was written to it again (3.4 % of the price of 81
+        recorded Sonnet sessions; the reads that prevent it cost 0.2 %)."""
+        self._cool_down()
+        ask = getattr(self.provider, "keep_warm", None)
+        if ask is None or request.pauses:
+            return
+
+        async def warm() -> None:
+            for _ in range(MAX_WARM):
+                await asyncio.sleep(WARM_EVERY_S)
+                usage = await ask(request)
+                if usage is None:
+                    return
+                kept = ModelResponse(Message("assistant", ""), usage, "keep_warm")
+                self._account(step, kept, emit, measures_context=False)
+                if usage.cached_tokens < usage.input_tokens // 2:
+                    return  # it was not in the cache: this server keeps none, or not as long
+
+        self._warmer = asyncio.create_task(warm())
+
+    def _cool_down(self) -> None:
+        if self._warmer is not None:
+            self._warmer.cancel()
+            self._warmer = None
 
     def _account(
         self,
