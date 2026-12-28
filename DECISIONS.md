@@ -104,3 +104,10 @@ are marked **[user]** and are not revisited without asking the user.
   found, 90% where the check ended early). 120 s: 0.34 of the time, but 70 of 75 breaks (93%) and 42 of 47 (89%). 240 s: the four breaks of mempalace-3087
   were missed again, 90% was out of reach. The first try (`verify12`) had failed as well. Code: branch `early-end`. Kept from it: a killed run reports what ran, and a
   test that hangs because of the change fails the check. Open idea: answer after two minutes and let the rest run on, in a chat only.
+- **D-032** [agent, 2026-12-29] Ideas of others that KaroX does not take, with the evidence.
+  * A reminder to go through the requirements again after a passing check (TransHarness, arXiv 2611.33757; +1.1 to +7.9 points, the published intervals include zero). The same family failed here
+    in every form: the audit sentence (4 against 8 solved), a fresh reviewer (1 of 12 faults named, gaps "found" in 15 of 18 good solutions), the check against the issue (2 of 40 failures), and tonight
+    the question "which decisions would you have asked about?" at the end of 40 recorded Haiku runs (the real fault in 3 of 20; 6 of 20 solved ones would have been changed).
+  * A bare prompt with a shell for everybody (Freehand, arXiv 2612.02442): better on the strongest models, 5 to 7 points worse on Sonnet, GPT-6 Sol and DeepSeek Flash.
+  * Commands of one step side by side: 3 of 856 steps on GLM and 6 of 1009 on Haiku hold more than one command.
+  * A pointer to the full log in the checkpoint: the checkpoint is 0.3 of 10 points behind the full history, there is nothing to win.

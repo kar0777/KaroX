@@ -2920,3 +2920,14 @@ By the rule of D-021 (no measurable gain: removed), with what decided it:
   gap is not work left undone. Read in the code: real are the blocking `register` in an async batch (langchain), an empty file against a non-empty one merged without a conflict (go-git), taint lost over `break`
   (bandit), a public package that mirrors the new API forgotten (opa); not faults are the vitest and dateutil ones, which the task orders. On Haiku the same review rated both level where both add tests.
 - CI failure on f1d2ab5: a race in `final_check`, reproduced and fixed (24e34ca, not pushed).
+
+## A night of free ideas on the same model (2026-12-28/29, local commits after e63633d, not pushed)
+Asked for: a leap that costs nothing. Looked at first: what KaroX loses in long conversations, then what others publish.
+- Built, each with tests: the thinking of earlier turns stays in a chat; an hour-long prompt cache in a chat; Claude cached through OpenRouter; a resumed chat keeps its prompt; `/compact KEEP`;
+  servers started in one turn live on; a lost network is waited out for 10 minutes; deeper project rules are read; `grep` and `glob` on huge inputs (42 MB log: 19 s and 2.5 GB before, 1.3 s and 87 MB now);
+  UTF-16 files; output in Windows code pages; a run whose output breaks ends (it hung for good).
+- Many MCP tools are shown by name only (`mcp/shelf.py`, from MiniMax Code, arXiv 2612.13801). 78 made-up tools, 5 tasks on Haiku 5.5: 5 of 5 solved before and after, 605k against 203k input tokens,
+  price ratio 0.37. A small sample; the rest runs on the free lane (bench `data/prereg/mcpshelf.md`).
+- Conversations of many requests (EvoCode-Bench on GLM-5.3-Flash, three of four): 17 of 23 rounds, 1109 of 1116 checks. Two requirements missed when they were new, none broken by a later request. So "regression
+  checks between rounds" would repair nothing here. Without a rival on the same tasks this says nothing about KaroX against others.
+- Looked at and not built: see D-032.
