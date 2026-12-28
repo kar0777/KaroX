@@ -546,3 +546,14 @@ def test_a_page_that_does_not_fit_is_not_guessed(ctx, russian, data):
     assert "\ufffd" in read(ctx).content
     assert not edit(ctx, "y = 1", "y = 2").is_error
     assert path.read_bytes() == data + b"\ny = 2\n"
+
+
+def test_a_file_named_in_other_letters_keeps_its_name(ctx):
+    (ctx.workspace / "Readme.md").write_text("one\n")
+    if not (ctx.workspace / "README.md").exists():
+        pytest.skip("this file system tells the two names apart")
+    assert not call(
+        EditTool(), ctx, file_path="README.md", old_string="one", new_string="two"
+    ).is_error
+    assert [p.name for p in ctx.workspace.iterdir()] == ["Readme.md"]
+    assert (ctx.workspace / "Readme.md").read_text() == "two\n"

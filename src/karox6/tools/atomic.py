@@ -10,12 +10,26 @@ from __future__ import annotations
 import contextlib
 import os
 import shutil
+import sys
 import tempfile
 from pathlib import Path
 
 # Read once: os.umask can only be read by setting it, which is not thread-safe later.
 _UMASK = os.umask(0)
 os.umask(_UMASK)
+
+
+def _named_as_on_disk(target: Path) -> Path:
+    """``Readme.md`` asked for as ``README.md``: Windows and macOS open it, but replacing it
+    would rename it too, and the project breaks on Linux."""
+    try:
+        names = os.listdir(target.parent)
+    except OSError:
+        return target
+    if target.name in names:
+        return target
+    same = [name for name in names if name.casefold() == target.name.casefold()]
+    return target.with_name(same[0]) if len(same) == 1 else target
 
 
 def write_atomic(path: Path, data: bytes) -> None:
@@ -26,6 +40,8 @@ def write_atomic(path: Path, data: bytes) -> None:
     target = Path(os.path.realpath(path)) if path.is_symlink() else path
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.exists():
+        if sys.platform in ("win32", "darwin"):
+            target = _named_as_on_disk(target)
         info = target.stat()
         if not os.access(target, os.W_OK):
             raise PermissionError(13, "Permission denied", str(target))
