@@ -10,6 +10,11 @@ from karox6.core.messages import Price
 from karox6.providers.base import RetryPolicy
 from karox6.settings import default_home
 
+# Models take far more, but every step reads the whole conversation again: over 203 recorded
+# long sessions (99,000 requests) shortening it at 200k (80% of this) instead of 320k costs
+# 10-16% less.
+CONTEXT_LIMIT = 250_000
+
 
 @dataclass(slots=True)
 class SessionConfig:
@@ -22,7 +27,7 @@ class SessionConfig:
     max_cost_usd: float | None = None
     max_output_tokens: int | None = None
     context_window: int | None = None  # what the served model accepts (None: unknown)
-    context_limit: int = 400_000  # the user's working budget; the smaller of the two counts
+    context_limit: int = CONTEXT_LIMIT  # the user's working budget; the smaller of the two counts
     compact_at_tokens: int | None = None  # default: derived from the effective window
     temperature: float | None = None
     reasoning_effort: str | None = None
@@ -54,7 +59,7 @@ class SessionConfig:
         """Tokens the conversation may use: the user's limit, capped by the model's window
         when it is known and by what a context-window error taught the session."""
         known = [v for v in (self.context_window, self.context_limit, learned) if v]
-        return min(known) if known else 400_000
+        return min(known) if known else CONTEXT_LIMIT
 
     def compaction_threshold(self, learned: int | None = None) -> int:
         window = self.effective_window(learned)

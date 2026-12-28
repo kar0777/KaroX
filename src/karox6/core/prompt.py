@@ -262,6 +262,14 @@ def _git(workspace: Path, *args: str) -> str | None:
     return proc.stdout.decode("utf-8", "replace").strip()
 
 
+_MOMENT = re.compile(r"^- (?:Date|Git): .*$", re.M)
+
+
+def without_moment(prompt: str) -> str:
+    """The system prompt without the lines that change by themselves."""
+    return _MOMENT.sub("", prompt)
+
+
 def git_summary(workspace: Path) -> str:
     if _git(workspace, "rev-parse", "--is-inside-work-tree") != "true":
         return "Git: not a git repository"

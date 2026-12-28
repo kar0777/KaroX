@@ -2,8 +2,16 @@
 
 ## [Unreleased]
 
+### Changed
+
+- A conversation is shortened at 200,000 tokens instead of 320,000 (`--context-limit` is 250000 by default): every step reads all of it again. For GPT-5.4 and later KaroX also stays below the 272,000 tokens where the price doubles.
+
 ### Fixed
 
+- Cost of a chat with Claude: its cache now lives for an hour. An answer after more than five minutes had the whole conversation written to the cache again, at 25 times the price of reading it (Opus and Sonnet 5.6).
+- Claude through OpenRouter was never cached: every step paid the full price for the whole conversation.
+- GPT-6.2 and later through the Responses API: the system prompt is cached too; as `instructions` it was billed in full with every request. OpenAI models before GPT-5.6 get a cache key.
+- Resuming or forking a session keeps its system prompt. The number of changed files in it was another one after any work, so the cache was lost, and Claude also lost its thinking from before.
 - Claude Opus 5.6, Sonnet 5.6 and the other models that tie their reasoning to the conversation: after a compaction, or once older pictures were no longer resent, the next request was refused with HTTP 400 and the run ended. The reasoning from before is now left out by the API and the work goes on.
 - When a safeguard of a Claude model declines a request (Sonnet 5.6 did so for a harmless DNA analysis), KaroX goes on with the model that takes over for it, for example Sonnet 5.5, and says so. Before, the run ended at once without an answer.
 - Claude 5.6 has its own row of effort levels: `medium` by default, and `none` becomes `low`, because these models and Opus 5.5 refuse to switch thinking off.

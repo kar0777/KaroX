@@ -591,3 +591,29 @@ def test_openrouter_receives_the_reasoning_object():
     body = OpenAIChatProvider("https://openrouter.ai/api/v1").build_body(req)
     assert body["reasoning"] == {"effort": "high"}
     assert "reasoning_effort" not in body
+
+
+def test_claude_is_cached_through_openrouter():
+    """There Claude is cached only on request: without it every step paid for everything."""
+
+    def body(url, model, **extra):
+        asked = ModelRequest(model, "system", [Message("user", "hello")], **extra)
+        return OpenAIChatProvider(url).build_body(asked)
+
+    router = "https://openrouter.ai/api/v1"
+    assert body(router, "anthropic/claude-sonnet-5.6")["cache_control"] == {"type": "ephemeral"}
+    chat = body(router, "anthropic/claude-sonnet-5.6", pauses=True)
+    assert chat["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+    assert "cache_control" not in body(router, "deepseek/deepseek-v4.1-flash")
+    assert "cache_control" not in body("https://gateway.test/v1", "claude-sonnet-5-6")
+
+
+def test_older_openai_models_get_a_cache_key():
+    def key(url, model):
+        asked = ModelRequest(model, "", [Message("user", "hello")], cache_key="s1")
+        return OpenAIChatProvider(url).build_body(asked).get("prompt_cache_key")
+
+    openai = "https://api.openai.com/v1"
+    assert [key(openai, m) for m in ("gpt-5", "gpt-5-mini", "gpt-5.5", "gpt-4.1")] == ["s1"] * 4
+    assert key(openai, "gpt-5.6-sol") is key(openai, "gpt-6.2-sol") is None
+    assert key("https://gateway.test/v1", "gpt-5") is None  # a server may refuse the field

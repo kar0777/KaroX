@@ -525,3 +525,36 @@ def test_newer_claude_models_have_a_stand_in():
     assert stand_in("claude-opus-5-6") == "claude-opus-4-8"
     assert stand_in("claude-haiku-5-5") is None
     assert stand_in("some-other-model") is None
+
+
+def test_a_chat_keeps_its_cache_for_an_hour():
+    """A person often answers after more than five minutes; then the whole conversation was
+    written to the cache again, at 25 times the price of reading it."""
+
+    def marks(**extra):
+        request = ModelRequest(
+            "claude-sonnet-5-6",
+            "system",
+            [Message("user", "a"), Message("assistant", "b"), Message("user", "c")],
+            **extra,
+        )
+        body = AnthropicProvider("https://example.test", "key").build_body(request)
+        blocks = [*body["system"], *(b for m in body["messages"] for b in m["content"])]
+        return [b["cache_control"] for b in blocks if "cache_control" in b]
+
+    assert marks() == [{"type": "ephemeral"}] * 3
+    assert marks(pauses=True) == [{"type": "ephemeral", "ttl": "1h"}] * 3
+
+
+def test_an_hour_in_the_cache_costs_double():
+    start = {
+        "input_tokens": 10,
+        "cache_creation_input_tokens": 400,
+        "cache_creation": {"ephemeral_5m_input_tokens": 100, "ephemeral_1h_input_tokens": 300},
+    }
+    result, _ = run([{"type": "message_start", "message": {"usage": start}}, *TEXT, *END])
+    usage = result.usage
+    assert (usage.written_tokens, usage.kept_tokens) == (400, 300)
+    usage.output_tokens = 0
+    dollars = (10 * 2 + 100 * 2.5 + 300 * 4) / 1e6
+    assert Price(2, 10, 0.1).cost(usage) == pytest.approx(dollars)

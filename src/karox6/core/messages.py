@@ -139,6 +139,7 @@ class Usage:
     input_tokens: int = 0  # all prompt tokens, cached ones included
     cached_tokens: int = 0  # part of input_tokens served from a prompt cache
     written_tokens: int = 0  # part of input_tokens put into the cache at a higher price
+    kept_tokens: int = 0  # part of written_tokens put there for an hour, at twice the price
     output_tokens: int = 0  # completion tokens, reasoning included
     reasoning_tokens: int = 0  # part of output_tokens spent on reasoning
     requests: int = 0
@@ -147,6 +148,7 @@ class Usage:
         self.input_tokens += other.input_tokens
         self.cached_tokens += other.cached_tokens
         self.written_tokens += other.written_tokens
+        self.kept_tokens += other.kept_tokens
         self.output_tokens += other.output_tokens
         self.reasoning_tokens += other.reasoning_tokens
         self.requests += other.requests
@@ -156,6 +158,7 @@ class Usage:
             "input_tokens": self.input_tokens,
             "cached_tokens": self.cached_tokens,
             "written_tokens": self.written_tokens,
+            "kept_tokens": self.kept_tokens,
             "output_tokens": self.output_tokens,
             "reasoning_tokens": self.reasoning_tokens,
             "requests": self.requests,
@@ -168,6 +171,7 @@ class Usage:
 
 # A provider that charges for writing to its cache (Anthropic) takes this much of the input price.
 CACHE_WRITE = 1.25
+CACHE_WRITE_HOUR = 2.0
 
 
 @dataclass(slots=True)
@@ -181,8 +185,10 @@ class Price:
     def cost(self, usage: Usage) -> float:
         cached_rate = self.input if self.cached is None else self.cached
         fresh = max(usage.input_tokens - usage.cached_tokens, 0)
+        extra = usage.written_tokens * (CACHE_WRITE - 1)
+        extra += usage.kept_tokens * (CACHE_WRITE_HOUR - CACHE_WRITE)
         return (
-            (fresh + usage.written_tokens * (CACHE_WRITE - 1)) * self.input
+            (fresh + extra) * self.input
             + usage.cached_tokens * cached_rate
             + usage.output_tokens * self.output
         ) / 1_000_000

@@ -9,6 +9,7 @@ on tool calls (Gemini ``thought_signature``).
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
@@ -97,6 +98,14 @@ def _host_is(base_url: str, domain: str) -> bool:
 
 def _openrouter_api(base_url: str) -> bool:
     return _host_is(base_url, "openrouter.ai")
+
+
+# OpenAI's models before GPT-5.6 find their cache by this key; later ones need none.
+_CACHE_BY_KEY = re.compile(r"^(?:gpt-4\.1|gpt-4o|gpt-5(?![.\d])|gpt-5\.[1-5](?!\d)|o[134](?!\d))")
+
+
+def cache_key_helps(model: str, base_url: str) -> bool:
+    return _host_is(base_url, "api.openai.com") and bool(_CACHE_BY_KEY.match(model.lower()))
 
 
 def _thinking_toggle_api(family_key: str, base_url: str) -> bool:
@@ -197,6 +206,15 @@ class OpenAIChatProvider:
                     body["thinking"] = {"type": "disabled" if effort == "none" else "enabled"}
                 if (effort != "none" or not toggle) and "no_reasoning_effort" not in quirks:
                     body["reasoning_effort"] = effort
+        if _openrouter_api(self.base_url) and "claude" in request.model.lower():
+            # Claude is cached only on request; without this every step paid for the whole
+            # conversation. OpenRouter moves the mark along as the conversation grows.
+            body["cache_control"] = {
+                "type": "ephemeral",
+                **({"ttl": "1h"} if request.pauses else {}),
+            }
+        if request.cache_key and cache_key_helps(request.model, self.base_url):
+            body["prompt_cache_key"] = request.cache_key
         if self.stream:
             body["stream"] = True
             if "no_stream_options" not in quirks:

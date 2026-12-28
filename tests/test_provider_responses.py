@@ -262,3 +262,18 @@ def test_reading_stops_at_the_last_event_even_if_the_connection_stays_open():
             await provider.aclose()
 
     assert asyncio.run(invoke()).message.content == "hi"
+
+
+def test_the_system_prompt_is_cached_on_new_gpt_models():
+    """From GPT-6.2 on `instructions` are billed in full with every request."""
+
+    def body(model):
+        request = ModelRequest(model, "system", [Message("user", "hello")])
+        return OpenAIResponsesProvider("https://example.test", "key").build_body(request)
+
+    for model in ("gpt-6.2-sol", "gpt-6.3-astra", "openai/gpt-6.3-astra"):
+        assert "instructions" not in body(model)
+        assert body(model)["input"][0] == {"role": "developer", "content": "system"}
+    for model in ("gpt-6.1-terra", "gpt-5.5", "other"):
+        assert body(model)["instructions"] == "system"
+        assert len(body(model)["input"]) == 1

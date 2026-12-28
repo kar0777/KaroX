@@ -124,10 +124,11 @@ class AnthropicProvider(StreamProvider):
         # one makes the read exact: without it the API only looks 20 blocks back from
         # the new breakpoint, and a step with many parallel tool calls adds more blocks
         # than that, so the whole conversation was written to the cache again at 1.25x.
+        cache = {"type": "ephemeral", "ttl": "1h"} if request.pauses else {"type": "ephemeral"}
         marked = 0
         for msg in reversed(messages):
             if msg["role"] == "user" and msg["content"]:
-                msg["content"][-1]["cache_control"] = {"type": "ephemeral"}
+                msg["content"][-1]["cache_control"] = dict(cache)
                 marked += 1
                 if marked == CACHE_MESSAGE_BREAKPOINTS:
                     break
@@ -140,9 +141,7 @@ class AnthropicProvider(StreamProvider):
             "stream": True,
         }
         if request.system:
-            body["system"] = [
-                {"type": "text", "text": request.system, "cache_control": {"type": "ephemeral"}}
-            ]
+            body["system"] = [{"type": "text", "text": request.system, "cache_control": cache}]
         if request.tools:
             body["tools"] = [
                 {"name": t.name, "description": t.description, "input_schema": t.parameters}
@@ -206,6 +205,8 @@ class AnthropicProvider(StreamProvider):
                 u = msg.get("usage") or {}
                 usage.cached_tokens = int(u.get("cache_read_input_tokens") or 0)
                 usage.written_tokens = int(u.get("cache_creation_input_tokens") or 0)
+                hour = (u.get("cache_creation") or {}).get("ephemeral_1h_input_tokens")
+                usage.kept_tokens = int(hour or 0)
                 usage.input_tokens = (
                     int(u.get("input_tokens") or 0) + usage.cached_tokens + usage.written_tokens
                 )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -16,6 +17,11 @@ from karox6.providers.base import (
     ProviderError,
     is_empty,
 )
+from karox6.providers.openai_chat import cache_key_helps
+
+# From GPT-6.2 on `instructions` go behind the conversation and are never read from the
+# cache; a developer message at the start is.
+_UNCACHED_INSTRUCTIONS = re.compile(r"^(?:.*/)?gpt-(?:6\.[2-9]|[7-9])")
 
 
 @dataclass(slots=True)
@@ -68,8 +74,12 @@ class OpenAIResponsesProvider(StreamProvider):
             "store": False,
             "include": ["reasoning.encrypted_content"],
         }
-        if request.system:
+        if request.system and _UNCACHED_INSTRUCTIONS.match(request.model.lower()):
+            items.insert(0, {"role": "developer", "content": request.system})
+        elif request.system:
             body["instructions"] = request.system
+        if request.cache_key and cache_key_helps(request.model, self.base_url):
+            body["prompt_cache_key"] = request.cache_key
         if request.tools:
             body["tools"] = [
                 {

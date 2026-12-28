@@ -55,6 +55,7 @@ from karox6.core.prompt import (
     build_system_prompt,
     with_chat,
     with_page_tests,
+    without_moment,
 )
 from karox6.core.snapshot import write_snapshot
 from karox6.core.store import (
@@ -246,6 +247,8 @@ class Session:
         self.system_prompt = build_system_prompt(
             self.workspace, self.shell, base=base, append=append
         )
+        if self.resumed:
+            self._keep_prompt(self.session_id)
         self._last_input_tokens = 0
         self._last_cached_tokens = 0  # of the last request that measured the context
         self._chars_since_measure = 0
@@ -263,7 +266,17 @@ class Session:
                 provider=config.provider_name,
                 workspace=str(self.workspace),
                 shell=self.shell.flavor,
+                system_prompt=self.system_prompt,
             )
+
+    def _keep_prompt(self, session_id: str) -> None:
+        """Go on with the system prompt a conversation began with when only its snapshot of
+        the moment (date, git state) is another now: one changed character there and the
+        provider reads the whole conversation again at the full price, and Claude drops
+        the thinking of every earlier step."""
+        old = SessionStore.first_prompt(self.config.home, session_id)
+        if old and without_moment(old) == without_moment(self.system_prompt):
+            self.system_prompt = old
 
     # -- public -------------------------------------------------------------------
 
@@ -802,6 +815,8 @@ class Session:
             reasoning_effort=effort,
             extra_body=dict(self.config.extra_body),
             effort_is_canonical=self._effort_is_canonical(effort) if effort else True,
+            pauses=self.config.chat,
+            cache_key=self.session_id,
         )
 
     def _asked_model(self) -> str:
@@ -1506,6 +1521,7 @@ class Session:
         self.resumed = bool(self.messages)
         self.usage = Usage.from_dict(usage.to_dict())
         self.cost_usd = cost_usd
+        self._keep_prompt(source)
         self.store.append("fork", source=source)
         self.store.reset(self.messages)
         self.store.append(

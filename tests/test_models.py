@@ -234,14 +234,20 @@ def test_a_conversation_is_shortened_below_the_models_price_step(tmp_path):
     for name in ("claude-haiku-5-5", "anthropic/claude-haiku-5.5"):
         assert model_info(name).price_step == 100_000
         assert threshold(name) == 90_000
-    assert threshold("claude-sonnet-5-6") == 320_000
+    assert threshold("claude-sonnet-5-6") == 200_000  # every step reads it all again
+    assert threshold("claude-sonnet-5-6", context_window=1_000_000) == 200_000
+    assert threshold("claude-sonnet-5-6", context_limit=500_000) == 400_000
+    assert (
+        model_info("gpt-6.2-sol").price_step == model_info("openai/gpt-5.4").price_step == 272_000
+    )
+    assert model_info("gpt-5.2").price_step is None
     assert threshold("claude-haiku-4-5") < 160_000  # no step: its window decides
     assert threshold("claude-haiku-5-5", context_window=64_000) < 60_000  # the smaller limit
     assert threshold("claude-haiku-5-5", compact_at_tokens=200_000) == 200_000  # asked for
 
     (tmp_path / "home").mkdir(exist_ok=True)
     (tmp_path / "home" / "models.json").write_text(
-        json.dumps({"models": {"my-model": {"price_step": 200_000}, "other": {"price_step": 0}}})
+        json.dumps({"models": {"my-model": {"price_step": 150_000}, "other": {"price_step": 0}}})
     )
-    assert threshold("my-model") == 180_000
-    assert threshold("other") == 320_000
+    assert threshold("my-model") == 135_000
+    assert threshold("other") == 200_000

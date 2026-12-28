@@ -73,6 +73,10 @@ class ModelRequest:
     reasoning_effort: str | None = None
     extra_body: dict[str, Any] = field(default_factory=dict)
     effort_is_canonical: bool = False
+    # A person answers between the requests, often after minutes: ask for the longer cache
+    # lifetime where one can be had.
+    pauses: bool = False
+    cache_key: str = ""  # the conversation, for servers that route by such a key
 
 
 @dataclass(slots=True)

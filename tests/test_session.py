@@ -23,6 +23,7 @@ from karox6.core.store import (
     UNKNOWN_RESULT,
     SessionStore,
     close_dangling_calls,
+    resume_kwargs,
 )
 from karox6.providers.base import ProviderError, RetryPolicy
 from karox6.providers.scripted import ScriptedProvider, Turn
@@ -544,8 +545,8 @@ def test_step_limits_by_command(tmp_path):
 
 def test_context_limit_caps_the_model_window(tmp_path):
     cfg = config(tmp_path, context_window=1_048_576)
-    assert cfg.effective_window() == 400_000
-    assert cfg.compaction_threshold() == 320_000
+    assert cfg.effective_window() == 250_000
+    assert cfg.compaction_threshold() == 200_000
     assert config(tmp_path, context_window=1_048_576, context_limit=200_000).effective_window() == (
         200_000
     )
@@ -643,8 +644,8 @@ def test_context_estimate_counts_a_reply_once(tmp_path):
 
 
 def test_unknown_model_window_uses_the_user_limit(tmp_path):
-    assert config(tmp_path).effective_window() == 400_000
-    assert config(tmp_path, context_limit=0).effective_window() == 400_000
+    assert config(tmp_path).effective_window() == 250_000
+    assert config(tmp_path, context_limit=0).effective_window() == 250_000
     assert config(tmp_path, context_window=64_000, context_limit=0).effective_window() == 64_000
 
 
@@ -1180,3 +1181,39 @@ def test_a_request_every_model_declines_ends_the_run(tmp_path):
     assert finish(events).status == "error"
     assert "content_filter" in finish(events).reason
     assert len(provider.requests) == 2
+
+
+def test_a_resumed_conversation_keeps_its_system_prompt(tmp_path):
+    """The number of changed files in it is another one after any work: the provider's cache
+    of the whole conversation was lost with every resume."""
+    work = tmp_path / "work"
+    work.mkdir()
+    for args in (["init", "-q"], ["config", "user.email", "a@b.c"], ["config", "user.name", "a"]):
+        subprocess.run(["git", *args], cwd=work, check=True)
+    cfg = SessionConfig(model="m", workspace=work, home=tmp_path / "home")
+
+    first = Session(cfg, ScriptedProvider([Turn(text="done")]))
+    run(first)
+    (work / "new.py").write_text("x = 1\n")
+    provider = ScriptedProvider([Turn(text="more")])
+    again = Session(cfg, provider, **resume_kwargs(cfg.home, first.session_id))
+    run(again, "go on")
+    assert provider.requests[0].system == first.system_prompt
+
+    assert Session(cfg, ScriptedProvider([])).system_prompt != first.system_prompt
+    fork = Session(cfg, ScriptedProvider([]))
+    fork.take_history(first.messages, first.usage, 0.0, first.session_id)
+    assert fork.system_prompt == first.system_prompt
+
+    (work / "AGENTS.md").write_text("Use tabs.\n")  # a real change is taken up
+    other = Session(cfg, ScriptedProvider([]), **resume_kwargs(cfg.home, first.session_id))
+    assert "Use tabs." in other.system_prompt
+
+
+def test_only_a_chat_asks_for_the_longer_cache(tmp_path):
+    for chat in (True, False):
+        provider = ScriptedProvider([Turn(text="done")])
+        session = Session(config(tmp_path, chat=chat), provider)
+        run(session)
+        assert provider.requests[0].pauses is chat
+        assert provider.requests[0].cache_key == session.session_id

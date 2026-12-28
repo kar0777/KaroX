@@ -108,9 +108,9 @@ where it does not, `none` clamps to the lowest level. `off` always means the pro
 default. Where KaroX does not know the levels it keeps accepting values as typed and
 `/effort` says so; the configured list wins over the built-ins.
 
-`context_window` is what the model accepts; `context_limit` (default 400000) is your
+`context_window` is what the model accepts; `context_limit` (default 250000) is your
 working budget. History is compacted near the smaller of the two, so a 1M-token model
-still works in 400k unless you raise the limit.
+still works in 250k unless you raise the limit.
 
 ### What KaroX knows about the model
 

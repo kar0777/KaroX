@@ -74,6 +74,15 @@ class SessionStore:
         self.append("reset", messages=[m.to_dict() for m in messages])
 
     @staticmethod
+    def first_prompt(home: Path, session_id: str) -> str:
+        """The system prompt the conversation began with (none in sessions before b11)."""
+        try:
+            with (home / "sessions" / session_id / "session.jsonl").open("rb") as fh:
+                return str(json.loads(fh.readline()).get("system_prompt") or "")
+        except (OSError, ValueError, AttributeError):
+            return ""
+
+    @staticmethod
     def load(home: Path, session_id: str) -> LoadedSession:
         path = home / "sessions" / session_id / "session.jsonl"
         if not valid_session_id(session_id) or not path.is_file():
