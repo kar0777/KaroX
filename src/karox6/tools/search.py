@@ -10,13 +10,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import os
 import re
 import shutil
 import stat
 import subprocess
 import time
+from collections import Counter
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -29,6 +29,7 @@ from karox6.tools.files import heavy_folders, leaving_out, repo_root
 GLOB_MAX = 100
 GREP_TIMEOUT_S = 60
 WALK_TIMEOUT_S = 15
+GREP_OUTPUT_BYTES = 8_000_000  # a word in every line of a large log: stop there
 GREP_MAX = 250
 GREP_LINE_MAX = 500
 GREP_CONTEXT_MAX = 10
@@ -48,6 +49,10 @@ _SKIP_DIRS = {
     ".nox",
     ".idea",
 }
+Hit = tuple[str, int, str]  # file, line number, line (cut to GREP_LINE_MAX)
+_RG_LINES = ["--no-heading", "--line-number", "--column", "--max-columns-preview"]
+_RG_LINES.append(f"--max-columns={4 * GREP_LINE_MAX}")  # in bytes, so never a shorter line
+_RG_FLAGS = {"content": _RG_LINES, "files": ["--files-with-matches"], "count": ["--count"]}
 _MAX_FILE_BYTES = 4 * 1024 * 1024
 _MATCH_LINE_CHARS = 5000  # Python fallback: longer lines are matched on this prefix
 
@@ -280,15 +285,24 @@ class GrepTool:
         except (TypeError, ValueError):
             return ToolResult("Error: context must be an integer.", is_error=True)
         base = root if root.is_dir() else root.parent
-        hits: list[tuple[str, int, str]] | None = None
+        hits: list[Hit] | None = None
+        counts: dict[str, int] | None = None
+        complete = True
         rg = ripgrep()
         if rg:
             flags = ["--fixed-strings"] * literal + ["--ignore-case"] * ignore_case
-            found = await _grep_rg(rg, root, pattern, include, *flags)
+            found = await _run_rg(rg, root, pattern, include, *flags, *_RG_FLAGS[mode])
             if isinstance(found, ToolResult):
                 return found
-            hits = found
-        if hits is None:
+            if found is not None:
+                output, complete = found
+                if mode == "count":
+                    counts = _parse_counts(output, root)
+                elif mode == "files":
+                    hits = [(_rel(path, root), 1, "") for path in output.split("\0")[:-1]]
+                else:
+                    hits = await asyncio.to_thread(_parse_rg, output, root)
+        if hits is None and counts is None:
             try:
                 regex = re.compile(
                     re.escape(pattern) if literal else pattern, re.IGNORECASE if ignore_case else 0
@@ -296,14 +310,21 @@ class GrepTool:
             except re.error as exc:
                 return ToolResult(f"Error: invalid regular expression: {exc}", is_error=True)
             hits = await asyncio.to_thread(_grep_py, root, regex, include)
-        if mode == "files":
-            result = _format_files(hits, base, ctx)
-        elif mode == "count":
-            result = _format_counts(hits, base, ctx)
+        if counts is None and mode == "count":
+            counts = Counter(rel for rel, _, _ in hits or [])
+        if counts is not None:
+            result = _format_counts(counts, base, ctx)
+        elif mode == "files":
+            result = _format_files(hits or [], base, ctx)
         else:
             if context:
-                hits = await asyncio.to_thread(_with_context, hits, base, context)
-            result = _format_hits(hits, base, ctx)
+                hits = await asyncio.to_thread(_with_context, hits or [], base, context)
+            result = _format_hits(hits or [], base, ctx)
+        if not complete:
+            result.content += (
+                "\n\n(Too many matches: the search stopped early, so files and matches are "
+                "missing here. `output: count` counts them all.)"
+            )
         if skipped := [f"{_prefix(root, ctx)}{folder}/" for folder in _skipped(root)]:
             shown = ", ".join(skipped[:5]) + (", ..." if len(skipped) > 5 else "")
             result.content += (
@@ -313,25 +334,24 @@ class GrepTool:
         return result
 
 
-async def _grep_rg(
+async def _run_rg(
     rg: str, root: Path, pattern: str, include: str | None, *flags: str
-) -> list[tuple[str, int, str]] | ToolResult | None:
-    """Matches from ripgrep; a ToolResult for an invalid pattern; None to fall back."""
+) -> tuple[str, bool] | ToolResult | None:
+    """ripgrep's output and whether it is complete; a ToolResult for an error the model
+    can act on; None to fall back."""
     # --crlf: $ also matches before CRLF, so anchors work in Windows-style files.
-    argv = [rg, "--no-config", "--json", "--crlf", *flags, "--regexp", pattern]
+    argv = [rg, "--no-config", "--crlf", "--color", "never", "--null", "--with-filename"]
+    argv += [*flags, "--regexp", pattern]
     if include:
         argv += ["--glob", include]
     for folder in _skipped(root):  # after the include: the last glob that matches wins
         argv += ["--glob", "!/" + re.sub(r"([\\*?\[\]{}!])", r"\\\1", folder)]
-    argv.append(".")
-    cwd = root if root.is_dir() else root.parent
-    if not root.is_dir():
-        argv[-1] = root.name
+    argv += ["--", "." if root.is_dir() else root.name]
     join_karox_job()
     try:
         proc = await asyncio.create_subprocess_exec(
             *argv,
-            cwd=str(cwd),
+            cwd=str(root if root.is_dir() else root.parent),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             stdin=asyncio.subprocess.DEVNULL,
@@ -339,8 +359,22 @@ async def _grep_rg(
     except OSError:
         return None
     bind_to_karox(proc.pid)
+    assert proc.stdout is not None
+    assert proc.stderr is not None
+    stdout, out = proc.stdout, bytearray()
+
+    async def collect() -> None:
+        while len(out) <= GREP_OUTPUT_BYTES and (chunk := await stdout.read(65536)):
+            out.extend(chunk)
+
+    errors = asyncio.create_task(proc.stderr.read())
     try:
-        out, err = await asyncio.wait_for(proc.communicate(), GREP_TIMEOUT_S)
+        async with asyncio.timeout(GREP_TIMEOUT_S):
+            await collect()
+            complete = len(out) <= GREP_OUTPUT_BYTES
+            if complete:
+                await proc.wait()
+                err = await errors
     except TimeoutError:  # the slower search in Python would take longer still
         return ToolResult(
             f"Error: the search took more than {GREP_TIMEOUT_S} s and was stopped. Narrow it "
@@ -348,40 +382,57 @@ async def _grep_rg(
             is_error=True,
         )
     finally:
-        if proc.returncode is None:  # timed out or cancelled: rg must not search on
+        errors.cancel()
+        if proc.returncode is None:  # stopped early: rg must not search on
             with contextlib.suppress(ProcessLookupError):
                 proc.kill()
             with contextlib.suppress(Exception):
-                await asyncio.wait_for(proc.wait(), 5)
-    if proc.returncode not in (0, 1):
+                await asyncio.wait_for(proc.communicate(), 5)
+    if complete and proc.returncode not in (0, 1):
         message = err.decode("utf-8", "replace").strip()
         if "regex" in message.lower():
             return ToolResult(f"Error: invalid regular expression: {message}", is_error=True)
-        return None
-    hits: list[tuple[str, int, str]] = []
-    # One JSON event per "\n": rg leaves U+2028/U+0085 unescaped, and splitlines() cut
-    # such a match in two and dropped it.
-    for line in out.decode("utf-8", "replace").split("\n"):
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
+        # An unreadable file also ends in an error, after everything else was searched.
+        if not message or not all("(os error " in line for line in message.splitlines()):
+            return None
+    if not complete:
+        # Whole rows only; a list of files has no line breaks.
+        del out[out.rfind(b"\n" if b"\n" in out else b"\0") + 1 :]
+    return out.decode("utf-8", "replace"), complete
+
+
+def _parse_rg(output: str, root: Path) -> list[Hit]:
+    """Matches from lines of "file NUL line:column:text"."""
+    hits: list[Hit] = []
+    # rg ends a line with "\n" only; splitlines() would also split on U+2028 and others.
+    for row in output.split("\n"):
+        path, found, rest = row.partition("\0")
+        if not found:  # a note such as "binary file matches"
             continue
-        if event.get("type") != "match":
-            continue
-        data = event["data"]
-        path_text = data["path"].get("text")
-        if path_text is None:
-            continue
-        rel = path_text.replace("\\", "/")
-        rel = rel[2:] if rel.startswith("./") else rel
-        if not root.is_dir():
-            rel = root.name
-        text = data["lines"].get("text") or "(line is not valid UTF-8)"
-        hits.append((rel, int(data["line_number"]), text.rstrip("\r\n")))
+        number, _, rest = rest.partition(":")
+        column, _, text = rest.partition(":")
+        line = _cut_line(text.rstrip("\r"), int(column))
+        hits.append((_rel(path, root), int(number), line))
     return hits
 
 
-def _grep_py(root: Path, regex: re.Pattern[str], include: str | None) -> list[tuple[str, int, str]]:
+def _parse_counts(output: str, root: Path) -> dict[str, int]:
+    rows = (row.partition("\0") for row in output.split("\n"))
+    return {_rel(path, root): int(count) for path, found, count in rows if found}
+
+
+def _rel(path: str, root: Path) -> str:
+    return path.replace("\\", "/").removeprefix("./") if root.is_dir() else root.name
+
+
+def _cut_line(line: str, column: int = 1) -> str:
+    if len(line) <= GREP_LINE_MAX:
+        return line
+    where = f"; the match is at column {column}" if column > GREP_LINE_MAX else ""
+    return f"{line[:GREP_LINE_MAX]} (truncated{where})"
+
+
+def _grep_py(root: Path, regex: re.Pattern[str], include: str | None) -> list[Hit]:
     if root.is_file():
         files, base = [root.name], root.parent
     else:
@@ -390,7 +441,7 @@ def _grep_py(root: Path, regex: re.Pattern[str], include: str | None) -> list[tu
     # The whole-file prefilter must read ^ and $ per line, as the line search (and rg) do:
     # without MULTILINE, "^def x" matched only on a file's first line.
     whole = re.compile(regex.pattern, regex.flags | re.MULTILINE)
-    hits: list[tuple[str, int, str]] = []
+    hits: list[Hit] = []
     for rel in files:
         if inc is not None and not inc.match(rel):
             continue
@@ -417,20 +468,18 @@ def _grep_py(root: Path, regex: re.Pattern[str], include: str | None) -> list[tu
         if lines and lines[-1] == "":
             lines.pop()
         for number, line in enumerate(lines, 1):
-            if regex.search(line):
-                hits.append((rel, number, line))
+            if match := regex.search(line):
+                hits.append((rel, number, _cut_line(line, match.start() + 1)))
     return hits
 
 
-def _with_context(
-    hits: list[tuple[str, int, str]], base: Path, context: int
-) -> list[tuple[str, int, str]]:
+def _with_context(hits: list[Hit], base: Path, context: int) -> list[Hit]:
     """Matches plus ``context`` surrounding lines. Context lines carry a negative line
     number; a gap between windows is a ``(rel, 0, "")`` separator."""
-    by_file: dict[str, list[int]] = {}
-    for rel, number, _ in hits:
-        by_file.setdefault(rel, []).append(number)
-    out: list[tuple[str, int, str]] = []
+    by_file: dict[str, dict[int, str]] = {}
+    for rel, number, line in hits:
+        by_file.setdefault(rel, {})[number] = line
+    out: list[Hit] = []
     for rel, numbers in by_file.items():
         try:
             raw = (base / rel).read_bytes().decode("utf-8", "replace")
@@ -440,7 +489,6 @@ def _with_context(
             continue
         if lines and lines[-1] == "":
             lines.pop()  # the final newline does not start a line
-        matched = set(numbers)
         wanted: set[int] = set()
         for n in numbers:
             wanted.update(range(max(n - context, 1), min(n + context, len(lines)) + 1))
@@ -448,7 +496,8 @@ def _with_context(
         for n in sorted(wanted):
             if previous is not None and n != previous + 1:
                 out.append((rel, 0, ""))
-            out.append((rel, n if n in matched else -n, lines[n - 1]))
+            found = numbers.get(n)
+            out.append((rel, -n, _cut_line(lines[n - 1])) if found is None else (rel, n, found))
             previous = n
     return out
 
@@ -458,7 +507,7 @@ def _prefix(base: Path, ctx: ToolContext) -> str:
     return "" if shown == "." else shown.rstrip("/") + "/"
 
 
-def _format_files(hits: list[tuple[str, int, str]], base: Path, ctx: ToolContext) -> ToolResult:
+def _format_files(hits: list[Hit], base: Path, ctx: ToolContext) -> ToolResult:
     if not hits:
         return ToolResult("No matches found.")
     prefix = _prefix(base, ctx)
@@ -472,24 +521,23 @@ def _format_files(hits: list[tuple[str, int, str]], base: Path, ctx: ToolContext
     )
 
 
-def _format_counts(hits: list[tuple[str, int, str]], base: Path, ctx: ToolContext) -> ToolResult:
-    if not hits:
+def _format_counts(counts: dict[str, int], base: Path, ctx: ToolContext) -> ToolResult:
+    if not counts:
         return ToolResult("No matches found.")
     prefix = _prefix(base, ctx)
-    counts: dict[str, int] = {}
-    for rel, _, _ in hits:
-        counts[rel] = counts.get(rel, 0) + 1
     rows = [f"{prefix}{rel}: {n}" for rel, n in counts.items()]
-    return ToolResult("\n".join(rows) + f"\n\n{len(hits)} matches in {len(counts)} files.")
+    return ToolResult(
+        "\n".join(rows) + f"\n\n{sum(counts.values())} matches in {len(counts)} files."
+    )
 
 
-def _format_hits(hits: list[tuple[str, int, str]], base: Path, ctx: ToolContext) -> ToolResult:
+def _format_hits(hits: list[Hit], base: Path, ctx: ToolContext) -> ToolResult:
     if not hits:
         return ToolResult("No matches found.")
     prefix = _prefix(base, ctx)
     matches = sum(1 for _, n, _ in hits if n > 0)
 
-    def render(items: list[tuple[str, int, str]]) -> str:
+    def render(items: list[Hit]) -> str:
         blocks: list[str] = []
         current = None
         for rel, number, line in items:
@@ -501,9 +549,8 @@ def _format_hits(hits: list[tuple[str, int, str]], base: Path, ctx: ToolContext)
             if number == 0:
                 blocks.append("--")
                 continue
-            shown = line if len(line) <= GREP_LINE_MAX else line[:GREP_LINE_MAX] + " (truncated)"
             mark = ":" if number > 0 else "-"
-            blocks.append(f"Line {abs(number)}{mark} {shown}")
+            blocks.append(f"Line {abs(number)}{mark} {line}")
         return "\n".join(blocks)
 
     if matches <= GREP_MAX:

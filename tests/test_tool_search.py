@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from karox6.tools.search import GlobTool, GrepTool, glob_regex, ripgrep
+from karox6.tools.search import _RG_LINES, GlobTool, GrepTool, glob_regex, ripgrep
 
 
 @pytest.fixture(params=["python", "rg"])
@@ -210,14 +210,33 @@ def test_literal_and_ignore_case_are_options_for_ripgrep(ctx, monkeypatch):
     seen = []
 
     async def rg(_rg, _root, pattern, _include, *flags):
-        seen.append((pattern, flags))
-        return []
+        seen.append((pattern, flags[: -len(_RG_LINES)]))
+        return "", True
 
     monkeypatch.setattr("karox6.tools.search.ripgrep", lambda: "rg")
-    monkeypatch.setattr("karox6.tools.search._grep_rg", rg)
+    monkeypatch.setattr("karox6.tools.search._run_rg", rg)
     call(GrepTool(), ctx, pattern="def foo", literal=True, ignore_case=True)
     call(GrepTool(), ctx, pattern="a b")
     assert seen == [("def foo", ("--fixed-strings", "--ignore-case")), ("a b", ())]
+
+
+def test_a_match_far_into_a_long_line_tells_where(ctx, backend):
+    (ctx.workspace / "min.js").write_text("a" * 900 + "needle" + "b" * 9000, encoding="utf-8")
+    found = call(GrepTool(), ctx, pattern="needle").content
+    assert found == f"min.js\nLine 1: {'a' * 500} (truncated; the match is at column 901)"
+    assert call(GrepTool(), ctx, pattern="needle", context=2).content == found
+
+
+@pytest.mark.skipif(ripgrep() is None, reason="ripgrep not installed")
+def test_a_word_in_every_line_of_a_large_log_stops_early(ctx, monkeypatch):
+    monkeypatch.setattr("karox6.tools.search.GREP_OUTPUT_BYTES", 100_000)
+    (ctx.workspace / "app.log").write_text("error in line\n" * 50_000, encoding="utf-8")
+    found = call(GrepTool(), ctx, pattern="error")
+    assert "the search stopped early" in found.content
+    assert "Line 250: error in line" in found.content
+    assert call(GrepTool(), ctx, pattern="error", output="files").content == "app.log"
+    counted = call(GrepTool(), ctx, pattern="error", output="count").content
+    assert counted == "app.log: 50000\n\n50000 matches in 1 files."
 
 
 def test_grep_literal_with_spaces(ctx, backend):

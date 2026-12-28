@@ -31,6 +31,7 @@
 - Claude 5.6 has its own row of effort levels: `medium` by default, and `none` becomes `low`, because these models and Opus 5.5 refuse to switch thinking off.
 - `final_check` on Windows lost every result when the time limit came. Now it reports what ran until then and, on every system, names the test that was running. A test that hangs only with the change fails the check; before, the check counted as passed as far as it ran.
 - `final_check` in a project whose pytest cannot load KaroX's reporting plugin: when two of its runs went on at once, the second could be reported as failed although its tests pass.
+- `grep` no longer keeps every match in memory: a word in every line of a 42 MB log took 19 s and 2.5 GB, now 1.3 s and 90 MB. A match far into a long line says at which column it is, and one unreadable file no longer switches to the slow search.
 
 ## [6.0.0b10] - 2026-12-27
 
