@@ -112,6 +112,19 @@ IMAGE_MAX_BYTES = 5 * 1024 * 1024  # what the vision APIs accept per picture
 IMAGE_TOKENS = 1_500  # a rough cost of one picture, for context estimates
 
 
+def image_type(data: bytes) -> str | None:
+    """The media type the bytes themselves show; None when they are no known picture."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
 def image_payload(image: dict[str, str]) -> tuple[str, str] | None:
     """(media type, base64 data) of an attached picture; None when its file is gone or
     too large. The bytes are read as they are, so every request encodes the picture the
@@ -125,7 +138,9 @@ def image_payload(image: dict[str, str]) -> tuple[str, str] | None:
         return None
     if not data or len(data) > IMAGE_MAX_BYTES:
         return None
-    return image.get("media_type") or "image/png", base64.b64encode(data).decode("ascii")
+    # A JPEG saved as .png is common, and the APIs refuse a type that does not match.
+    kind = image_type(data) or image.get("media_type") or "image/png"
+    return kind, base64.b64encode(data).decode("ascii")
 
 
 def image_note(image: dict[str, str]) -> str:

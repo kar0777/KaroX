@@ -101,6 +101,10 @@ class JobManager:
         )
         return inline
 
+    def running_note(self) -> str:
+        """The jobs still running, for the user; empty when there are none."""
+        return ", ".join(f"{job.id} ({_short(job.run.command)})" for job in self.running())
+
     async def shutdown(self) -> None:
         for job in self._jobs.values():
             with contextlib.suppress(Exception):

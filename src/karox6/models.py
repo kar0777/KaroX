@@ -259,6 +259,24 @@ _IMAGE_COUNT = re.compile(
 )
 
 
+# About one picture (broken, of another type, too large): the model does take pictures.
+_BAD_PICTURE = re.compile(
+    r"process (?:the |this |input )*image|(?:in)?valid image|unsupported image\b(?! input)"
+    r"|media type|decode|corrupt|dimension|pixels|(?:exceed|too large|too big)",
+    re.IGNORECASE,
+)
+
+
+def bad_picture(code: str, message: str) -> bool:
+    """A provider error about a picture of the request, not about pictures as such."""
+    return (
+        code in ("bad_request", "unsupported", "invalid_request")
+        and "image" in message.lower()
+        and bool(_BAD_PICTURE.search(message))
+        and image_limit(code, message) is None
+    )
+
+
 def rejects_images(code: str, message: str) -> bool:
     """A provider error that says the model does not take pictures (not one about how
     many or how large: Mistral answers "Total number of images exceeds the maximum
@@ -267,6 +285,7 @@ def rejects_images(code: str, message: str) -> bool:
         code in ("bad_request", "unsupported", "invalid_request")
         and bool(_NO_IMAGES.search(message))
         and not _IMAGE_LIMIT.search(message)
+        and not bad_picture(code, message)
     )
 
 

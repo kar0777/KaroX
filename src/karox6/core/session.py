@@ -72,7 +72,7 @@ from karox6.effort import (
     default_effort,
     family_for_model,
 )
-from karox6.models import ModelInfo, image_limit, model_info, rejects_images, remember
+from karox6.models import ModelInfo, bad_picture, image_limit, model_info, rejects_images, remember
 from karox6.providers.base import (
     UNAVAILABLE_STATUSES,
     Delta,
@@ -212,7 +212,9 @@ class Session:
             if found:
                 self.hooks = Hooks(found, session_id="", workspace=self.workspace, shell=self.shell)
         self._session_started = False
-        self._retired_pictures: set[str] = set()  # pictures no longer resent (_recent_pictures)
+        # pictures no longer resent, and why (_recent_pictures, _picture_refused)
+        self._retired_pictures: dict[str, str] = {}
+        self._taken_pictures: set[str] = set()  # were in a request the provider answered
         self._picture_cap = MAX_LIVE_PICTURES  # lowered when a provider says fewer
         self._start_context: list[str] = []  # SessionStart's, until a prompt is accepted
         self._hook_halt = ""  # a hook said {"continue": false}: why
@@ -446,7 +448,11 @@ class Session:
                         # (too many pictures, pictures at all, the conversation outgrew
                         # what the provider accepts): change it and send again; a
                         # recovery may meet the next refusal (pictures, then the window).
-                        if self._too_many_pictures(exc, emit) or self._images_refused(exc, emit):
+                        if (
+                            self._too_many_pictures(exc, emit)
+                            or self._picture_refused(exc, emit)
+                            or self._images_refused(exc, emit)
+                        ):
                             recovered = True  # the same request, (fewer) pictures as notes
                         elif exc.code == "context_window":  # once: twice ends the run
                             recovered = not overflowed and await self._recover_overflow(emit)
@@ -463,6 +469,7 @@ class Session:
                 if response is None:
                     status, reason = "limit", f"time limit {self.config.max_seconds:.0f}s"
                     break
+                self._taken_pictures.update(self._live_pictures(self.messages))
                 message = response.message
                 if (
                     response.finish_reason == "content_filter"
@@ -629,8 +636,9 @@ class Session:
             if eyes is not None:
                 eyes.cancel()
                 await asyncio.gather(eyes, return_exceptions=True)
-            with contextlib.suppress(Exception):
-                await self.jobs.shutdown()
+            if not self.config.chat:  # in a chat a dev server goes on between the turns
+                with contextlib.suppress(Exception):
+                    await self.jobs.shutdown()
             if self._snapshotting is not None:  # nothing was changed: the next turn takes it
                 await self._snapshotting.cancel()
                 self._snapshotting = self._broad_runs = None
@@ -886,22 +894,21 @@ class Session:
         )
         return True
 
+    def _live_pictures(self, messages: list[Message]) -> list[str]:
+        paths = [str(image.get("path")) for m in messages for image in m.images]
+        return [path for path in paths if path not in self._retired_pictures]
+
     def _recent_pictures(self, messages: list[Message]) -> list[Message]:
         """Only the newest pictures go out again: every picture in the history was sent
         with every request (50 screenshots made each request tens of MB and thousands of
         tokens). Past MAX_LIVE_PICTURES the oldest are retired down to KEEP_PICTURES at
         once, so the request prefix (and a provider's prompt cache) stays the same between
         trims. The stored conversation keeps them all."""
-        live = [
-            str(image.get("path"))
-            for m in messages
-            for image in m.images
-            if str(image.get("path")) not in self._retired_pictures
-        ]
+        live = self._live_pictures(messages)
         cap = self._picture_cap
         if len(live) > cap:
             keep = min(KEEP_PICTURES, max(1, cap // 2))
-            self._retired_pictures.update(live[: len(live) - keep])
+            self._retired_pictures.update(dict.fromkeys(live[: len(live) - keep], OLDER_PICTURE))
         if not self._retired_pictures:
             return messages
         out: list[Message] = []
@@ -912,7 +919,7 @@ class Session:
                 continue
             notes = " ".join(
                 image_note(i).replace(
-                    "is no longer available", "not resent (older picture; take a new one)"
+                    "is no longer available", self._retired_pictures[str(i.get("path"))]
                 )
                 for i in gone
             )
@@ -1652,6 +1659,26 @@ class Session:
         )
         return True
 
+    def _picture_refused(self, exc: ProviderError, emit: Callable[[ev.Event], None]) -> bool:
+        """The provider refused the request for a picture in it (broken, too many pixels) or
+        for its size with the pictures: go on without those that were not in a request it
+        answered, or without all but the newest. They would fail every later request too."""
+        live = self._live_pictures(self.messages)
+        if not live:
+            return False
+        if bad_picture(exc.code, str(exc.args[0])):
+            gone = [path for path in live if path not in self._taken_pictures] or live
+        elif exc.status == 413 and _bytes_of(live) > BIG_PICTURES:
+            gone = live[:-1] or live
+        else:
+            return False
+        self._retired_pictures.update(dict.fromkeys(gone, REFUSED_PICTURE))
+        self._last_input_tokens = self._last_cached_tokens = 0
+        names = ", ".join(sorted({Path(path).name for path in gone}))
+        reason = str(exc.args[0]).strip()[:200]
+        emit(ev.Notice(kind="no_images", text=f"left out {names}: {reason}"))
+        return True
+
     def _images_refused(self, exc: ProviderError, emit: Callable[[ev.Event], None]) -> bool:
         """The provider said the model takes no pictures: remember it (for this model,
         in the KaroX home) and send without them. Once: a second refusal is an error."""
@@ -2134,6 +2161,22 @@ def _without_images(messages: list[Message]) -> list[Message]:
 
 
 MAX_TOOL_PICTURES = 4  # per tool result
+OLDER_PICTURE = "not resent (older picture; take a new one)"
+REFUSED_PICTURE = (
+    "not sent: the provider refused it (broken, or too large in pixels or bytes; "
+    "scale it down or convert it to see it)"
+)
+BIG_PICTURES = 3_000_000  # bytes of pictures that can be why a request is too large
+
+
+def _bytes_of(paths: list[str]) -> int:
+    total = 0
+    for path in paths:
+        with contextlib.suppress(OSError):
+            total += Path(path).stat().st_size
+    return total
+
+
 MAX_LIVE_PICTURES = 8  # pictures resent with each request before the oldest are retired
 KEEP_PICTURES = 4  # how many stay after a trim
 

@@ -1,5 +1,7 @@
 import asyncio
 import subprocess
+import sys
+from pathlib import Path
 
 from prompt_toolkit.completion import CompleteEvent
 from prompt_toolkit.document import Document
@@ -663,3 +665,31 @@ def test_skill_completion_follows_the_chat_setting(tmp_path, monkeypatch):
     assert on == ["/deploy"]
     off = build_completer(workspace=ws, home=home, skills=False)
     assert [c.text for c in _complete(off, "/dep")] == []
+
+
+def test_a_server_started_in_a_chat_goes_on_until_the_chat_ends(tmp_path):
+    serve = f'"{Path(sys.executable).as_posix()}" -c "import time; time.sleep(60)"'
+    term = FakeTerm(["start the server", "/new", "is it up?", "/quit"])
+    app, _ = make_app(
+        tmp_path,
+        [
+            Turn(calls=[("bash", {"command": serve, "run_in_background": True})]),
+            Turn(text="started"),
+            Turn(text="yes"),
+        ],
+        term,
+        config_kwargs={"chat": True},
+    )
+    alive = []
+    turn = app.turn
+
+    async def watched(text):
+        out = await turn(text)
+        alive.append(len(app.session.jobs.running()))
+        return out
+
+    app.turn = watched
+    assert asyncio.run(app.run()) == 0
+    assert alive == [1, 1]  # after the turn that started it, and in the next session
+    assert app.session.jobs.running() == []  # the chat has ended
+    assert term.text.count("still running in the background: 1 (") == 1

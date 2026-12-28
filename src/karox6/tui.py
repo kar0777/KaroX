@@ -661,6 +661,7 @@ class ChatApp:
         self._turn_running = False
         self._jobs: list[Job] = []
         self._job_tasks: set[asyncio.Task[None]] = set()
+        self._said_running = ""
         self._held: list[str] = []  # what background work said during a turn
         self.on_jobs: Callable[[], None] | None = None  # the full-screen UI: redraw while busy
         self.update_source: Any = None  # karox6.update.Source (None: the default)
@@ -706,13 +707,17 @@ class ChatApp:
     def _new_session(self, **kwargs: Any) -> Session:
         from karox6.core.session import Session
 
-        return Session(
+        fresh = Session(
             self.config,
             self.provider,
             approver=self._approve,
             extra_tools=self.extra_tools,
             **kwargs,
         )
+        before = getattr(self, "session", None)
+        if before is not None:  # /new, /resume, /fork: a server started before goes on
+            fresh.jobs = before.jobs
+        return fresh
 
     async def run(self, *, banner: bool = True) -> int:
         """The chat loop. ``banner=False``: the caller has already shown the welcome card
@@ -787,6 +792,10 @@ class ChatApp:
         if start is not None:  # its process is gone: the start ends at once now
             with contextlib.suppress(Exception):
                 await start
+        session = getattr(self, "session", None)  # none yet when the chat ends early
+        if session is not None:  # the servers its turns started
+            with contextlib.suppress(Exception):
+                await session.jobs.shutdown()
         if self._checkpoints is not None:
             self._checkpoints.abort()  # a snapshot still being taken must not delay the exit
 
@@ -924,6 +933,15 @@ class ChatApp:
                 held, self._held = self._held, []
                 for text in held:  # background work that finished during the turn
                     self.write(text)
+                self._say_running()
+
+    def _say_running(self) -> None:
+        """What the turns left running (a dev server), said when it changed."""
+        session = getattr(self, "session", None)
+        note = session.jobs.running_note() if session is not None else ""
+        if note and note != self._said_running:
+            self.write(self.paint("dim", f"still running in the background: {note}") + "\n")
+        self._said_running = note
 
     # -- background work ------------------------------------------------------------
 

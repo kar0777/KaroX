@@ -326,6 +326,11 @@ class ShellTool:
 
 
 def _description(shell: ShellInfo) -> str:
+    # Windows ends every process KaroX started when it exits (karox6.lifetime).
+    posix = shell.kind == "bash" and shell.flavor != "git-bash"
+    outlive = (
+        "; start a service that must go on after it with `nohup CMD > LOG 2>&1 &`" if posix else ""
+    )
     common = (
         " Each call runs in a fresh process with stdin closed, in the workspace root unless "
         "`workdir` is given (prefer `workdir` over `cd`). Output is stdout and stderr merged, "
@@ -333,6 +338,7 @@ def _description(shell: ShellInfo) -> str:
         f"moving on. Default timeout {DEFAULT_TIMEOUT_MS} ms (max {MAX_TIMEOUT_MS}); a command "
         "still running at its timeout keeps running as a background job instead of being "
         "killed. Use `run_in_background` for servers and watchers, then job_output/job_kill. "
+        f"Background jobs end with the KaroX session{outlive}. "
         "To wait for a long command, call job_output with wait: true on its job: it returns "
         "as soon as the command ends, while `sleep N` always waits N seconds and a command "
         "detached with nohup or `&` is not tracked as a job. "
