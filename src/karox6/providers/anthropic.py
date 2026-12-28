@@ -21,6 +21,8 @@ from karox6.providers.base import (
 
 CACHE_MESSAGE_BREAKPOINTS = 2
 _CLAUDE_VERSION = re.compile(r"claude-(?:opus|sonnet|haiku)-(\d+)(?:[-.](\d{1,2}))?(?!\d)")
+_FABLE_VERSION = re.compile(r"claude-(?:fable|mythos)-(\d+)(?:[-.](\d{1,2}))?(?!\d)")
+BINDING_BETA = "thinking-binding-controls-2026-08-01"
 _EFFORTS = {"minimal", "low", "medium", "high", "xhigh", "max"}
 _EFFORT_BUDGETS = {
     "minimal": 1024,
@@ -46,9 +48,38 @@ def adaptive_thinking(model: str) -> bool:
     return (major, minor) >= (4, 6)
 
 
+def binds_thinking(model: str) -> bool:
+    """Models that tie each thinking block to everything sent before it (Fable 5.1, the
+    5.5 models and later): after a compaction, or a picture that is no longer resent, the
+    blocks kept from before are refused with HTTP 400, on the 5.6 models always."""
+    name = model.lower()
+    if match := _FABLE_VERSION.search(name):
+        return (int(match.group(1)), int(match.group(2) or 0)) >= (5, 1)
+    match = _CLAUDE_VERSION.search(name)
+    return match is not None and (int(match.group(1)), int(match.group(2) or 0)) >= (5, 5)
+
+
+# Who answers a request that a model's safeguards declined.
+STAND_INS = {
+    "claude-sonnet-5-6": "claude-sonnet-5-5",
+    "claude-sonnet-5-5": "claude-sonnet-5",
+    "claude-opus-5-6": "claude-opus-4-8",
+    "claude-opus-5-5": "claude-opus-4-8",
+    "claude-opus-5": "claude-opus-4-8",
+    "claude-fable-5-2": "claude-opus-4-8",
+    "claude-fable-5-1": "claude-opus-4-8",
+    "claude-fable-5": "claude-opus-4-8",
+}
+
+
 @dataclass(slots=True)
 class AnthropicProvider(StreamProvider):
     name: str = "anthropic"
+    binding: bool = True  # False once the server refused ``block_binding``
+
+    @staticmethod
+    def stand_in(model: str) -> str | None:
+        return STAND_INS.get(model.lower())
 
     def build_body(self, request: ModelRequest) -> dict[str, Any]:
         messages: list[dict[str, Any]] = []
@@ -145,6 +176,10 @@ class AnthropicProvider(StreamProvider):
             body["max_tokens"] = max(body["max_tokens"], budget + 8192)
         elif request.temperature is not None:
             body["temperature"] = request.temperature
+        if self.binding and binds_thinking(request.model) and effort != "none":
+            # Drop such blocks and go on instead of refusing the request.
+            thinking = body.setdefault("thinking", {"type": "adaptive"})
+            thinking["block_binding"] = {"prefix_mismatch_behavior": "drop_block"}
         body.update(request.extra_body)
         return body
 
@@ -225,13 +260,30 @@ class AnthropicProvider(StreamProvider):
         }
         if self.api_key:
             headers["x-api-key"] = self.api_key
-        await self._stream(
-            self.base_url.rstrip("/") + "/v1/messages",
-            self.build_body(request),
-            headers,
-            feed,
-            flowing=lambda: bool(text) or any(fragments.values()),
-        )
+        url = self.base_url.rstrip("/") + "/v1/messages"
+
+        def flowing() -> bool:
+            return bool(text) or any(fragments.values())
+
+        body = self.build_body(request)
+        if "block_binding" in (body.get("thinking") or {}):
+            betas = [headers.get("anthropic-beta"), BINDING_BETA]
+            try:
+                await self._stream(
+                    url,
+                    body,
+                    {**headers, "anthropic-beta": ",".join(b for b in betas if b)},
+                    feed,
+                    flowing=flowing,
+                )
+            except ProviderError as exc:
+                said = str(exc)
+                if exc.status != 400 or not ("block_binding" in said or BINDING_BETA in said):
+                    raise
+                self.binding = False  # a proxy or gateway that does not know the rule
+                await self._stream(url, self.build_body(request), headers, feed, flowing=flowing)
+        else:
+            await self._stream(url, body, headers, feed, flowing=flowing)
         if not done:
             raise ProviderError("transport", "stream ended before the response finished")
         if finish == "window":
