@@ -13,6 +13,7 @@
 ### Fixed
 
 - Repositories with data, logs or packages that are not in `.gitignore`: KaroX had git name every such file several times a turn (292,000 files: 19 s before the first request, 43 s for one `grep`). Untracked folders with more than 1,000 entries are now left out once git turns out to be slow: start 5 s, steps under half a second, `grep` 1.7 s. `grep` names the folders it left out; given as `path` they are searched.
+- A command that prints without end filled the disk: its log grew by 140 MB a second, also in the background after its timeout. It is stopped after 256 MB, and the model is told why.
 - `grep` that takes more than a minute says so; it used to start all over with a slower search and no limit.
 - Chat: a server or watcher the model started in the background was stopped at the end of the turn, without a word. It now runs until the chat ends (also after `/new` and `/resume`), and the chat says what still runs. The model is told that background jobs end with KaroX and how to start a service that has to go on.
 - One broken picture, or a JPEG named `.png`, made KaroX remember that the model takes no pictures at all, for good. Only that picture is now left out, with a note to the model; the type is read from the picture itself.

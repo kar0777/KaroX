@@ -21,7 +21,7 @@ from typing import Any, Literal
 from karox6.context.spill import limit_output
 from karox6.tools.base import ApprovalRequest, ToolContext, ToolResult
 from karox6.tools.danger import check_command
-from karox6.tools.proc import ProcessRun, silence_note
+from karox6.tools.proc import ProcessRun, flood_note, silence_note
 
 DEFAULT_TIMEOUT_MS = 120_000
 MAX_TIMEOUT_MS = 600_000
@@ -286,7 +286,7 @@ class ShellTool:
             raise
         text, _complete = run.output_text()
         if finished:
-            marker = f"[exit code: {run.returncode}]"
+            marker = f"[exit code: {run.returncode}]{flood_note(run)}"
             meta: dict[str, Any] = {"exit_code": run.returncode}
             if run.active:  # a process it started (`server &`) still writes to the output
                 job = ctx.jobs.register(run)

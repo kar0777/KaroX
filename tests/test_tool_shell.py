@@ -551,3 +551,24 @@ def test_a_look_at_a_job_whose_shell_left_does_not_hide_its_end(ctx):
         assert "DONE" in "".join(ctx.jobs.drain_finished())
 
     asyncio.run(scenario())
+
+
+def test_a_command_that_prints_without_end_is_stopped(ctx, monkeypatch):
+    from karox6.tools import proc
+
+    monkeypatch.setattr(proc, "MAX_OUTPUT_BYTES", 3_000_000)
+    flood = {"command": python("while True: print('x' * 1000)")}
+
+    async def scenario():
+        result = await ShellTool(ctx.shell).run(flood, ctx)
+        assert "stopped after 3 MB of output" in result.content
+        assert "timed_out" not in result.meta
+        started = await ShellTool(ctx.shell).run({**flood, "run_in_background": True}, ctx)
+        job_id = started.meta["job_id"]
+        ended = await JobOutputTool().run({"job_id": job_id, "timeout": 30000}, ctx)
+        assert "stopped after 3 MB of output" in ended.content
+        job = ctx.jobs.get(job_id)
+        assert job is not None
+        assert job.run.log_path.stat().st_size < 4_000_000
+
+    asyncio.run(scenario())

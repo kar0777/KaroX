@@ -2670,10 +2670,11 @@ class _WorkspaceFiles:
             from karox6.tools.search import _list_files
 
             try:
-                self._files = sorted(_list_files(self.workspace, include_ignored=False))
+                self._files = sorted(_list_files(self.workspace))
             except OSError:
                 self._files = []
-            self._expires = time.monotonic() + self.ttl_s
+            done = time.monotonic()  # a listing that takes long is kept longer
+            self._expires = done + max(self.ttl_s, 10 * (done - now))
         return self._files
 
 

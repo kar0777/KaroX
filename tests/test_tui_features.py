@@ -126,9 +126,9 @@ def test_at_file_mention_completion(tmp_path, monkeypatch):
     scans = []
     original_list_files = search._list_files
 
-    def list_files(root, *, include_ignored):
+    def list_files(root):
         scans.append(root)
-        return original_list_files(root, include_ignored=include_ignored)
+        return original_list_files(root)
 
     monkeypatch.setattr(search, "_list_files", list_files)
     completer = build_completer(workspace=ws)

@@ -12,7 +12,7 @@ from typing import Any
 
 from karox6.context.spill import limit_output
 from karox6.tools.base import ToolContext, ToolResult
-from karox6.tools.proc import ProcessRun, clean_text, silence_note
+from karox6.tools.proc import ProcessRun, clean_text, flood_note, silence_note
 
 READ_CAP_CHARS = 30_000
 
@@ -70,6 +70,7 @@ class JobManager:
                 continue
             notes.append(
                 f"[background job {job.id} finished ({job.status}): {_short(job.run.command)}."
+                f"{flood_note(job.run)}"
                 f"{_unread_tail(job)}]"
             )
         return notes
@@ -189,7 +190,7 @@ class JobOutputTool:
         body = text if text.strip() else "(no new output)"
         quiet = silence_note(job.run) if not text.strip() else ""
         return ToolResult(
-            f"{body}\n[job {job.id}: {job.status}{_timing(job, ctx)}]{quiet}",
+            f"{body}\n[job {job.id}: {job.status}{_timing(job, ctx)}]{quiet}{flood_note(job.run)}",
             meta={"job_id": job.id, "status": job.status},
         )
 

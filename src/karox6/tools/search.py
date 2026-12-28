@@ -112,12 +112,14 @@ def glob_regex(pattern: str) -> re.Pattern[str]:
     return re.compile(f"^{prefix}{body}$", re.IGNORECASE if os.name == "nt" else 0)
 
 
-def _list_files(root: Path, *, include_ignored: bool) -> list[str]:
-    """Paths relative to ``root`` (forward slashes)."""
-    if not include_ignored:
-        listed = _git_ls_files(root)
-        if listed is not None:
-            return listed
+def _list_files(root: Path) -> list[str]:
+    """Paths relative to ``root`` (forward slashes), without what git ignores."""
+    listed = _git_ls_files(root)
+    return _walk(root) if listed is None else listed
+
+
+def _walk(root: Path) -> list[str]:
+    """Every file below ``root``, ignored ones too."""
     out: list[str] = []
     top = len(str(root)) + (not str(root).endswith(os.sep))
     until = time.monotonic() + WALK_TIMEOUT_S
@@ -208,18 +210,22 @@ class GlobTool:
 
 def _glob(root: Path, pattern: str) -> list[str]:
     regex = glob_regex(pattern)
-    stamped: list[tuple[float, str]] = []
-    for include_ignored in (False, True):
-        for rel in _list_files(root, include_ignored=include_ignored):
-            if regex.match(rel):
-                with contextlib.suppress(OSError):  # listed by git, deleted on disk
-                    st = (root / rel).stat()
-                    if stat.S_ISREG(st.st_mode):  # not a submodule
-                        stamped.append((st.st_mtime, rel))
-        if stamped:
-            break
+    stamped = _stamped(root, regex, _git_ls_files(root) or [])
+    if not stamped:  # among the ignored files, or no repository
+        stamped = _stamped(root, regex, _walk(root))
     stamped.sort(key=lambda item: (-item[0], item[1]))
     return [rel for _, rel in stamped]
+
+
+def _stamped(root: Path, regex: re.Pattern[str], files: list[str]) -> list[tuple[float, str]]:
+    out: list[tuple[float, str]] = []
+    for rel in files:
+        if regex.match(rel):
+            with contextlib.suppress(OSError):  # listed by git, deleted on disk
+                st = (root / rel).stat()
+                if stat.S_ISREG(st.st_mode):  # not a submodule
+                    out.append((st.st_mtime, rel))
+    return out
 
 
 class GrepTool:
@@ -379,7 +385,7 @@ def _grep_py(root: Path, regex: re.Pattern[str], include: str | None) -> list[tu
     if root.is_file():
         files, base = [root.name], root.parent
     else:
-        files, base = _list_files(root, include_ignored=False), root
+        files, base = _list_files(root), root
     inc = glob_regex(include) if include else None
     # The whole-file prefilter must read ^ and $ per line, as the line search (and rg) do:
     # without MULTILINE, "^def x" matched only on a file's first line.

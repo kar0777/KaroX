@@ -29,6 +29,11 @@ _END_ONLY_FILTER = re.compile(
 )
 
 
+# An endless loop that prints wrote 140 MB a second to its log, and went on in the background
+# after its timeout until the disk was full.
+MAX_OUTPUT_BYTES = 256_000_000
+
+
 def silence_note(run: ProcessRun) -> str:
     """Advice for a running command that has printed nothing for a while (no cap, no
     kill): bench models waited 3 x 600 s on a test suite piped to `tail` that could not
@@ -46,6 +51,16 @@ def silence_note(run: ProcessRun) -> str:
             "writing to a file you read."
         )
     return note
+
+
+def flood_note(run: ProcessRun) -> str:
+    """For the model: why its command was stopped; empty for any other command."""
+    if not run.flooded:
+        return ""
+    return (
+        f" The command was stopped after {MAX_OUTPUT_BYTES // 1_000_000} MB of output. Limit "
+        "what it prints (`| head`, a quieter option) or send it to a file you control."
+    )
 
 
 def clean_text(data: bytes) -> str:
@@ -67,6 +82,7 @@ class ProcessRun:
         self.head = bytearray()
         self.tail = bytearray()
         self.killed = False
+        self.flooded = False  # stopped at MAX_OUTPUT_BYTES
         self._log = log_path.open("wb")
         self.reader = asyncio.create_task(self._pump())
 
@@ -101,6 +117,8 @@ class ProcessRun:
                 chunk = await stream.read(65536)
                 if not chunk:
                     break
+                if self.flooded:
+                    continue  # what was in the pipe when it was stopped
                 self.total_bytes += len(chunk)
                 self.last_output = time.monotonic()
                 with contextlib.suppress(OSError, ValueError):
@@ -112,6 +130,9 @@ class ProcessRun:
                 self.tail += chunk
                 if len(self.tail) > TAIL_CAP:
                     del self.tail[: len(self.tail) - TAIL_CAP]
+                if self.total_bytes > MAX_OUTPUT_BYTES:
+                    self.flooded = self.killed = True
+                    await asyncio.to_thread(kill_tree, self.proc.pid)
         finally:
             with contextlib.suppress(OSError):
                 self._log.close()
