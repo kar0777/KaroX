@@ -8,6 +8,7 @@ from karox6.effort import (
     allowed_text,
     clean_levels,
     configured_efforts,
+    default_effort,
     family_for_model,
     resolve_effort,
 )
@@ -68,6 +69,9 @@ def test_every_family_maps_the_whole_universal_scale_to_a_valid_value():
         ("anthropic/claude-sonnet-4.6:free", "claude-4-6"),
         ("claude-opus-4-7", "claude-4-7"),
         ("claude-sonnet-5.5", "claude-sonnet-5-5"),
+        ("claude-sonnet-5-6", "claude-5-6"),
+        ("anthropic/claude-opus-5.6", "claude-5-6"),
+        ("claude-opus-5-5", "claude-opus-5-5"),
         ("gemini-2.5-pro", "gemini-2-5-pro"),
         ("gemini-3-pro-preview", "gemini-3-pro"),
         ("gemini-4-neon", "gemini-4-neon"),
@@ -249,3 +253,9 @@ def test_every_built_in_default_is_a_level_of_its_family():
     families = {f.key: f for f in FAMILIES}
     for key, level in AGENT_DEFAULTS.items():
         assert families[key].mapping[level] == level
+
+
+@pytest.mark.parametrize("model", ["claude-sonnet-5-6", "claude-opus-5-6", "claude-opus-5-5"])
+def test_the_newest_claude_models_think_at_medium_and_cannot_stop_thinking(model):
+    assert default_effort(model) == "medium"
+    assert resolve_effort("none", "anthropic", model)[0] == "low"  # "disabled" is a 400

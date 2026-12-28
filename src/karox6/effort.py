@@ -195,6 +195,15 @@ FAMILIES: tuple[EffortFamily, ...] = (
         _mapping("low", "low", "low", "medium", "high", "xhigh", "max"),
     ),
     EffortFamily(
+        "claude-5-6",
+        "Claude 5.6",
+        r"claude-(?:opus|sonnet)-5[.-]6(?:-.*)?",
+        ("low", "medium", "high", "xhigh", "max"),
+        "medium",
+        False,
+        _mapping("low", "low", "low", "medium", "high", "xhigh", "max"),
+    ),
+    EffortFamily(
         "claude-fable-5",
         "Claude Fable 5",
         r"claude-fable-5(?:[.-]\d+)?(?:-.*)?",
@@ -209,8 +218,8 @@ FAMILIES: tuple[EffortFamily, ...] = (
         r"claude-opus-5[.-]5(?:-.*)?",
         ("low", "medium", "high", "xhigh", "max"),
         "medium",
-        True,
-        _mapping("none", "low", "low", "medium", "high", "xhigh", "max"),
+        False,
+        _mapping("low", "low", "low", "medium", "high", "xhigh", "max"),
     ),
     EffortFamily(
         "claude-haiku-5",

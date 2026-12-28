@@ -15,6 +15,7 @@ def run(events, status=200, headers=None, request=None, body=None):
     def handler(req):
         captured["body"] = json.loads(req.content)
         captured["url"] = str(req.url)
+        captured["headers"] = dict(req.headers)
         if status != 200:
             text = body or ("prompt is too long" if status == 400 else "error")
             return httpx.Response(status, text=text, headers=headers)
@@ -324,13 +325,14 @@ def test_effort_uses_adaptive_thinking_on_models_that_reject_a_budget(model, ada
     request = ModelRequest(model, "", [Message("user", "hi")], reasoning_effort="medium")
     body = AnthropicProvider("https://example.test", "key").build_body(request)
     if adaptive:
-        assert body["thinking"] == {"type": "adaptive"}
+        assert body["thinking"]["type"] == "adaptive"
         assert body["output_config"] == {"effort": "medium"}
     else:
         assert body["thinking"] == {"type": "enabled", "budget_tokens": 8192}
         assert "output_config" not in body
     plain = ModelRequest(model, "", [Message("user", "hi")])
-    assert "thinking" not in AnthropicProvider("https://example.test", "key").build_body(plain)
+    sent = AnthropicProvider("https://example.test", "key").build_body(plain)
+    assert sent.get("thinking", {}).get("type", "adaptive") == "adaptive"  # the default stays
 
 
 def test_newer_models_get_room_to_think_and_write():
@@ -362,7 +364,7 @@ def test_none_disables_thinking_only_where_the_model_allows_it():
         "claude-sonnet-5.5", "", [Message("user", "hi")], reasoning_effort="none"
     )
     body = provider.build_body(request)
-    assert body["thinking"] == {"type": "adaptive"}
+    assert body["thinking"]["type"] == "adaptive"
     assert body["output_config"] == {"effort": "low"}
 
 
@@ -452,3 +454,66 @@ def test_reading_stops_at_the_last_event_even_if_the_connection_stays_open():
             await provider.aclose()
 
     assert asyncio.run(invoke()).message.content == "hi"
+
+
+@pytest.mark.parametrize(
+    ("model", "checked"),
+    [
+        ("claude-sonnet-5-6", True),
+        ("claude-opus-5-6", True),
+        ("anthropic/claude-sonnet-5.5", True),
+        ("claude-haiku-5-5", True),
+        ("claude-fable-5-2", True),
+        ("claude-opus-6", True),
+        ("claude-fable-5", False),
+        ("claude-opus-5", False),
+        ("claude-sonnet-4-6", False),
+        ("own-model", False),
+    ],
+)
+def test_reasoning_from_before_a_shortened_history_is_dropped_not_refused(model, checked):
+    request = ModelRequest(model, "system", [Message("user", "hi")])
+    _, sent = run([*TEXT, *END], request=request)
+    beta = sent["headers"].get("anthropic-beta", "")
+    assert ("thinking-binding-controls-2026-08-01" in beta) is checked
+    binding = {"prefix_mismatch_behavior": "drop_block"}
+    thinking = {"type": "adaptive", "block_binding": binding}
+    assert sent["body"].get("thinking") == (thinking if checked else None)
+
+
+def test_the_binding_rule_keeps_the_chosen_effort_and_a_switched_off_thinking():
+    request = ModelRequest(
+        "claude-sonnet-5-6", "", [Message("user", "hi")], reasoning_effort="high"
+    )
+    body = AnthropicProvider("https://example.test").build_body(request)
+    assert body["output_config"] == {"effort": "high"}
+    assert body["thinking"]["block_binding"] == {"prefix_mismatch_behavior": "drop_block"}
+    off = ModelRequest("claude-haiku-5-5", "", [Message("user", "hi")], reasoning_effort="none")
+    body = AnthropicProvider("https://example.test").build_body(off)
+    assert body["thinking"] == {"type": "disabled"}  # the field is a 400 beside "disabled"
+
+
+def test_a_server_that_does_not_know_the_binding_rule_is_asked_without_it():
+    seen = []
+
+    def handler(req):
+        seen.append((json.loads(req.content), req.headers.get("anthropic-beta")))
+        if req.headers.get("anthropic-beta"):
+            text = "thinking.adaptive.block_binding: Extra inputs are not permitted"
+            return httpx.Response(400, text=text)
+        data = "".join("data: " + json.dumps(e) + "\n\n" for e in [*TEXT, *END])
+        return httpx.Response(200, text=data, headers={"content-type": "text/event-stream"})
+
+    async def invoke():
+        provider = AnthropicProvider("https://example.test", "key")
+        provider._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        request = ModelRequest("claude-sonnet-5-6", "", [Message("user", "hi")])
+        try:
+            await provider.complete(request)
+            await provider.complete(request)
+        finally:
+            await provider.aclose()
+
+    asyncio.run(invoke())
+    assert [beta is not None for _body, beta in seen] == [True, False, False]
+    assert "thinking" not in seen[-1][0]

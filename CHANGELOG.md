@@ -4,6 +4,8 @@
 
 ### Fixed
 
+- Claude Opus 5.6, Sonnet 5.6 and the other models that tie their reasoning to the conversation: after a compaction, or once older pictures were no longer resent, the next request was refused with HTTP 400 and the run ended. The reasoning from before is now left out by the API and the work goes on.
+- Claude 5.6 has its own row of effort levels: `medium` by default, and `none` becomes `low`, because these models and Opus 5.5 refuse to switch thinking off.
 - `final_check` on Windows lost every result when the time limit came. Now it reports what ran until then and, on every system, names the test that was running. A test that hangs only with the change fails the check; before, the check counted as passed as far as it ran.
 
 ## [6.0.0b10] - 2026-12-27
