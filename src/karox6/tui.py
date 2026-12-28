@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import os
 import re
@@ -180,8 +181,8 @@ COMMANDS: tuple[CommandSpec, ...] = (
     ),
     CommandSpec(
         "/compact",
-        "/compact",
-        "compact conversation history to free context",
+        "/compact [KEEP]",
+        "compact conversation history to free context; add what it must keep",
         "Workspace & Context",
     ),
     CommandSpec(
@@ -1719,7 +1720,7 @@ class ChatApp:
         elif name == "/cost":
             self._show_cost()
         elif name == "/compact":
-            await self._compact()
+            await self._compact(arg)
         elif name == "/new":
             self.session = self._new_session()
             self._forget_turns()
@@ -1997,17 +1998,19 @@ class ChatApp:
                 + "\n"
             )
 
-    async def _compact(self) -> None:
+    async def _compact(self, keep: str = "") -> None:
         if len(self.session.messages) < 3:
             self.write("nothing to compact yet\n")
             return
-        await self._run_with_display(self._compact_history, "compacting context")
+        await self._run_with_display(
+            functools.partial(self._compact_history, keep), "compacting context"
+        )
 
-    async def _compact_history(self) -> str:
+    async def _compact_history(self, keep: str = "") -> str:
         from karox6.providers.base import ProviderError
 
         try:
-            events = await self.session.compact(emit=self.render)
+            events = await self.session.compact(emit=self.render, keep=keep)
         except ProviderError as exc:
             reason = _plain_text(str(exc))
             message = f"{self.glyph['fail']} compaction failed: {reason}"

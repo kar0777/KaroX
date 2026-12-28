@@ -393,8 +393,8 @@ def test_compact_command_wires_core_compaction_and_handles_errors(tmp_path):
         Message("user", "task two"),
         Message("assistant", "step two " * 40),
     ]
-    term = FakeTerm(["/compact", "/quit"])
-    app, _ = make_app(
+    term = FakeTerm(["/compact the API of parse()", "/quit"])
+    app, provider = make_app(
         tmp_path,
         [Turn(text="## Primary Request and Intent\n- summary")],
         term,
@@ -404,6 +404,8 @@ def test_compact_command_wires_core_compaction_and_handles_errors(tmp_path):
     assert "compacting context..." in term.text
     assert "context compacted (summary):" in term.text
     assert any(m.meta.get("kind") == "compaction" for m in app.session.messages)
+    asked = provider.requests[-1].messages[-1].content
+    assert asked.endswith("the API of parse()")  # what the user wants kept
 
     # Provider errors during /compact are displayed cleanly.
     term_err = FakeTerm(["/compact", "/quit"])

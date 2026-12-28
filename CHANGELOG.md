@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- `/compact what to keep`: the shortened conversation holds on to it in full detail.
+
 ### Changed
 
 - A conversation is shortened at 200,000 tokens instead of 320,000 (`--context-limit` is 250000 by default): every step reads all of it again. For GPT-5.4 and later KaroX also stays below the 272,000 tokens where the price doubles.

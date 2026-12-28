@@ -166,7 +166,7 @@ window the symbols are limited to what its fonts draw.
 | `/paste` (Alt+V) | attach the picture in the clipboard to the next message |
 | `/mcp [SERVER]` | MCP servers: state, tools, how to add one |
 | `/status`, `/cost` | session, model, tokens, context fill and cost |
-| `/compact` | shrink the conversation to free context |
+| `/compact [KEEP]` | shrink the conversation to free context; KEEP says what it must hold on to |
 | `/new`, `/clear` | start a fresh session; clear the screen |
 | `/sessions`, `/resume [ID\|last]` | list and continue saved sessions |
 | `/model [NAME\|NUMBER]`, `/models [TEXT]` | the model and the provider's list; switch |

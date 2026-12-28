@@ -1750,9 +1750,12 @@ class Session:
         self._append(Message("user", text, meta={"kind": kind}, images=list(images or [])))
         emit(ev.Notice(kind=kind, text=text))
 
-    async def compact(self, emit: Callable[[ev.Event], None] | None = None) -> list[ev.Event]:
+    async def compact(
+        self, emit: Callable[[ev.Event], None] | None = None, *, keep: str = ""
+    ) -> list[ev.Event]:
         """Compact the conversation history on demand (the same steps as the automatic
-        compaction: a model-written checkpoint, old tool output cut, the head dropped)."""
+        compaction: a model-written checkpoint, old tool output cut, the head dropped).
+        ``keep``: what the user wants the checkpoint to hold in any case."""
         events: list[ev.Event] = []
 
         def record(event: ev.Event) -> None:
@@ -1778,7 +1781,7 @@ class Session:
             else None
         )
         try:
-            summarized = await self._summarize(before, record, retain_tokens=retain)
+            summarized = await self._summarize(before, record, retain_tokens=retain, keep=keep)
             out_of_time = self._deadline is not None and time.monotonic() >= self._deadline
             if not summarized and cached:
                 pruned = self._prune_for_compaction(before, record) < before
@@ -1972,6 +1975,7 @@ class Session:
         emit: Callable[[ev.Event], None],
         head_budget: int | None = None,
         retain_tokens: int | None = None,
+        keep: str = "",
     ) -> bool:
         """Replace the older history with a model-written checkpoint; True on success."""
         began = time.monotonic()
@@ -1998,7 +2002,13 @@ class Session:
         # is then replayed exactly as in the step before, so the request is the cached
         # conversation plus one message (as a "turn" it dropped all reasoning, the prefix
         # changed and the whole head was billed at the full price).
-        ask = Message("user", COMPACTION_INSTRUCTION, meta={"kind": "compaction_request"})
+        wanted = COMPACTION_INSTRUCTION
+        if keep.strip():
+            wanted += (
+                "\n\nThe user asks that the checkpoint keeps this in full detail, whatever else is "
+                f"shortened: {keep.strip()}"
+            )
+        ask = Message("user", wanted, meta={"kind": "compaction_request"})
         request.messages = self._wire([*head, ask])  # the same pictures rule as every step
         # Tool schemas stay in the first try so the cached prefix is reused; a model that
         # answers with a tool call instead of text gets one retry without tools.
