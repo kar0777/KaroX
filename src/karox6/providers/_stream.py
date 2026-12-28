@@ -7,7 +7,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from karox6.providers.base import STREAM_IDLE_S, ProviderError, json_post, stream_lines
+from karox6.providers.base import (
+    STREAM_IDLE_S,
+    ProviderError,
+    json_post,
+    network_error,
+    stream_lines,
+)
 from karox6.providers.openai_chat import _http_error, _sse_error_status
 
 if TYPE_CHECKING:
@@ -61,10 +67,8 @@ class StreamProvider:
                             break  # a proxy may keep the connection open after it
                         if data and feed(json.loads(data)):
                             break
-        except httpx.TimeoutException as exc:
-            raise ProviderError("timeout", f"request timed out: {exc!r}") from exc
         except httpx.TransportError as exc:
-            raise ProviderError("transport", f"connection failed: {exc!r}") from exc
+            raise network_error(exc) from exc
         except json.JSONDecodeError as exc:
             raise ProviderError("server", f"invalid JSON from server: {exc}") from exc
 

@@ -16,9 +16,12 @@ import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
-from typing import Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from karox6.core.messages import Message, Usage
+
+if TYPE_CHECKING:
+    import httpx
 
 ErrorCode = Literal[
     "rate_limit",
@@ -46,11 +49,13 @@ class ProviderError(Exception):
         *,
         status: int | None = None,
         retry_after: float | None = None,
+        unreached: bool = False,
     ) -> None:
         super().__init__(message)
         self.code: ErrorCode = code
         self.status = status
         self.retry_after = retry_after
+        self.unreached = unreached  # no connection was made: the server got nothing
 
     def __str__(self) -> str:
         status = f" (HTTP {self.status})" if self.status else ""
@@ -135,6 +140,11 @@ class RetryPolicy:
     few minutes does not end the run; other server errors and timeouts keep the short
     policy.
 
+    A lost connection to the network (no connection could be made, although the model has
+    answered in this conversation before) is waited out on that budget too, asking every
+    few seconds: a laptop that wakes up or changes its Wi-Fi goes on by itself. A server
+    that never answered is given up quickly, as its address is probably wrong.
+
     A server's ``Retry-After`` is a floor, never shortened: asking again earlier is
     refused again and can extend the ban. For rate limits and outages it is honoured
     whatever its length while the waiting budget lasts (a wait longer than the budget
@@ -185,9 +195,11 @@ async def complete_with_retry(
     attempt = 0  # all retries, for on_retry
     # Each kind of failure has its own count: a long 429 or 503 spell must not use up the
     # few quick retries a dropped connection or a plain 500 gets afterwards.
-    tries = {"rate_limit": 0, "unavailable": 0, "empty": 0, "other": 0}
-    waited = {"rate_limit": 0.0, "unavailable": 0.0}
+    tries = {"rate_limit": 0, "unavailable": 0, "offline": 0, "empty": 0, "other": 0}
+    waited = {"rate_limit": 0.0, "unavailable": 0.0, "offline": 0.0}
+    answered = any(message.role == "assistant" for message in request.messages)
     while True:
+        started = time.monotonic()
         try:
             response = await provider.complete(request, on_delta)
         except ProviderError as exc:
@@ -199,6 +211,8 @@ async def complete_with_retry(
                 if exc.code == "rate_limit"
                 else "unavailable"
                 if exc.status in UNAVAILABLE_STATUSES
+                else "offline"
+                if exc.unreached and answered
                 else "empty"
                 if exc.code == "empty_response"
                 else "other"
@@ -215,7 +229,9 @@ async def complete_with_retry(
                     if kind == "rate_limit"
                     else policy.unavailable_budget_s
                 )
-                delay = policy.delay(tries[kind], exc.retry_after, rate_limit=True)
+                delay = policy.delay(tries[kind], exc.retry_after, rate_limit=kind != "offline")
+                if kind == "offline":  # an attempt to connect can take half a minute itself
+                    waited[kind] += time.monotonic() - started
                 if waited[kind] + delay > budget:
                     raise
                 waited[kind] += delay
@@ -233,6 +249,16 @@ def is_empty(message: Message) -> bool:
 
 
 STREAM_IDLE_S = 300.0
+
+
+def network_error(exc: httpx.TransportError) -> ProviderError:
+    import httpx
+
+    if isinstance(exc, httpx.ConnectError | httpx.ConnectTimeout):
+        return ProviderError("transport", f"connection failed: {exc!r}", unreached=True)
+    if isinstance(exc, httpx.TimeoutException):
+        return ProviderError("timeout", f"request timed out: {exc!r}")
+    return ProviderError("transport", f"connection failed: {exc!r}")
 
 
 class StreamStalled(ProviderError):

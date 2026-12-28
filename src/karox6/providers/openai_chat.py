@@ -27,6 +27,7 @@ from karox6.providers.base import (
     StreamStalled,
     is_empty,
     json_post,
+    network_error,
     retry_after_seconds,
     stream_lines,
 )
@@ -291,10 +292,8 @@ class OpenAIChatProvider:
                 if resp.status_code >= 400:
                     raise _http_error(resp.status_code, resp.text, resp.headers)
                 acc.feed_complete(resp.json())
-        except httpx.TimeoutException as exc:
-            raise ProviderError("timeout", f"request timed out: {exc!r}") from exc
         except httpx.TransportError as exc:
-            raise ProviderError("transport", f"connection failed: {exc!r}") from exc
+            raise network_error(exc) from exc
         except json.JSONDecodeError as exc:
             raise ProviderError("server", f"invalid JSON from server: {exc}") from exc
         response = acc.result()
