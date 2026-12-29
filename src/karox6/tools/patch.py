@@ -203,9 +203,11 @@ def _update(data: bytes, op: _Operation, name: str) -> tuple[bytes, int, int]:
     # and put it back on write.
     bom = data.startswith(b"\xef\xbb\xbf")
     text = data[3 if bom else 0 :].decode("utf-8")
-    newline = "\r\n" if "\r\n" in text else "\n"
     ended = text.endswith("\n")
     lines = _split_lines(text)
+    # A line that stays keeps its own ending; an added one takes that of its place.
+    ends = re.findall(r"\r?\n", text)[: len(lines)] or ["\n"]
+    ends += ends[-1:] * (len(lines) - len(ends))
     position = 0
     added = removed = 0
     for hunk in op.hunks:
@@ -221,20 +223,26 @@ def _update(data: bytes, op: _Operation, name: str) -> tuple[bytes, int, int]:
         if found is None:
             raise PatchError(f"Cannot match hunk in {name}: {old[:3]!r}; re-read the file")
         replacement: list[str] = []
+        endings: list[str] = []
         cursor = found
         for line in hunk.lines:
             if line[0] == " ":
                 replacement.append(lines[cursor])
+                endings.append(ends[cursor])
                 cursor += 1
             elif line[0] == "-":
                 cursor += 1
             else:
                 replacement.append(line[1:])
+                endings.append(ends[min(max(cursor - 1, 0), len(ends) - 1)] if ends else "\n")
         lines[found : found + len(old)] = replacement
+        ends[found : found + len(old)] = endings
         position = found + len(new)
         added += sum(line.startswith("+") for line in hunk.lines)
         removed += sum(line.startswith("-") for line in hunk.lines)
-    result = newline.join(lines) + (newline if ended and lines else "")
+    result = "".join(line + end for line, end in zip(lines, ends, strict=False))
+    if lines and not ended:
+        result = result.removesuffix("\n").removesuffix("\r")
     return (b"\xef\xbb\xbf" if bom else b"") + result.encode("utf-8"), added, removed
 
 

@@ -171,3 +171,9 @@ def test_first_line_of_a_utf8_bom_file_matches_and_the_bom_is_kept(tmp_path: Pat
     (tmp_path / "a").write_bytes(b"\xef\xbb\xbfold\nnext\n")
     apply_patch(patch("*** Update File: a\n-old\n+new"), tmp_path)
     assert (tmp_path / "a").read_bytes() == b"\xef\xbb\xbfnew\nnext\n"
+
+
+def test_lines_outside_the_change_keep_their_endings(tmp_path: Path) -> None:
+    (tmp_path / "a").write_bytes(b"one\r\ntwo\nthree\r\nfour")
+    apply_patch(patch("*** Update File: a\n one\n-two\n+2\n+2b\n three\n four\n+five"), tmp_path)
+    assert (tmp_path / "a").read_bytes() == b"one\r\n2\n2b\nthree\r\nfour\r\nfive"

@@ -557,3 +557,53 @@ def test_a_file_named_in_other_letters_keeps_its_name(ctx):
     ).is_error
     assert [p.name for p in ctx.workspace.iterdir()] == ["Readme.md"]
     assert (ctx.workspace / "Readme.md").read_text() == "two\n"
+
+
+MIXED = b"a = 1\r\nb = 2\nc = 3\r\nd = 4\ne = 5\r\n"
+
+
+@pytest.mark.parametrize(
+    ("old", "new", "after"),
+    [
+        # a block over both kinds of endings
+        ("b = 2\nc = 3\n", "b = 20\nc = 3\n", b"a = 1\r\nb = 20\nc = 3\r\nd = 4\ne = 5\r\n"),
+        (
+            "a = 1\nb = 2",
+            "a = 1\nx = 0\nb = 2",
+            b"a = 1\r\nx = 0\nb = 2\nc = 3\r\nd = 4\ne = 5\r\n",
+        ),
+        ("b = 2\nc = 3\nd = 4\n", "", b"a = 1\r\ne = 5\r\n"),
+        # found by looser matching
+        ("  c = 3\n  d = 4", "  c = 30\n  d = 4", b"a = 1\r\nb = 2\nc = 30\r\nd = 4\ne = 5\r\n"),
+        # the \r of the line before is not cut off
+        ("\nb = 2\nc = 3", "\nb = 9", b"a = 1\r\nb = 9\r\nd = 4\ne = 5\r\n"),
+    ],
+)
+def test_an_edit_of_several_lines_leaves_other_line_endings(ctx, old, new, after):
+    (ctx.workspace / "file").write_bytes(MIXED)
+    read(ctx)
+    assert not edit(ctx, old, new).is_error
+    assert (ctx.workspace / "file").read_bytes() == after
+
+
+def test_replace_all_over_both_kinds_of_line_endings(ctx):
+    (ctx.workspace / "file").write_bytes(b"x\r\ny\nz\nx\ny\r\nz\r\n")
+    read(ctx)
+    assert not edit(ctx, "x\ny", "x\nq", replace_all=True).is_error
+    assert (ctx.workspace / "file").read_bytes() == b"x\r\nq\nz\nx\nq\r\nz\r\n"
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (b"\xef\xbb\xbf$a = 1\r\n", "\ufeff$б = 2\r\n$c = 3\r\n".encode()),
+        ("\ufeff$a = 1\n".encode("utf-16-le"), "\ufeff$б = 2\n$c = 3\n".encode("utf-16-le")),
+        (b"a\nb\nc\r\nd\n", "$б = 2\n$c = 3\n".encode()),  # one CRLF is no CRLF file
+    ],
+)
+def test_write_keeps_the_mark_and_the_endings_of_the_old_file(ctx, before, after):
+    (ctx.workspace / "file").write_bytes(before)
+    read(ctx)
+    args = {"file_path": "file", "content": "$б = 2\n$c = 3\n"}
+    assert not asyncio.run(WriteTool().run(args, ctx)).is_error
+    assert (ctx.workspace / "file").read_bytes() == after

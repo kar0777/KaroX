@@ -294,10 +294,8 @@ class WriteTool:
                 old = path.read_bytes()
             except OSError as exc:
                 return ToolResult(f"Error: cannot read {shown}: {exc}", is_error=True)
-            if b"\r\n" in old and "\r\n" not in content:
-                content = content.replace("\n", "\r\n")
         try:
-            write_atomic(path, content.encode("utf-8"))
+            write_atomic(path, _as_before(content, old))
         except OSError as exc:
             return ToolResult(f"Error: cannot write {shown}: {exc}", is_error=True)
         ctx.files.record_write(path)
@@ -307,6 +305,22 @@ class WriteTool:
             f"{verb} {shown} ({lines} lines).{_outside_note(ctx, path)}",
             meta={"path": str(path)},
         )
+
+
+def _as_before(content: str, old: bytes) -> bytes:
+    """``content`` with the line endings and the byte order mark of the file it replaces:
+    without its mark Windows PowerShell reads a script as being in the system's code page."""
+    codec = _utf16(old)
+    was = old[2:].decode(codec) if codec else old.decode("latin-1")  # to count line endings
+    crlfs, lfs = was.count("\r\n"), was.count("\n")
+    if crlfs * 2 > lfs and "\r\n" not in content:
+        content = content.replace("\n", "\r\n")
+    if (codec or old.startswith(b"\xef\xbb\xbf")) and not content.startswith("\ufeff"):
+        content = "\ufeff" + content
+    try:
+        return content.encode(codec or "utf-8")
+    except UnicodeEncodeError:
+        return content.encode("utf-8", "replace")
 
 
 class EditTool:
@@ -375,15 +389,8 @@ class EditTool:
         new_n = new.replace("\r\n", "\n")
         replace_all = bool(args.get("replace_all"))
 
-        result: tuple[str, int, str] | str
-        if mixed and old_n in raw and raw.count(old_n) == raw.replace("\r\n", "\n").count(old_n):
-            # Mixed line endings: edit the text as it is, so lines outside the edit keep
-            # their own endings.
-            result = apply_edit(raw, old_n, new_n, replace_all)
-            text = raw
-        else:
-            text = raw.replace("\r\n", "\n") if crlfs else raw
-            result = apply_edit(text, old_n, new_n, replace_all)
+        text = raw.replace("\r\n", "\n") if crlfs else raw
+        result = apply_edit(text, old_n, new_n, replace_all)
         if isinstance(result, str):
             return ToolResult(f"Error: {result.replace('{path}', shown)}", is_error=True)
         updated, count, how = result
@@ -401,6 +408,9 @@ class EditTool:
             )
         if crlf:
             updated = updated.replace("\n", "\r\n")
+        elif mixed:  # lines outside the edit keep their own endings
+            exact = (old_n, new_n) if how == "exactly" else None
+            updated = _own_endings(raw, text, updated, exact)
         try:
             payload = bom + updated.encode(codec or "utf-8", errors)
         except UnicodeEncodeError as exc:
@@ -493,6 +503,54 @@ def apply_edit(text: str, old: str, new: str, replace_all: bool) -> tuple[str, i
         if done is not None:
             return done, 1, how
     return _not_found(text, old)
+
+
+def _own_endings(raw: str, text: str, updated: str, exact: tuple[str, str] | None) -> str:
+    """``updated`` with the line endings of ``raw``; ``text`` is ``raw`` with LF only.
+    ``exact``: what was replaced by what, wherever it stood; None: one place, found by
+    comparing the texts."""
+    ends = re.findall(r"\r?\n", raw)
+    if exact is None:
+        head, _, _, tail = _apart(text, updated)
+        gone, put = text[len(head) : len(text) - len(tail)], updated[len(head) :]
+        pieces, put = [head, tail], put[: len(put) - len(tail)]
+    else:
+        gone, put = exact
+        pieces = text.split(gone)
+    # Lines quoted in both old_string and new_string are lines outside the edit too.
+    before, old, new, after = _apart(gone, put)
+    out: list[str] = []
+    at = 0
+
+    def keep(part: str) -> None:
+        nonlocal at
+        for line in part.split("\n")[:-1]:
+            out.append(line + ends[at])
+            at += 1
+        out.append(part[part.rfind("\n") + 1 :])
+
+    for n, piece in enumerate(pieces):
+        if n:
+            keep(before)
+            out.append(new.replace("\n", ends[min(at, len(ends) - 1)]))
+            at += old.count("\n")
+            keep(after)
+        keep(piece)
+    return "".join(out)
+
+
+def _apart(a: str, b: str) -> tuple[str, str, str, str]:
+    """What ``a`` and ``b`` begin with, the rest of each, and what they end with."""
+    n = _same(a, b)
+    head, a, b = a[:n], a[n:], b[n:]
+    n = _same(a[::-1], b[::-1])
+    return head, a[: len(a) - n], b[: len(b) - n], a[len(a) - n :]
+
+
+def _same(a: str, b: str) -> int:
+    """How many characters both begin with."""
+    pairs = enumerate(zip(a, b, strict=False))
+    return next((i for i, (x, y) in pairs if x != y), min(len(a), len(b)))
 
 
 def _match_lines(text: str, needle: str) -> list[int]:
