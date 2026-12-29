@@ -42,6 +42,7 @@
 - `/bridge` beside another site on the same address: the sign-in (OAuth) pages are also published where Claude looks for them, at the root of the host. Adding the connector failed with "could not register" when the other site did not answer.
 - `grep` on a computer without ripgrep left out every file over 4 MB and said "No matches found.". Such files are searched too, and what a minute was not enough for is named.
 - `git commit` without a message (also `git commit --amend`, `git merge`, `git rebase -i`) opened vim on Windows, where nobody can type, and waited until the time limit. No editor is opened now: git goes on with its default or says what is missing.
+- Windows without Git (PowerShell): the exit code of a program arrived as 1 whatever it was, so a hook that blocks with 2 did not block. The real code is passed on now.
 
 ## [6.0.0b10] - 2026-12-27
 

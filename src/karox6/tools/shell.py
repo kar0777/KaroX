@@ -76,14 +76,19 @@ class ShellInfo:
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            command if _PWSH_MUST_LEAD.match(command) else PWSH_UTF8_PREFIX + command,
+            ("" if _PWSH_MUST_LEAD.match(command) else PWSH_UTF8_PREFIX) + command + PWSH_EXIT_CODE,
         ]
 
 
 # BOM-less: [Text.Encoding]::UTF8 would prefix piped input to native programs with a BOM.
 PWSH_UTF8_PREFIX = (
     "[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding $false;"
-    "$OutputEncoding=New-Object System.Text.UTF8Encoding $false; "
+    "$OutputEncoding=New-Object System.Text.UTF8Encoding $false\n"
+)
+# ``-Command`` ends with 1 for every failure: a program's own code (pytest's 5, a hook's 2)
+# has to be handed on.
+PWSH_EXIT_CODE = (
+    "\nif ($?) { exit 0 } elseif ($LASTEXITCODE) { exit $LASTEXITCODE } else { exit 1 }"
 )
 # Statements PowerShell only accepts at the very start of a script.
 _PWSH_MUST_LEAD = re.compile(r"^\s*(param\s*\(|using\s|#requires\b)", re.IGNORECASE)

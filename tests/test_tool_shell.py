@@ -429,13 +429,13 @@ def test_job_kill_stops_a_child_after_the_shell_exited(ctx):
 
 
 def test_pwsh_argv_switches_output_to_utf8():
-    from karox6.tools.shell import PWSH_UTF8_PREFIX, ShellInfo
+    from karox6.tools.shell import PWSH_EXIT_CODE, PWSH_UTF8_PREFIX, ShellInfo
 
     info = ShellInfo("pwsh", "pwsh", "pwsh")
-    assert info.argv("Get-ChildItem")[-1] == PWSH_UTF8_PREFIX + "Get-ChildItem"
+    assert info.argv("Get-ChildItem")[-1] == PWSH_UTF8_PREFIX + "Get-ChildItem" + PWSH_EXIT_CODE
     assert "UTF8Encoding $false" in PWSH_UTF8_PREFIX  # no BOM on piped input
     for lead in ("param($x) $x", "  using namespace System", "#Requires -Version 5"):
-        assert info.argv(lead)[-1] == lead  # must stay the first statement
+        assert info.argv(lead)[-1].startswith(lead)  # must stay the first statement
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows PowerShell")
@@ -617,3 +617,26 @@ def test_git_never_waits_for_an_editor(ctx, monkeypatch):
     result = shell(ctx, command=f"{who} commit -qm first && {who} commit --amend", timeout=20_000)
     assert result.meta["exit_code"] == 0
     assert "first" in result.content
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows PowerShell")
+@pytest.mark.parametrize(
+    ("command", "code"),
+    [
+        ("{py} -c 'exit(7)'", 7),
+        ("{py} -c 'exit(7)'  # a remark", 7),
+        ("{py} -c 'exit(7)'; Write-Output next", 0),
+        ("{py} -c 'exit(0)'; Get-Item no-such-file", 1),
+        ("Write-Output a", 0),
+        ("exit 3", 3),
+        ("throw 'x'", 1),
+        ("param($a) {py} -c 'exit(5)'", 5),
+        ("if (", 1),
+    ],
+)
+def test_powershell_hands_on_the_exit_code_of_a_program(ctx, command, code):
+    from karox6.tools.shell import ShellInfo
+
+    ctx.shell = ShellInfo("pwsh", "powershell", "powershell")
+    result = shell(ctx, command=command.format(py=f"& '{sys.executable}'"))
+    assert result.meta["exit_code"] == code, result.content
