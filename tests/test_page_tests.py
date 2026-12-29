@@ -95,6 +95,7 @@ test.describe('list', () => {
     await expect(page.locator('#list li')).toContainText(['milk', 'bread']);
     await page.fill('#name', 'typed'); await page.reload();
     await expect(page.locator('#name')).toHaveValue('');
+    if (!await page.getByText('milk').count()) await page.reload(); // kept
     await expect(page.getByText('milk')).toBeVisible(); // kept
   });
   test('starts empty again', async ({ page }) => { expect(await page.locator('li').count()).toBe(0); });
@@ -176,7 +177,7 @@ test('storage set before the page', async ({ page }) => {
 """
     if sys.platform != "win32":
         # Chrome 159 on Linux shows a file:// page its old localStorage after 3 of 100 reloads
-        # (plain Playwright, too: 33 of 1063; over http 0 of 379; seen once on macOS, on Windows never).
+        # (plain Playwright, too: 33 of 1063; over http 0 of 379; seen once on macOS and once on Windows, hence the second reload).
         code = "\n".join(line for line in code.split("\n") if "// kept" not in line)
     few = "test('few', async ({ page }) => { await page.locator('#add').dispatchEvent('click'); await expect(page.locator('li')).toHaveCount(1); });"
     call = {"url": "index.html", "code": code}
