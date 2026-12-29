@@ -3040,6 +3040,9 @@ def secret_reader() -> ReadLine:
             pass
 
     async def fallback(prompt: str) -> str:
+        if not sys.stdin.isatty():
+            # Input from a pipe: getpass on Windows waits for the keyboard all the same.
+            return await _plain_read(prompt)
         import getpass
 
         return await asyncio.to_thread(getpass.getpass, prompt)

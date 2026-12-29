@@ -1115,3 +1115,14 @@ def test_the_default_effort_follows_the_model_but_a_choice_stays(tmp_path):
         app.config.effort_chosen = False
         asyncio.run(app.run())
         assert [r.reasoning_effort for r in provider.requests] == expected
+
+
+def test_a_key_is_read_from_a_pipe_like_every_other_answer(monkeypatch, capsys):
+    """getpass on Windows reads the console even then, and a chat fed by a pipe hung."""
+    import io
+
+    from karox6.tui import secret_reader
+
+    monkeypatch.setattr("getpass.getpass", lambda *a, **k: pytest.fail("asks the console"))
+    monkeypatch.setattr("sys.stdin", io.StringIO("sk-1\n"))
+    assert asyncio.run(secret_reader()("API key: ")) == "sk-1"
