@@ -10,6 +10,7 @@ from typing import Any
 
 from karox6.core.messages import Message, ToolCall, Usage, image_note, image_payload
 from karox6.effort import builtin_wire_effort
+from karox6.mcp.schema import lookup
 from karox6.providers._stream import StreamProvider, stream_error
 from karox6.providers.base import (
     Delta,
@@ -44,14 +45,79 @@ def _thinking_budget(model: str, effort: str) -> int | None:
     return _LEGACY_BUDGETS.get(effort)
 
 
-def _schema(value: Any) -> Any:
-    if isinstance(value, dict):
-        return {
-            k: _schema(v) for k, v in value.items() if k not in ("additionalProperties", "$schema")
-        }
-    if isinstance(value, list):
-        return [_schema(v) for v in value]
-    return value
+# What `parameters` of a function knows; anything else is "Unknown name": a 400.
+_SCHEMA_KEYS = {
+    *("title", "description", "nullable", "default", "minimum", "maximum", "pattern"),
+    *("minItems", "maxItems", "minProperties", "maxProperties", "minLength", "maxLength"),
+}
+
+
+def _schema(node: Any, root: Any = None, depth: int = 0) -> dict[str, Any]:
+    """JSON Schema in Gemini's words. The rest is dropped: the tool checks its arguments."""
+    root = node if root is None else root
+    if not isinstance(node, dict) or depth > 24:
+        return {}
+    if "$ref" in node:
+        rest = {k: v for k, v in node.items() if k != "$ref"}
+        return _schema({**(lookup(root, node["$ref"]) or {}), **rest}, root, depth + 4)
+    if isinstance(node.get("allOf"), list):
+        rest = {k: v for k, v in node.items() if k != "allOf"}
+        for part in node["allOf"]:
+            if isinstance(part, dict):
+                rest = {**part, **rest}
+        return _schema(rest, root, depth + 1)
+    out = {k: v for k, v in node.items() if k in _SCHEMA_KEYS and v is not None}
+    kinds = node.get("type")
+    kinds = [k for k in (kinds if isinstance(kinds, list) else [kinds]) if isinstance(k, str)]
+    if "null" in kinds and len(kinds) > 1:
+        kinds.remove("null")
+        out["nullable"] = True
+    if len(kinds) == 1:
+        out["type"] = kinds[0]
+    for old, new in (("exclusiveMinimum", "minimum"), ("exclusiveMaximum", "maximum")):
+        bound = node.get(old)
+        if isinstance(bound, int | float) and not isinstance(bound, bool):
+            step = (1 if new == "minimum" else -1) if kinds == ["integer"] else 0
+            out.setdefault(new, bound + step)
+    _choice(node, out)
+    if node.get("format") == "date-time":
+        out["format"] = "date-time"
+    if isinstance(node.get("properties"), dict):
+        out["properties"] = {k: _schema(v, root, depth + 1) for k, v in node["properties"].items()}
+        required = [k for k in node.get("required") or [] if k in out["properties"]]
+        if required:
+            out["required"] = required
+    if "array" in kinds:
+        items = node.get("items") or {"anyOf": node.get("prefixItems") or []}
+        out["items"] = _schema(items, root, depth + 1)
+    union = node.get("anyOf") or node.get("oneOf") or []
+    if len(kinds) > 1 and not union:  # one branch per type, each with what belongs to it
+        rest = {k: v for k, v in node.items() if k not in ("type", "description", "title")}
+        union = [{**rest, "type": kind} for kind in kinds]
+        out = {k: v for k, v in out.items() if k in ("description", "title", "nullable")}
+    branches = [_schema(b, root, depth + 1) for b in union if b != {"type": "null"}]
+    if len(branches) < len(union):
+        out["nullable"] = True
+    if len(branches) == 1:
+        out = {**branches[0], **out}
+    elif branches:
+        out["anyOf"] = branches
+    return out
+
+
+def _choice(node: dict[str, Any], out: dict[str, Any]) -> None:
+    """`enum` holds texts only; other fixed values are told in the description."""
+    values = [node["const"]] if "const" in node else node.get("enum")
+    if not isinstance(values, list) or not values:
+        return
+    if None in values and len(values) > 1:
+        values = [v for v in values if v is not None]
+        out["nullable"] = True
+    if all(isinstance(v, str) and v for v in values) and out.get("type", "string") == "string":
+        out.update(type="string", enum=values)
+    else:
+        told = "One of: " + ", ".join(json.dumps(v, ensure_ascii=False) for v in values)
+        out["description"] = f"{out.get('description') or ''} {told}".strip()
 
 
 @dataclass(slots=True)
@@ -166,6 +232,8 @@ class GeminiProvider(StreamProvider):
                 usage.output_tokens = (
                     int(u.get("candidatesTokenCount") or 0) + usage.reasoning_tokens
                 )
+            if (event.get("promptFeedback") or {}).get("blockReason"):
+                finish = "PROHIBITED_CONTENT"  # the prompt was refused: no candidate comes
             for candidate in event.get("candidates") or []:
                 finish = candidate.get("finishReason") or finish
                 for part in (candidate.get("content") or {}).get("parts") or []:

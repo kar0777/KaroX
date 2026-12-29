@@ -7,6 +7,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 from karox6 import hooks as hooks_mod
 from karox6.core import events as ev
 from karox6.core.session import Session, SessionConfig
@@ -389,3 +391,29 @@ def test_a_hook_that_leaves_a_process_running_is_not_waited_for(tmp_path):
             from karox6.tools.proc import kill_tree
 
             kill_tree(int(pid_file.read_text()))
+
+
+@pytest.mark.parametrize("answer", [True, False, None])
+def test_a_hook_that_asks_leaves_the_call_to_the_user(tmp_path, answer):
+    command = _script(
+        tmp_path / "s",
+        "ask.py",
+        "print(json.dumps({'hookSpecificOutput': {'permissionDecision': 'ask',"
+        " 'permissionDecisionReason': 'sure?'}}))\n",
+    )
+    _hooks_file(tmp_path / "home", {"PreToolUse": _one(command, matcher="Write")})
+    write = Turn(calls=[("write", {"file_path": "b.txt", "content": "x"})])
+    session, provider = _session(tmp_path, [write, Turn(text="done")])
+    asked = []
+
+    async def approver(request):
+        asked.append((request.tool, request.reason))
+        return answer
+
+    if answer is not None:  # None: nobody is there to ask, as in `karox run`
+        session.approver = approver
+    _run(session, "go")
+    assert (tmp_path / "ws" / "b.txt").exists() is (answer is True)
+    assert asked == ([] if answer is None else [("write", "sure?")])
+    if not answer:
+        assert "needs the user's yes" in _tool_results(provider)[0]

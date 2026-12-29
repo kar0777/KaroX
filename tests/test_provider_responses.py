@@ -277,3 +277,9 @@ def test_the_system_prompt_is_cached_on_new_gpt_models():
     for model in ("gpt-6.1-terra", "gpt-5.5", "other"):
         assert body(model)["instructions"] == "system"
         assert len(body(model)["input"]) == 1
+
+
+def test_a_refusal_is_the_answer():
+    refusal = {"type": "response.refusal.delta", "delta": "I can't."}
+    result, _ = run([refusal, {"type": "response.completed", "response": {}}])
+    assert (result.message.content, result.finish_reason) == ("I can't.", "stop")

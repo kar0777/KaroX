@@ -269,6 +269,10 @@ class OpenAIChatProvider:
                     if resp.status_code >= 400:
                         await resp.aread()
                         raise _http_error(resp.status_code, resp.text, resp.headers)
+                    if "application/json" in resp.headers.get("content-type", ""):
+                        # a server that does not stream sends the whole reply at once
+                        acc.feed_complete(json.loads(await resp.aread()))
+                        return self._finished(acc, body, request)
                     try:
                         async for line in stream_lines(
                             resp, self.stream_idle_s, lambda: acc.flowing
@@ -299,6 +303,10 @@ class OpenAIChatProvider:
             raise network_error(exc) from exc
         except json.JSONDecodeError as exc:
             raise ProviderError("server", f"invalid JSON from server: {exc}") from exc
+        return self._finished(acc, body, request)
+
+    @staticmethod
+    def _finished(acc: _Accumulator, body: dict[str, Any], request: ModelRequest) -> ModelResponse:
         response = acc.result()
         if request.tools and not response.message.tool_calls and response.finish_reason == "stop":
             # A host that did not parse the model's call markup sends it as text; taken as
@@ -374,6 +382,12 @@ class _PartialCall:
     arguments: list[str] = field(default_factory=list)
     extra: dict[str, Any] = field(default_factory=dict)
 
+    def whole(self) -> bool:
+        try:
+            return isinstance(json.loads("".join(self.arguments)), dict)
+        except ValueError:
+            return False
+
 
 # Fields some servers add to a choice about how the reply ended: ReformBoss's own
 # check of the reply, vLLM/SGLang's stop token, OpenRouter's upstream reason. A reply
@@ -420,6 +434,7 @@ class _Accumulator:
         self.reasoning: list[str] = []
         self.reasoning_field: str | None = None
         self.calls: dict[int, _PartialCall] = {}
+        self.latest: dict[int, int] = {}  # index a server used twice -> its newest call
         self.finish_reason: str | None = None
         self.usage = Usage(requests=1)
         self.usage_seen = False
@@ -437,13 +452,7 @@ class _Accumulator:
             return
         chunk = json.loads(data)
         if isinstance(chunk, dict) and chunk.get("error"):
-            err = chunk["error"]
-            message = err.get("message") if isinstance(err, dict) else str(err)
-            code = err.get("code") if isinstance(err, dict) else None
-            kind = err.get("type") if isinstance(err, dict) else None
-            labels = [str(x) for x in (code, kind) if x is not None and not str(x).isdigit()]
-            text = ": ".join([*labels, str(message)])
-            raise _http_error(_sse_error_status(code, kind), text, {})
+            raise _body_error(chunk["error"])
         self._chunk(chunk, on_delta)
 
     def _chunk(self, chunk: dict[str, Any], on_delta: DeltaCallback | None) -> None:
@@ -453,8 +462,12 @@ class _Accumulator:
             self._usage(chunk["usage"])
         for choice in chunk.get("choices") or []:
             delta = choice.get("delta") or {}
-            text = delta.get("content")
-            if isinstance(text, str) and text:
+            text, thoughts = _texts(delta)
+            if thoughts:
+                self.reasoning.append(thoughts)
+                if on_delta:
+                    on_delta(Delta("reasoning", thoughts))
+            if text:
                 self.flowing = True
                 self.text.append(text)
                 if on_delta:
@@ -475,21 +488,30 @@ class _Accumulator:
             _notes(choice, self.notes)
 
     def _call_delta(self, part: dict[str, Any]) -> None:
-        index = int(part.get("index", len(self.calls)))
+        fn = part.get("function") or {}
+        given = part.get("index")
+        if not isinstance(given, int):
+            given = len(self.calls)
+        index = self.latest.get(given, given)
+        old = self.calls.get(index)
+        if old and part.get("id") and fn.get("name") and part["id"] != old.id and old.whole():
+            # Some servers number every one of several calls 0.
+            index = self.latest[given] = max(self.calls) + 1
         call = self.calls.setdefault(index, _PartialCall())
         if part.get("id"):
             call.id = part["id"]
-        fn = part.get("function") or {}
         name = fn.get("name")
         if name and name != call.name:
             # Most servers send the name once; a few repeat it in every chunk.
             call.name = name if not call.name else call.name + name
         if fn.get("arguments"):
-            call.arguments.append(fn["arguments"])
+            call.arguments.append(_as_text(fn["arguments"]))
         if part.get("extra_content"):
             call.extra["extra_content"] = part["extra_content"]
 
     def feed_complete(self, payload: dict[str, Any]) -> None:
+        if payload.get("error"):  # some gateways say 200 to it
+            raise _body_error(payload["error"])
         self.model = payload.get("model")
         if payload.get("usage"):
             self._usage(payload["usage"])
@@ -498,8 +520,10 @@ class _Accumulator:
             raise ProviderError("empty_response", "response has no choices")
         choice = choices[0]
         msg = choice.get("message") or {}
-        if isinstance(msg.get("content"), str):
-            self.text.append(msg["content"])
+        text, thoughts = _texts(msg)
+        self.text.append(text)
+        if thoughts:
+            self.reasoning.append(thoughts)
         for name in _REASONING_FIELDS:
             if isinstance(msg.get(name), str) and msg[name]:
                 self.reasoning.append(msg[name])
@@ -510,7 +534,7 @@ class _Accumulator:
             call = _PartialCall(
                 id=raw.get("id") or "",
                 name=fn.get("name") or "",
-                arguments=[fn.get("arguments") or ""],
+                arguments=[_as_text(fn.get("arguments") or "")],
             )
             if raw.get("extra_content"):
                 call.extra["extra_content"] = raw["extra_content"]
@@ -597,6 +621,41 @@ class _Accumulator:
             model=self.model,
             provider_notes=notes,
         )
+
+
+def _body_error(err: Any) -> ProviderError:
+    """An error sent where the reply should be."""
+    message = err.get("message") if isinstance(err, dict) else str(err)
+    code = err.get("code") if isinstance(err, dict) else None
+    kind = err.get("type") if isinstance(err, dict) else None
+    labels = [str(x) for x in (code, kind) if x is not None and not str(x).isdigit()]
+    return _http_error(_sse_error_status(code, kind), ": ".join([*labels, str(message)]), {})
+
+
+def _texts(message: dict[str, Any]) -> tuple[str, str]:
+    """Text and thinking in ``content``. Mistral sends a list of parts when its model
+    thinks; a model that declines says so in ``refusal`` and leaves ``content`` empty."""
+    content = message.get("content") or message.get("refusal")
+    if isinstance(content, str):
+        return content, ""
+    text, thoughts = "", ""
+    for part in content if isinstance(content, list) else []:
+        if not isinstance(part, dict):
+            continue
+        if isinstance(part.get("text"), str):
+            text += part["text"]
+        elif isinstance(part.get("thinking"), list):
+            thoughts += "".join(
+                str(p.get("text") or "") for p in part["thinking"] if isinstance(p, dict)
+            )
+        elif isinstance(part.get("thinking"), str):
+            thoughts += part["thinking"]
+    return text, thoughts
+
+
+def _as_text(arguments: Any) -> str:
+    """Arguments are JSON in a string; a few servers send the object itself."""
+    return arguments if isinstance(arguments, str) else json.dumps(arguments, ensure_ascii=False)
 
 
 def _sse_error_status(code: Any, kind: Any) -> int:

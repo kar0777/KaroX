@@ -50,6 +50,15 @@
 - `write` over a file with a byte order mark keeps the mark (UTF-8 and UTF-16). Without it Windows PowerShell reads other than English letters of a script wrongly.
 - `grep` with ripgrep left out hidden files such as `.github/workflows` and `.env.example` without a word. They are searched now (not `.git`, `.venv` and the like).
 - `glob` found nothing for `{*.ts,*.tsx}`, for a pattern with the whole path, and for folders in brackets (`app/[id]/page.tsx`); `include` of `grep` found nothing for `./src/*.py`.
+- An MCP server could make every request of a conversation fail with HTTP 400, because its tools' argument schemas went to the model's API as they were: a tool without arguments (OpenAI), a union at the top or an argument named `$top` (Anthropic), `exclusiveMinimum`, `const`, `$ref` or a list of types (Gemini). They are sent in a form all of them take.
+- More than 80 MCP tools go behind `mcp_tools` and `mcp_call` even when they are small: OpenAI refuses more than 128.
+- `null` for an argument that may be null reaches the tool (`"assignee": null` clears it). It was dropped, or refused when the argument is required.
+- MCP over HTTP: a redirect on the same server is followed (`/mcp` to `/mcp/`), a reply is taken while the event stream stays open, questions of the server are answered, a web page instead of a reply is quoted.
+- `${VAR:-default}` works in an MCP config.
+- A model's refusal (`refusal` of the OpenAI APIs) and a prompt Gemini blocks are shown; KaroX called them an empty reply or a broken connection and asked again.
+- Chat Completions servers that number every parallel call 0, leave the number out, answer without streaming, send content in parts (Mistral) or arguments as an object are understood.
+- A PreToolUse hook that answers `ask` gets the question to you; without anybody to ask the call is not run. The answer was ignored.
+- Config files that start with a byte order mark (Windows PowerShell writes one) are read.
 
 ## [6.0.0b10] - 2026-12-27
 

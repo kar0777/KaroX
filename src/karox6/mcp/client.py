@@ -11,8 +11,8 @@ Config (the ``mcpServers`` shape other MCP clients use)::
 stdio servers are spawned as child processes (newline-delimited JSON-RPC); HTTP
 servers use Streamable HTTP (JSON or SSE replies, ``Mcp-Session-Id`` kept, a new
 session started when the server forgets the old one). Secrets come from the environment
-(``bearer_token_env``, or ``${VAR}`` / ``${env:VAR}`` in env, args, headers and url),
-never from the config text. ``timeout`` (seconds) limits each
+(``bearer_token_env``, or ``${VAR}``, ``${VAR:-default}`` or ``${env:VAR}`` in env, args,
+headers and url), never from the config text. ``timeout`` (seconds) limits each
 tool call. A server that fails to start is skipped with a warning that quotes the end of
 its stderr; the run goes on without it. A stdio server that dies mid-run is restarted
 on its next call (at most ``MAX_RESTARTS`` times). Calls that time out or are interrupted
@@ -33,7 +33,7 @@ import shutil
 import sys
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable, Coroutine
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -43,6 +43,8 @@ import httpx
 from karox6 import __version__
 from karox6.context.spill import limit_output
 from karox6.lifetime import bind_to_karox, join_karox_job
+from karox6.mcp.schema import portable
+from karox6.providers.base import sse_lines
 from karox6.tools.base import ToolContext, ToolResult
 from karox6.tools.proc import kill_tree
 
@@ -53,6 +55,7 @@ CALL_TIMEOUT_S = 600.0
 INLINE_CHARS = 30_000
 STDERR_TAIL_CHARS = 2_000
 MAX_RESTARTS = 3
+MAX_REDIRECTS = 4
 _NAME_RX = re.compile(r"[^A-Za-z0-9_-]+")
 
 
@@ -159,8 +162,9 @@ class StdioConnection:
                         self._replies.add(task)
                         task.add_done_callback(self._replies.discard)
                     continue
-                if "id" in message:
-                    future = self._waiting.pop(message["id"], None)
+                rid = message.get("id")
+                if isinstance(rid, int | str):
+                    future = self._waiting.pop(int(rid) if str(rid).isdecimal() else -1, None)
                     if future is not None and not future.done():
                         future.set_result(message)
         finally:
@@ -172,14 +176,8 @@ class StdioConnection:
             self._waiting.clear()
 
     async def _answer(self, message: dict[str, Any]) -> None:
-        method = str(message.get("method"))
-        reply: dict[str, Any] = {"jsonrpc": "2.0", "id": message["id"]}
-        if method == "ping":
-            reply["result"] = {}
-        else:
-            reply["error"] = {"code": -32601, "message": f"KaroX does not support {method}"}
         with contextlib.suppress(Exception):
-            await self._send(reply)
+            await self._send(_answer_to(message))
 
     async def _send(self, payload: dict[str, Any]) -> None:
         data = (json.dumps(payload) + "\n").encode("utf-8")
@@ -329,10 +327,8 @@ class HttpConnection:
         fresh = method == "initialize"
         sent_session = None if fresh else self.session_id
         try:
-            response = await asyncio.wait_for(
-                self.client.post(self.url, json=payload, headers=self._headers(fresh=fresh)),
-                timeout,
-            )
+            async with asyncio.timeout(timeout):
+                response, reply = await self._exchange(payload, fresh=fresh)
         except (TimeoutError, asyncio.CancelledError) as exc:
             if method != "initialize":
                 reason = "interrupted" if isinstance(exc, asyncio.CancelledError) else "timed out"
@@ -340,23 +336,14 @@ class HttpConnection:
             raise
         if response.status_code == 404 and sent_session:
             raise _SessionExpired(sent_session)
-        if response.status_code >= 400:
-            raise McpClientError(f"HTTP {response.status_code}: {response.text[:300]}")
-        kind = response.headers.get("content-type", "")
-        reply: Any = None
-        if "text/event-stream" in kind:
-            for message in _sse_messages(response.text):
-                if (
-                    isinstance(message, dict)
-                    and message.get("id") == rid
-                    and "method" not in message
-                ):
-                    reply = message
-                    break
-            else:
-                raise McpClientError("no reply in the event stream")
-        else:
-            reply = response.json()
+        if response.status_code >= 300:
+            text = f"HTTP {response.status_code}: {response.text[:300]}"
+            if response.status_code == 401:
+                text += (
+                    " (the server wants a sign-in: put a token for it into an environment "
+                    "variable and name that one in bearer_token_env)"
+                )
+            raise McpClientError(text)
         result = _result(reply)
         if method == "initialize":
             self.session_id = response.headers.get("mcp-session-id") or None
@@ -364,13 +351,58 @@ class HttpConnection:
             self._initialized = True
         return result
 
-    def _cancel(self, rid: int, reason: str) -> None:
-        params = {"requestId": rid, "reason": reason}
-        task = asyncio.get_running_loop().create_task(
-            self._quiet_notify("notifications/cancelled", params)
-        )
+    async def _exchange(
+        self, payload: dict[str, Any], *, fresh: bool
+    ) -> tuple[httpx.Response, Any]:
+        """POST a request; its reply, taken as soon as it is there: a server may keep the
+        event stream open behind it, and may ask something itself before it answers."""
+        for _ in range(MAX_REDIRECTS):
+            headers = self._headers(fresh=fresh)
+            async with self.client.stream(
+                "POST", self.url, json=payload, headers=headers
+            ) as response:
+                if response.status_code in (307, 308):
+                    moved = response.url.join(response.headers.get("location", ""))
+                    if _same_site(response.url, moved):  # tokens go to no other server
+                        self.url = str(moved)
+                        continue
+                kind = response.headers.get("content-type", "")
+                if response.status_code >= 300 or "text/event-stream" not in kind:
+                    await response.aread()
+                    if response.status_code >= 300:
+                        return response, None
+                    try:
+                        found = _reply_in(response.json(), payload["id"])
+                    except ValueError:
+                        found = None
+                    if found is None:
+                        said = response.text[:200] or "nothing"
+                        raise McpClientError(f"no JSON-RPC reply, the server sent: {said}")
+                    return response, found
+                async for message in _events(response):
+                    if isinstance(message, dict) and "method" in message:
+                        if "id" in message:
+                            self._later(self._answer(message))
+                        continue
+                    found = _reply_in(message, payload["id"])
+                    if found is not None:
+                        return response, found
+                raise McpClientError("no reply in the event stream")
+        raise McpClientError("the server redirects in a circle")
+
+    async def _answer(self, message: dict[str, Any]) -> None:
+        with contextlib.suppress(Exception):
+            async with asyncio.timeout(10):
+                await self.client.post(self.url, json=_answer_to(message), headers=self._headers())
+
+    def _later(self, work: Coroutine[Any, Any, None]) -> None:
+        task = asyncio.get_running_loop().create_task(work)
         self._background.add(task)
         task.add_done_callback(self._background.discard)
+
+    def _cancel(self, rid: int, reason: str) -> None:
+        params = {"requestId": rid, "reason": reason}
+        self._later(self._quiet_notify("notifications/cancelled", params))
 
     async def _quiet_notify(self, method: str, params: dict[str, Any]) -> None:
         with contextlib.suppress(Exception):
@@ -442,20 +474,19 @@ class McpTool:
         self.remote_name = str(spec["name"])
         self.name = tool_name(server.name, self.remote_name)
         text = str(spec.get("description") or spec.get("title") or self.remote_name)
-        self.description = f"[MCP server {server.name}] {text}"[:2000]
-        schema = spec.get("inputSchema") or {}
-        self.parameters: dict[str, Any] = (
-            schema if schema.get("type") == "object" else {"type": "object", "properties": {}}
-        )
+        self.parameters, self._own_names, note = portable(spec.get("inputSchema"))
+        about = f"[MCP server {server.name}] {text}"[: 2000 - len(note[:500])]
+        self.description = f"{about} {note[:500]}" if note else about
         annotations = spec.get("annotations") or {}
         self.read_only = annotations.get("readOnlyHint") is True
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         server = self.server
+        given = {self._own_names.get(name, name): value for name, value in args.items()}
         try:
             await server.ensure_running()
             result = await server.connection.request(
-                "tools/call", {"name": self.remote_name, "arguments": args}, server.call_timeout
+                "tools/call", {"name": self.remote_name, "arguments": given}, server.call_timeout
             )
         except TimeoutError:
             return ToolResult(
@@ -552,15 +583,18 @@ def call_timeout(spec: dict[str, Any]) -> float:
     return CALL_TIMEOUT_S
 
 
-_VAR_RX = re.compile(r"\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)\}")
+_VAR_RX = re.compile(r"\$\{(?:env:)?([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}")
 
 
 def expand_vars(value: str) -> str:
     """``${VAR}`` and ``${env:VAR}`` (the Claude Code and Cursor spellings) from the
-    environment; an unset variable is an error, never an empty string sent as a token."""
+    environment, ``${VAR:-default}`` with a default; an unset variable without one is an
+    error, never an empty string sent as a token."""
 
     def one(match: re.Match[str]) -> str:
         found = os.environ.get(match.group(1))
+        if match.group(2) is not None:  # as in a shell: also for an empty variable
+            return found or match.group(2)
         if found is None:
             raise McpClientError(f"environment variable {match.group(1)} is not set")
         return found
@@ -652,7 +686,7 @@ def configured_servers(path: Path) -> dict[str, dict[str, Any]]:
     """The servers a config file names (name -> its spec); empty when there is no file or
     it cannot be read."""
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return {}
     if not isinstance(data, dict):
@@ -701,7 +735,7 @@ async def load_mcp_tools(
     report = warn or sys.stderr.write
     servers: dict[str, Any] = {}
     if path is not None:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
         if not isinstance(data, dict):
             raise ValueError(f"{path}: the MCP config must be a JSON object")
         servers = data.get("mcpServers") or data.get("servers") or {}
@@ -778,16 +812,46 @@ def _result(reply: Any) -> Any:
     return reply.get("result") or {}
 
 
-def _sse_messages(text: str) -> list[Any]:
-    messages: list[Any] = []
+def _answer_to(message: dict[str, Any]) -> dict[str, Any]:
+    """What KaroX says to a request of the server."""
+    method = str(message.get("method"))
+    reply: dict[str, Any] = {"jsonrpc": "2.0", "id": message["id"]}
+    if method == "ping":
+        reply["result"] = {}
+    else:
+        reply["error"] = {"code": -32601, "message": f"KaroX does not support {method}"}
+    return reply
+
+
+def _reply_in(message: Any, rid: int) -> dict[str, Any] | None:
+    """The reply to request ``rid`` in what came: one message, or a batch of them."""
+    for one in message if isinstance(message, list) else [message]:
+        if isinstance(one, dict) and "method" not in one and str(one.get("id")) == str(rid):
+            return one
+    # An error the server could not tie to a request (it did not understand it).
+    if isinstance(message, dict) and message.get("id") is None and message.get("error"):
+        return message
+    return None
+
+
+def _same_site(old: httpx.URL, new: httpx.URL) -> bool:
+    """The same server, or the same name on https after http."""
+    if old.host != new.host:
+        return False
+    same = (old.scheme, old.port) == (new.scheme, new.port)
+    return same or (old.scheme == "http" and new.scheme == "https" and new.port is None)
+
+
+async def _events(response: httpx.Response) -> AsyncIterator[Any]:
+    """The JSON messages of an event stream, each as soon as it is whole."""
     data: list[str] = []
-    # SSE lines end only at CRLF, LF or CR; splitlines() also breaks at U+2028 and
-    # friends, which JSON may carry unescaped, and the message was silently dropped.
-    for line in [*re.split(r"\r\n|\n|\r", text), ""]:
+    async for line in sse_lines(response.aiter_text()):
         if line.startswith("data:"):
             data.append(line[5:].lstrip())
         elif not line.strip() and data:
             with contextlib.suppress(ValueError):
-                messages.append(json.loads("\n".join(data)))
+                yield json.loads("\n".join(data))
             data = []
-    return messages
+    if data:
+        with contextlib.suppress(ValueError):
+            yield json.loads("\n".join(data))

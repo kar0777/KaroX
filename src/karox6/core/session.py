@@ -85,6 +85,7 @@ from karox6.providers.base import (
     is_empty,
 )
 from karox6.tools.base import (
+    ApprovalRequest,
     Approver,
     Tool,
     ToolArgsError,
@@ -1250,6 +1251,14 @@ class Session:
                 why = f"its updatedInput is not valid ({exc})"
                 return f"Error: a PreToolUse hook blocked this call: {why}", args, []
             emit(ev.Notice(kind="hook", text=f"a PreToolUse hook changed the {tool.name} call"))
+        if outcome.ask is not None:
+            call = " ".join(json.dumps(args, ensure_ascii=False).split())[:400]
+            request = ApprovalRequest(
+                tool=tool.name, summary=f"{tool.name} {call}", rule="hook", reason=outcome.ask
+            )
+            if not await self._make_approver(emit)(request):
+                why = f"it needs the user's yes, which was not given ({outcome.ask})"
+                return f"Error: a PreToolUse hook held this call: {why}", args, []
         return None, args, list(outcome.context)
 
     async def _post_tool_hook(

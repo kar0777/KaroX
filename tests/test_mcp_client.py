@@ -3,6 +3,7 @@ import json
 import sys
 from pathlib import Path
 
+import httpx
 import pytest
 
 from karox6.core.session import Session, SessionConfig
@@ -451,11 +452,15 @@ def test_stdio_command_is_resolved_through_pathext_on_windows(monkeypatch):
 
 
 def test_sse_message_with_a_line_separator_in_a_string_is_kept():
-    from karox6.mcp.client import _sse_messages
+    from karox6.mcp.client import _events
 
     payload = {"jsonrpc": "2.0", "id": 1, "result": {"text": "x\N{LINE SEPARATOR}y"}}
     text = "event: message\r\ndata: " + json.dumps(payload, ensure_ascii=False) + "\r\n\r\n"
-    assert _sse_messages(text) == [payload]
+
+    async def read():
+        return [m async for m in _events(httpx.Response(200, text=text))]
+
+    assert asyncio.run(read()) == [payload]
 
 
 def test_a_resources_only_server_connects_with_no_tools(tmp_path):

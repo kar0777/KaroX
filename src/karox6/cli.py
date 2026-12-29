@@ -1152,7 +1152,7 @@ def _session_config(
         extra_body = loaded
     system_prompt = None
     if args.system_prompt_file:
-        system_prompt = args.system_prompt_file.read_text(encoding="utf-8")
+        system_prompt = args.system_prompt_file.read_text(encoding="utf-8-sig")
     from karox6.effort import resolve_effort
 
     model_efforts = getattr(args, "model_efforts", {}) or {}

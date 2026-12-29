@@ -105,7 +105,7 @@ def _read(home: Path | None) -> dict[str, Any]:
     if home is None:
         return {}
     try:
-        data = json.loads((home / FILE_NAME).read_text(encoding="utf-8"))
+        data = json.loads((home / FILE_NAME).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}

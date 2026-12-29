@@ -2,10 +2,10 @@
 
 Every request carries the definitions of all tools. A few connected servers bring tens of
 thousands of tokens that are paid for in each step, although most steps use none of them.
-Above ``INLINE_CHARS`` the model gets their names only and asks for a definition when it
-wants to use a tool. The tool list never changes during a session, so the provider's
-prompt cache stays valid. A call through ``mcp_call`` is treated as a call of the tool
-itself: hooks, the loop guard and the display see its real name and arguments.
+Above ``INLINE_CHARS`` (or ``INLINE_TOOLS``) the model gets their names only and asks for a
+definition when it wants to use a tool. The tool list never changes during a session, so
+the provider's prompt cache stays valid. A call through ``mcp_call`` is treated as a call
+of the tool itself: hooks, the loop guard and the display see its real name and arguments.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from karox6.core.messages import ToolCall
 from karox6.tools.base import Tool, ToolContext, ToolResult
 
 INLINE_CHARS = 16_000  # definitions up to about 4,000 tokens are sent as they are
+INLINE_TOOLS = 80  # OpenAI refuses a request with more than 128, KaroX's own included
 CATALOG_CHARS = 8_000  # of tool names in the description of mcp_call
 MAX_SHOWN = 8
 _WORD = re.compile(r"[a-z0-9]+")
@@ -28,7 +29,7 @@ _WORD = re.compile(r"[a-z0-9]+")
 
 def shelve(tools: Sequence[Tool]) -> list[Tool]:
     """The two tools that stand for ``tools``, or none when those are small enough."""
-    if sum(len(definition(tool)) for tool in tools) <= INLINE_CHARS:
+    if sum(len(definition(t)) for t in tools) <= INLINE_CHARS and len(tools) <= INLINE_TOOLS:
         return []
     return [McpToolsTool(tools), McpCallTool(tools)]
 

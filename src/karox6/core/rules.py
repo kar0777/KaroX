@@ -33,7 +33,7 @@ def _read(path: Path) -> str:
     try:
         if not path.is_file() or path.stat().st_size > 1_000_000:
             return ""
-        return path.read_text(encoding="utf-8", errors="replace").strip()
+        return path.read_text(encoding="utf-8-sig", errors="replace").strip()
     except (OSError, ValueError):
         return ""
 

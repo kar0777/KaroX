@@ -21,7 +21,8 @@ event ``tool_name`` / ``tool_input`` / ``tool_response``, ``prompt``,
 - anything else: the hook failed; the user sees a warning and the loop goes on.
 
 ``{"continue": false, "stopReason": ...}`` ends the run. A PreToolUse hook may rewrite the
-call with ``hookSpecificOutput.updatedInput``. SessionStart's matcher is on ``source``
+call with ``hookSpecificOutput.updatedInput``; its ``permissionDecision: "ask"`` leaves the
+call to you (without anybody to ask it is not run). SessionStart's matcher is on ``source``
 (``startup`` / ``resume``).
 
 ``matcher`` is a regular expression on the tool's name; KaroX's names (``bash``,
@@ -91,6 +92,7 @@ class Outcome:
     warnings: list[str] = field(default_factory=list)
     halt: bool = False  # {"continue": false}: end the run (reason: stopReason)
     updated_input: dict[str, Any] | None = None  # PreToolUse: run the call with these
+    ask: str | None = None  # PreToolUse: run the call only if the user says yes; why
 
 
 def enabled(setting: Any = None) -> bool:
@@ -102,7 +104,7 @@ def enabled(setting: Any = None) -> bool:
 
 def _parse(path: Path, source: str, root: str, warn: list[str]) -> list[Hook]:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except OSError:
         return []
     except ValueError as exc:
@@ -251,6 +253,8 @@ class Hooks:
             outcome.reason = str(
                 answer.get("reason") or specific.get("permissionDecisionReason") or ""
             )
+        elif event == "PreToolUse" and permission == "ask":
+            outcome.ask = str(specific.get("permissionDecisionReason") or "a hook asks")[:500]
         outcome.reason = outcome.reason[:MAX_OUTPUT_CHARS]
         updated = specific.get("updatedInput")
         if event == "PreToolUse" and isinstance(updated, dict) and not outcome.block:

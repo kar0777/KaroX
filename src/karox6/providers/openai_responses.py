@@ -123,7 +123,11 @@ class OpenAIResponsesProvider(StreamProvider):
                 raise stream_error(
                     nested or {"code": event.get("code"), "message": event.get("message")}
                 )
-            if typ in ("response.output_text.delta", "response.reasoning_summary_text.delta"):
+            if typ in (
+                "response.output_text.delta",
+                "response.refusal.delta",  # the model declines: that is its answer
+                "response.reasoning_summary_text.delta",
+            ):
                 value = event.get("delta", "")
                 thought = typ == "response.reasoning_summary_text.delta"
                 (thoughts if thought else text).append(value)

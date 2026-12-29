@@ -628,3 +628,50 @@ def test_glm_is_asked_to_keep_its_earlier_thinking():
     assert thinking(zhipu) == {"type": "enabled", "clear_thinking": False}
     assert thinking(zhipu, "glm-5.2", "none") == {"type": "disabled"}
     assert thinking("https://gateway.test/v1") is None
+
+
+def test_a_server_that_does_not_stream_is_read_all_the_same():
+    body = {"choices": [{"message": {"content": "hi"}, "finish_reason": "stop"}]}
+    json_type = {"content-type": "application/json; charset=utf-8"}
+    result, sent = run_response(json.dumps(body), headers=json_type)
+    assert (sent["stream"], result.message.content) == (True, "hi")
+    with pytest.raises(ProviderError, match="busy") as exc:
+        run_response('{"error": {"code": 429, "message": "busy"}}', headers=json_type)
+    assert exc.value.code == "rate_limit"
+
+
+def call(name=None, arguments=None, **more):
+    return chunk({"tool_calls": [{"function": {"name": name, "arguments": arguments}, **more}]})
+
+
+def test_several_calls_that_all_have_the_number_0():
+    whole = [call("read", '{"p": 1}', index=0, id="a"), call("read", '{"p": 2}', index=0, id="b")]
+    parts = [
+        call("grep", "", index=0, id="c"),
+        call(None, '{"q":', index=0),
+        call(None, " 3}", index=0),
+    ]
+    # the third call has the number of the second one's successor: its pieces stay together
+    result, _ = run_response(sse(*whole, *parts, chunk({}, "tool_calls")))
+    calls = [(c.id, c.name, c.arguments) for c in result.message.tool_calls]
+    assert calls == [
+        ("a", "read", '{"p": 1}'),
+        ("b", "read", '{"p": 2}'),
+        ("c", "grep", '{"q": 3}'),
+    ]
+
+
+def test_calls_without_a_number_and_arguments_that_are_an_object():
+    chunks = [call("read", {"p": 1}, index=None, id="a"), call("read", {"p": 2}, id="b")]
+    result, _ = run_response(sse(*chunks, chunk({}, "tool_calls")))
+    assert [json.loads(c.arguments) for c in result.message.tool_calls] == [{"p": 1}, {"p": 2}]
+
+
+def test_content_in_parts_and_a_refusal():
+    thinking = {"type": "thinking", "thinking": [{"type": "text", "text": "hm"}]}
+    parts = [chunk({"content": [thinking]}), chunk({"content": [{"type": "text", "text": "yes"}]})]
+    result, _ = run_response(sse(*parts, chunk({}, "stop")))
+    assert (result.message.reasoning, result.message.content) == ("hm", "yes")
+    declined = chunk({"content": None, "refusal": "I can't help with that."})
+    result, _ = run_response(sse(declined, chunk({}, "stop")))
+    assert result.message.content == "I can't help with that."
