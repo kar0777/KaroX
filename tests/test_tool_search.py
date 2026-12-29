@@ -289,3 +289,29 @@ def test_a_huge_untracked_folder_does_not_slow_git_down(ctx, tmp_path, monkeypat
         assert "1.log" not in found
         assert "Not searched: untracked folders with very many files: logs/." in found
         assert "1.log" in call(GrepTool(), ctx, pattern="x", path="logs").content
+
+
+def test_a_large_file_is_searched_with_and_without_ripgrep(ctx, backend):
+    """Without ripgrep a file over 4 MB was left out, and the model heard "No matches found."."""
+    rows = [f"row {n} {'x' * 80}\r\n" for n in range(60_000)]
+    rows[54_321] = "the needle\r\n"
+    (ctx.workspace / "big.log").write_bytes("".join(rows).encode() + b"y" * 30_000 + b"\nneedle$")
+    assert call(GrepTool(), ctx, pattern="needle$").content == "big.log\nLine 54322: the needle"
+    counted = call(GrepTool(), ctx, pattern="needle", output="count").content
+    assert counted == "big.log: 2\n\n2 matches in 1 files."
+    assert "Line 60002: needle$" in call(GrepTool(), ctx, pattern="needle", literal=True).content
+
+
+def test_without_ripgrep_what_was_not_searched_is_said(ctx, monkeypatch):
+    monkeypatch.setattr("karox6.tools.search.ripgrep", lambda: None)
+    monkeypatch.setattr("karox6.tools.search._git_ls_files", lambda root: None)
+    monkeypatch.setattr("karox6.tools.search._MAX_PY_HITS", 300)
+    (ctx.workspace / "app.log").write_text("error in line\n" * 5_000, encoding="utf-8")
+    assert "the search stopped early" in call(GrepTool(), ctx, pattern="error").content
+    counted = call(GrepTool(), ctx, pattern="error", output="count").content
+    assert counted == "app.log: 5000\n\n5000 matches in 1 files."
+    monkeypatch.setattr("karox6.tools.search.GREP_TIMEOUT_S", -1)
+    late = call(GrepTool(), ctx, pattern="error").content
+    assert late.startswith("No matches found.")
+    assert "Not searched to the end" in late
+    assert "app.log" in late
