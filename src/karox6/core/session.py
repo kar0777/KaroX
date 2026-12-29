@@ -2000,16 +2000,19 @@ class Session:
             self.config.retry,
             on_retry=lambda _attempt, delay, _exc: timing.retry(delay),
         )
-        if self._deadline is None:
-            response = await call
-        else:
-            # The run's time limit bounds compaction too (its retries included); on
-            # timeout the history stays as it is and the main loop reports the limit.
-            try:
-                remaining = max(self._deadline - time.monotonic(), 1.0)
-                response = await asyncio.wait_for(call, remaining)
-            except TimeoutError:
-                return None
+        # The run's time limit bounds compaction too (its retries included); on timeout
+        # the history stays as it is and the main loop reports the limit.
+        remaining = None
+        if self._deadline is not None:
+            remaining = max(self._deadline - time.monotonic(), 1.0)
+        try:
+            response = await asyncio.wait_for(call, remaining)
+        except TimeoutError:
+            return None
+        except ProviderError as exc:
+            if exc.code != "empty_response":
+                raise
+            return ""  # no checkpoint, but no reason to end the run: the caller goes on without
         self._account(0, response, emit, measures_context=False, timing=timing)
         if response.message.tool_calls or response.finish_reason in ("length", "content_filter"):
             # A preamble before a tool call ("let me check the file") or a summary cut at

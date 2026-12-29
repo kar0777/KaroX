@@ -38,6 +38,7 @@
 - `read` and `edit` work on UTF-16 text files (what `>` writes in Windows PowerShell) and keep their encoding. On Windows the same holds for old files in the system's code page (a CSV of Excel in cp1251). Editing `Readme.md` as `README.md` no longer renames it on Windows and macOS. `edit` refuses a file over 64 MB at once; before, a failed search in a 300 MB log took more than a minute. A PDF is reported as a binary file.
 - `karox run ... | head` and other broken outputs end the run. Before, it could hang for good when the output closed while a command was starting.
 - On Windows, output in the system's code page (Russian messages and file names from `ping`, `dir`, Windows PowerShell, compilers) is read correctly. Before, the model saw `����` instead. `wsl` output is readable too.
+- An empty reply of the model to the request for a checkpoint (at 200k tokens) no longer ends the run: KaroX asks once more without tools and otherwise shortens the conversation without the model.
 
 ## [6.0.0b10] - 2026-12-27
 

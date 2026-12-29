@@ -913,6 +913,28 @@ def test_a_failed_summary_shrinks_without_the_model(tmp_path):
     assert session.messages[0].content == "original"
 
 
+def test_an_empty_reply_to_the_checkpoint_request_does_not_end_the_run(tmp_path):
+    """evo3, d6_w1: two of eight runs stopped at 200k tokens, one on code that did not build."""
+
+    def empty():
+        return Turn(error=ProviderError("empty_response", "the model returned nothing"))
+
+    def session_with(turns):
+        messages = [Message("user", "original")]
+        messages += [Message("assistant", "x" * 400) for _ in range(9)]
+        settings = config(tmp_path, compact_at_tokens=100, retry=RetryPolicy(max_retries=0))
+        return Session(settings, ScriptedProvider(turns), messages=messages)
+
+    second_try = session_with([empty(), Turn(text="checkpoint"), Turn(text="done")])
+    assert finish(run(second_try, "continue")).status == "completed"
+    assert second_try.provider.requests[1].tools == []
+    assert any("checkpoint" in m.content for m in second_try.messages)
+    never = session_with([empty(), empty(), Turn(text="done")])
+    assert finish(run(never, "continue")).status == "completed"
+    assert never.messages[0].content == "original"
+    assert any(m.meta.get("kind") == "compaction" for m in never.messages)
+
+
 def test_an_empty_refused_reply_ends_the_run_and_is_not_kept(tmp_path):
     session = Session(
         config(tmp_path), ScriptedProvider([Turn(text="", finish_reason="content_filter")])
