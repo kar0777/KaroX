@@ -18,6 +18,7 @@ from karox6.providers.base import (
     ModelResponse,
     ProviderError,
     is_empty,
+    portable_calls,
 )
 
 _THINKING_LEVEL_MODEL = re.compile(r"gemini-[34](?:\.\d+)?-")
@@ -60,7 +61,7 @@ class GeminiProvider(StreamProvider):
     def build_body(self, request: ModelRequest) -> dict[str, Any]:
         contents: list[dict[str, Any]] = []
         names: dict[str, str] = {}
-        for m in request.messages:
+        for m in portable_calls(request.messages):
             role = "model" if m.role == "assistant" else "user"
             parts: list[dict[str, Any]] = []
             if m.role == "tool":

@@ -1744,6 +1744,8 @@ class Session:
                 message.extra = {}
                 for call in message.tool_calls:
                     call.extra = {}
+            if self.messages:  # a resumed session must not bring it back
+                self.store.reset(self.messages)
 
     def _subagent_seconds(self) -> float:
         """A subagent's time limit: its own cap, and never past the parent's deadline."""
@@ -2049,6 +2051,9 @@ class Session:
                     head = head[1:]
             if not head:
                 return False
+            if head[0].role != "user":  # Claude and Gemini take no conversation begun by a reply
+                left_out = "[The beginning of the conversation was left out: it did not fit.]"
+                head = [Message("user", left_out, meta={"kind": "left_out"}), *head]
         request = self._request()
         # The instruction is marked as a harness message, not a new user turn: reasoning
         # is then replayed exactly as in the step before, so the request is the cached

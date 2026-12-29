@@ -15,10 +15,10 @@ import random
 import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-from karox6.core.messages import Message, Usage
+from karox6.core.messages import Message, ToolCall, Usage
 
 if TYPE_CHECKING:
     import httpx
@@ -242,6 +242,70 @@ async def complete_with_retry(
             await asyncio.sleep(delay)
             continue
         return response
+
+
+_ODD = re.compile(r"[^A-Za-z0-9_-]")
+
+
+def portable_calls(
+    messages: list[Message], *, own_ids: bool = False, longest_id: int = 64
+) -> list[Message]:
+    """The conversation with tool calls every server takes; the messages stay as they are.
+
+    One reply can hold what a server refuses in every later request, for good: arguments
+    that are not a JSON object (vLLM and SGLang parse them again), a tool name with a dot
+    or a space, or, after a change of model, ids of another provider: Claude takes neither
+    Kimi's ``functions.bash:0`` nor an id used twice. ``own_ids`` leaves the server its own
+    ids (Kimi wants them back); they are then only told apart within one reply.
+
+    Ids are given in the order of the calls, so a longer conversation begins with the same
+    ones and the provider's cache holds."""
+    out: list[Message] = []
+    used: set[str] = set()
+    waiting: list[tuple[str, str]] = []  # (id in the history, id sent) without a result yet
+    for message in messages:
+        sent = message
+        if message.role == "tool":
+            pair = next((p for p in waiting if p[0] == (message.tool_call_id or "")), None)
+            if pair is not None:
+                waiting.remove(pair)
+                if pair[1] != message.tool_call_id:
+                    sent = replace(message, tool_call_id=pair[1])
+        elif message.tool_calls:
+            if own_ids:
+                used = set()
+            calls = [_portable(call, used, own_ids, longest_id) for call in message.tool_calls]
+            waiting = [(a.id, b.id) for a, b in zip(message.tool_calls, calls, strict=True)]
+            if calls != message.tool_calls:
+                sent = replace(message, tool_calls=calls)
+        out.append(sent)
+    return out
+
+
+def _portable(call: ToolCall, used: set[str], own_id: bool, longest_id: int) -> ToolCall:
+    return replace(
+        call,
+        id=_free_id(call.id if own_id else _ODD.sub("_", call.id), used, longest_id),
+        name=_ODD.sub("_", call.name)[:128] or "unknown",
+        arguments=call.arguments if _is_object(call.arguments) else "{}",
+    )
+
+
+def _free_id(wanted: str, used: set[str], longest: int) -> str:
+    base = wanted or "call"
+    found, n = base[:longest], 1
+    while found in used:
+        n += 1
+        found = f"{base[: longest - len(str(n)) - 1]}_{n}"
+    used.add(found)
+    return found
+
+
+def _is_object(arguments: str) -> bool:
+    try:
+        return isinstance(json.loads(arguments), dict)
+    except (ValueError, TypeError, RecursionError):
+        return False
 
 
 def is_empty(message: Message) -> bool:

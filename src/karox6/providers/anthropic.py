@@ -18,6 +18,7 @@ from karox6.providers.base import (
     ProviderError,
     is_empty,
     json_post,
+    portable_calls,
 )
 
 CACHE_MESSAGE_BREAKPOINTS = 2
@@ -84,7 +85,7 @@ class AnthropicProvider(StreamProvider):
 
     def build_body(self, request: ModelRequest) -> dict[str, Any]:
         messages: list[dict[str, Any]] = []
-        for m in request.messages:
+        for m in portable_calls(request.messages):
             role = "assistant" if m.role == "assistant" else "user"
             blocks: list[dict[str, Any]] = []
             if role == "assistant":

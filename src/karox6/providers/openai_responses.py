@@ -16,6 +16,7 @@ from karox6.providers.base import (
     ModelResponse,
     ProviderError,
     is_empty,
+    portable_calls,
 )
 from karox6.providers.openai_chat import cache_key_helps
 
@@ -30,7 +31,7 @@ class OpenAIResponsesProvider(StreamProvider):
 
     def build_body(self, request: ModelRequest) -> dict[str, Any]:
         items: list[dict[str, Any]] = []
-        for m in request.messages:
+        for m in portable_calls(request.messages):
             if m.role == "tool":
                 items.append(
                     {

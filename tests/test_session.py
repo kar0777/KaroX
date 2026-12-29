@@ -1285,3 +1285,34 @@ def test_a_long_command_keeps_the_prompt_cache_alive(tmp_path, monkeypatch, cach
     assert provider.kept[0].messages == provider.requests[0].messages
     assert session._warmer is None
     assert done.usage["cached_tokens"] == cached * asked
+
+
+def test_a_change_of_provider_is_saved(tmp_path):
+    """The old provider's own data must not come back when the chat is resumed."""
+    session = Session(config(tmp_path), ScriptedProvider([Turn(text="done")]))
+    run(session)
+    session.messages[-1].extra = {"anthropic_thinking": [{"type": "thinking"}]}
+    session.store.reset(session.messages)
+    session.forget_model_state(provider_changed=True)
+    saved = resume_kwargs(tmp_path / "home", session.session_id)["messages"]
+    assert [m.extra for m in saved] == [{} for _ in saved]
+
+
+def test_a_checkpoint_after_an_overflow_is_asked_for_from_a_user_message(tmp_path):
+    """Claude and Gemini refuse a conversation whose first message is a reply."""
+    calls = [ToolCall(id="c", name="read", arguments="{}")]
+    history = [Message("user", "task")]
+    for _ in range(12):
+        history += [
+            Message("assistant", "x" * 4000, tool_calls=calls),
+            Message("tool", "ok", tool_call_id="c", name="read"),
+        ]
+    overflow = ProviderError("context_window", "too long", status=400)
+    provider = ScriptedProvider([Turn(error=overflow), Turn(text="checkpoint"), Turn(text="done")])
+    session = Session(config(tmp_path), provider, messages=history)
+    assert finish(run(session, "go on")).status == "completed"
+    asked = provider.requests[1].messages
+    assert COMPACTION_INSTRUCTION in asked[-1].content
+    assert len(asked) < len(history)
+    assert asked[0].role == "user"
+    assert not any("left out" in m.content for m in session.messages)

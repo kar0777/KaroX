@@ -28,6 +28,7 @@ from karox6.providers.base import (
     is_empty,
     json_post,
     network_error,
+    portable_calls,
     retry_after_seconds,
     stream_lines,
 )
@@ -172,7 +173,9 @@ class OpenAIChatProvider:
         refused = {"reasoning_content"} if "no_reasoning_content" in self.quirks else set()
         if "no_reasoning" in self.quirks and not _openrouter_api(self.base_url):
             refused.add("reasoning")  # (on OpenRouter that is the effort parameter)
-        messages.extend(to_wire(m, refused) for m in request.messages)
+        limit = 40 if _host_is(self.base_url, "openai.com") else 1000
+        history = portable_calls(request.messages, own_ids=True, longest_id=limit)
+        messages.extend(to_wire(m, refused) for m in history)
         body: dict[str, Any] = {"model": request.model, "messages": messages}
         if request.tools:
             body["tools"] = [

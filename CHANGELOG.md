@@ -43,6 +43,9 @@
 - `grep` on a computer without ripgrep left out every file over 4 MB and said "No matches found.". Such files are searched too, and what a minute was not enough for is named.
 - `git commit` without a message (also `git commit --amend`, `git merge`, `git rebase -i`) opened vim on Windows, where nobody can type, and waited until the time limit. No editor is opened now: git goes on with its default or says what is missing.
 - Windows without Git (PowerShell): the exit code of a program arrived as 1 whatever it was, so a hook that blocks with 2 did not block. The real code is passed on now.
+- One odd reply could end a conversation for good, because it is sent again with every request: a call with broken JSON (vLLM and SGLang answer HTTP 400) or a tool name with a dot or a space. Such a call now goes back in a form every server takes.
+- `/model` from Kimi and others to Claude or GPT in the middle of a chat: their call ids (`functions.bash:0`, one id used twice, more than 64 characters) were refused with every request. They are rewritten on the way; the saved conversation stays as it is.
+- After "context window exceeded" Claude and Gemini refused the request for a checkpoint, because it began with a reply of the model, and the run ended.
 
 ## [6.0.0b10] - 2026-12-27
 
