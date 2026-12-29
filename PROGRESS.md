@@ -2930,4 +2930,9 @@ Asked for: a leap that costs nothing. Looked at first: what KaroX loses in long 
   price ratio 0.37. A small sample; the rest runs on the free lane (bench `data/prereg/mcpshelf.md`).
 - Conversations of many requests (EvoCode-Bench on GLM-5.3-Flash, three of four): 17 of 23 rounds, 1109 of 1116 checks. Two requirements missed when they were new, none broken by a later request. So "regression
   checks between rounds" would repair nothing here. Without a rival on the same tasks this says nothing about KaroX against others.
+- Against Claude Code 2.1.358 on the same four conversations and model (bench `data/prereg/evo2.md`): equally right (17 against 18 of 31 rounds, 3103 against 3104 of 3118 checks), but KaroX wrote 2.6 times
+  as much and took 2.3 times as long. The KaroX runs had been sent without the effort level the product sends (a fault of our bench). On the two tasks run again as the product runs, KaroX wrote 1.45 and 1.48
+  times as much. The cause: it checks everything three times (own test suite, end-to-end script, probes) and goes on reworking after everything passes.
+- A shorter "Verify" text (`lean`, NOT in the product) is on trial: bench `data/prereg/evo3.md` (conversations) and `lean1.md` (single tasks).
+  Interim, three of four pairs: 0.75 of the output, 0.60 of the time, no fewer passing checks; but it leaves finished projects without tests. `lean2` (one small test file, `evo4.md`) answers that.
 - Looked at and not built: see D-032.
