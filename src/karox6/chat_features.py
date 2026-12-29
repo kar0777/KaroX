@@ -261,7 +261,10 @@ def mcp_report(
             status = "failed: " + clip_cells(_plain_text(state.failures.get(name, "unknown")), 120)
         lines.append(f"  {mark} {paint('bold', name)}  {status}")
         lines.append(paint("dim", f"      {kind}: {clip_cells(_plain_text(where), 110)}"))
-    hint = "  /mcp NAME lists a server's tools; changes to the config apply on restart"
+    hint = (
+        "  /mcp NAME lists a server's tools, /mcp login NAME signs in to a remote one; "
+        "changes apply on restart"
+    )
     lines.append(paint("dim", hint))
     return "\n".join(lines) + "\n"
 

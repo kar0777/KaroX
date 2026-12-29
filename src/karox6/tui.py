@@ -252,7 +252,10 @@ COMMANDS: tuple[CommandSpec, ...] = (
         "Tools & Bridge",
     ),
     CommandSpec(
-        "/mcp", "/mcp [SERVER]", "MCP servers: state, tools, how to add one", "Tools & Bridge"
+        "/mcp",
+        "/mcp [SERVER | login SERVER | logout SERVER]",
+        "MCP servers: state, tools, how to add one, signing in",
+        "Tools & Bridge",
     ),
     CommandSpec(
         "/update",
@@ -1761,7 +1764,11 @@ class ChatApp:
         elif name == "/export":
             self._export(arg)
         elif name == "/mcp":
-            self.write(mcp_report(self.mcp, self.paint, self.glyph, arg))
+            verb, _, server = arg.partition(" ")
+            if verb in ("login", "logout") and server.strip():
+                self._mcp_sign_in(server.strip(), out=verb == "logout")
+            else:
+                self.write(mcp_report(self.mcp, self.paint, self.glyph, arg))
         elif name == "/sessions":
             from karox6.core.store import recent_sessions
 
@@ -2394,6 +2401,44 @@ class ChatApp:
             self._bridge_card()
 
         self.background("starting the bridge (Tailscale Funnel)", wait)
+
+    def _mcp_sign_in(self, name: str, *, out: bool) -> None:
+        """``/mcp login SERVER``: the browser signs in while the chat goes on."""
+        from karox6 import plugins
+        from karox6.mcp import signin
+        from karox6.mcp.client import McpClientError, configured_servers, expand_vars, server_url
+
+        home = self.config.home
+        path = self.mcp.path if self.mcp is not None else home / "mcp.json"
+        servers = {**plugins.mcp_servers(home, warn=lambda _text: None)}
+        servers |= configured_servers(path) if path is not None else {}
+        spec = servers.get(name) or {}
+        if not spec.get("url"):
+            known = ", ".join(n for n, s in servers.items() if s.get("url")) or "none"
+            self.write(f"no MCP server with a url named {_plain_text(name)}; there are: {known}\n")
+            return
+        try:
+            url = server_url(spec)
+            client = {
+                key: expand_vars(value) if isinstance(value, str) else value
+                for key, value in (spec.get("oauth") or {}).items()
+            }
+        except McpClientError as exc:
+            self.write(self.paint("red", str(exc)) + "\n")
+            return
+        if out:
+            gone = signin.forget_grant(home, url)
+            self.write(f"{name}: {'signed out' if gone else 'was not signed in'}\n")
+            return
+
+        async def work(_job: Job) -> None:
+            await signin.sign_in(
+                url, home, client_spec=client, say=lambda line: self.say(_plain_text(line) + "\n")
+            )
+            done = self.paint("green", f"{self.glyph['ok']} signed in to {name}")
+            self.say(f"{done}; its tools are there after a restart of the chat\n")
+
+        self.background(f"signing in to {name}", work)
 
     async def _tailscale_ready(self) -> bool:
         """Before the first /bridge: install Tailscale and sign in, with the user's yes."""

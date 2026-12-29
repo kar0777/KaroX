@@ -270,6 +270,7 @@ class HttpConnection:
         *,
         call_timeout: float = CALL_TIMEOUT_S,
         transport: httpx.AsyncBaseTransport | None = None,
+        auth: httpx.Auth | None = None,
     ) -> None:
         self.url = url
         self.headers = {
@@ -280,6 +281,7 @@ class HttpConnection:
         self.client = httpx.AsyncClient(
             timeout=httpx.Timeout(max(call_timeout, CONNECT_TIMEOUT_S) + 5, connect=20.0),
             transport=transport,
+            auth=auth,
         )
         self.session_id: str | None = None
         self._initialized = False
@@ -339,9 +341,9 @@ class HttpConnection:
         if response.status_code >= 300:
             text = f"HTTP {response.status_code}: {response.text[:300]}"
             if response.status_code == 401:
-                text += (
-                    " (the server wants a sign-in: put a token for it into an environment "
-                    "variable and name that one in bearer_token_env)"
+                text = (
+                    "HTTP 401, the server wants a sign-in: /mcp login SERVER in the chat, or a "
+                    f"token in the environment variable bearer_token_env names. {text}"
                 )
             raise McpClientError(text)
         result = _result(reply)
@@ -602,7 +604,11 @@ def expand_vars(value: str) -> str:
     return _VAR_RX.sub(one, value)
 
 
-async def _open(spec: dict[str, Any]) -> StdioConnection | HttpConnection:
+def server_url(spec: dict[str, Any]) -> str:
+    return expand_vars(str(spec.get("url") or ""))
+
+
+async def _open(spec: dict[str, Any], home: Path | None = None) -> StdioConnection | HttpConnection:
     kind = str(spec.get("type") or spec.get("transport") or "").lower()
     if kind == "sse":
         raise McpClientError(
@@ -617,8 +623,13 @@ async def _open(spec: dict[str, Any]) -> StdioConnection | HttpConnection:
             if not token:
                 raise McpClientError(f"environment variable {token_env} is not set")
             headers["Authorization"] = f"Bearer {token}"
-        url = expand_vars(str(spec["url"]))
-        return HttpConnection(url, headers, call_timeout=call_timeout(spec))
+        url = server_url(spec)
+        auth = None
+        if home is not None and not any(name.lower() == "authorization" for name in headers):
+            from karox6.mcp.signin import SignedIn
+
+            auth = SignedIn(home, url)
+        return HttpConnection(url, headers, call_timeout=call_timeout(spec), auth=auth)
     if spec.get("command"):
         env = {str(k): expand_vars(str(v)) for k, v in (spec.get("env") or {}).items()}
         path = env.get("PATH") or env.get("Path")
@@ -655,8 +666,8 @@ async def _initialize(connection: Connection) -> dict[str, Any]:
 MAX_TOOL_PAGES = 1000
 
 
-async def connect(name: str, spec: dict[str, Any]) -> McpServerHandle:
-    connection = await _open(spec)
+async def connect(name: str, spec: dict[str, Any], home: Path | None = None) -> McpServerHandle:
+    connection = await _open(spec, home)
     try:
         info = await _initialize(connection)
         capabilities = info.get("capabilities")
@@ -725,12 +736,13 @@ async def load_mcp_tools(
     *,
     warn: Callable[[str], object] | None = None,
     extra: dict[str, Any] | None = None,
+    home: Path | None = None,
 ) -> tuple[list[McpTool], list[McpServerHandle]]:
     """Connect every configured server; return their tools and handles (close them later).
 
     On failure or cancellation part-way, the servers already connected are closed here:
     the caller never received their handles. A server that cannot be connected is reported
-    to ``warn`` as a :class:`ServerSkipped` and left out.
+    to ``warn`` as a :class:`ServerSkipped` and left out. In ``home`` are the sign-ins.
     """
     report = warn or sys.stderr.write
     servers: dict[str, Any] = {}
@@ -749,7 +761,7 @@ async def load_mcp_tools(
         if not isinstance(spec, dict) or spec.get("disabled"):
             return
         try:
-            handle = await asyncio.wait_for(connect(name, spec), CONNECT_TIMEOUT_S + 5)
+            handle = await asyncio.wait_for(connect(name, spec, home), CONNECT_TIMEOUT_S + 5)
         except Exception as exc:
             reason = str(exc) or f"{type(exc).__name__} (no answer in {CONNECT_TIMEOUT_S:g}s)"
             report(ServerSkipped(name, reason))

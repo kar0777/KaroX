@@ -1472,7 +1472,7 @@ async def _mcp_tools(
         return [], []
     from karox6.mcp.client import load_mcp_tools
 
-    tools, handles = await load_mcp_tools(path, warn=warn, extra=extra)
+    tools, handles = await load_mcp_tools(path, warn=warn, extra=extra, home=home)
     return list(tools), list(handles)
 
 

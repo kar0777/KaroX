@@ -693,3 +693,37 @@ def test_a_server_started_in_a_chat_goes_on_until_the_chat_ends(tmp_path):
     assert alive == [1, 1]  # after the turn that started it, and in the next session
     assert app.session.jobs.running() == []  # the chat has ended
     assert term.text.count("still running in the background: 1 (") == 1
+
+
+def test_mcp_login_signs_in_beside_the_chat(tmp_path, monkeypatch):
+    from karox6.mcp import signin
+
+    home = tmp_path / "home"
+    home.mkdir()
+    servers = '"web": {"url": "https://${HOST_X}/mcp"}, "here": {"command": "x"}'
+    (home / "mcp.json").write_text(f'{{"mcpServers": {{{servers}}}}}')
+    monkeypatch.setenv("HOST_X", "tools.test")
+    asked = []
+
+    async def sign_in(url, home, *, client_spec, say):
+        asked.append((url, client_spec))
+        say("sign in here: https://x")
+        if len(asked) > 1:
+            raise signin.SignInError("nobody signed in")
+
+    monkeypatch.setattr(signin, "sign_in", sign_in)
+    lines = ["/mcp login here", "/mcp login web", "/mcp logout web", "/mcp login web"]
+    term = FakeTerm(lines)
+    app, _ = make_app(tmp_path, [], term)
+
+    async def go():
+        for line in lines:
+            await app.command(line)
+            await asyncio.gather(*app._job_tasks)
+
+    asyncio.run(go())
+    assert "no MCP server with a url named here; there are: web" in term.text
+    assert asked == [("https://tools.test/mcp", {})] * 2
+    assert "signed in to web; its tools are there after a restart" in term.text
+    assert "web: was not signed in" in term.text
+    assert "signing in to web: nobody signed in" in term.text

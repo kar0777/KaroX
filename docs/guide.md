@@ -246,7 +246,11 @@ List servers in `~/.karox6/mcp.json` (or pass `--mcp-config FILE`; `--no-mcp` sk
 
 Tokens come from the environment variable named in `bearer_token_env`, never from the file;
 `${VAR}` (or `${env:VAR}`) in `env`, `args`, `headers` and `url` is taken from the
-environment too, so configs written for other MCP clients work as they are. Pictures a
+environment too (`${VAR:-default}` with a default), so configs written for other MCP clients
+work as they are. A remote server that wants you to sign in (OAuth): `/mcp login SERVER` in the
+chat opens the browser; the token is kept like your API key and renewed by itself, `/mcp logout
+SERVER` removes it. For a server that registers no programs by itself, put
+`"oauth": {"clientId": "...", "callbackPort": 8123}` beside its `url`. Pictures a
 server returns (a browser screenshot) are saved to a file named in the tool's output.
 Their tools appear to the agent as `mcp__<server>__<tool>`. When their definitions are long
 together (more than about 4,000 tokens), the agent gets the names only and looks a tool up
