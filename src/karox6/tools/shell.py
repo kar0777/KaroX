@@ -38,6 +38,10 @@ ENV_OVERRIDES = {
     "PAGER": "cat",
     "GIT_PAGER": "cat",
     "GIT_TERMINAL_PROMPT": "0",
+    # Nobody can type in an editor: on Windows vim held `git commit` until the timeout. With
+    # this a commit without a message says so at once; a merge or rebase takes its default.
+    "GIT_EDITOR": "true",
+    "GIT_SEQUENCE_EDITOR": "true",
     "PYTHONUNBUFFERED": "1",
     "PYTHONIOENCODING": "utf-8",
     # open(path, "w") without an encoding wrote in the ANSI code page (cp1251...) and

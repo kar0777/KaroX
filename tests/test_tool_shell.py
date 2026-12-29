@@ -605,3 +605,15 @@ def test_cut_utf8_and_binary_output_are_not_taken_for_a_code_page():
     assert decode_output(whole[1:-1], RUSSIAN) == "\ufffdривет мир\nещё строк\ufffd"
     assert decode_output(b"\x00\x01\xff\xfe\n", RUSSIAN) == "\x00\x01\ufffd\ufffd\n"
     assert decode_output("да\n".encode("cp866"), ()) == "\ufffd\ufffd\n"
+
+
+def test_git_never_waits_for_an_editor(ctx, monkeypatch):
+    monkeypatch.delenv("GIT_EDITOR", raising=False)  # the machine that tests may have one
+    who = "git -c user.name=a -c user.email=a@b.c -c core.editor='sleep 60;'"
+    shell(ctx, command="git init -q && echo 1 > a.txt && git add a.txt")
+    result = shell(ctx, command=f"{who} commit", timeout=20_000)
+    assert "empty commit message" in result.content
+    assert result.meta["exit_code"] == 1
+    result = shell(ctx, command=f"{who} commit -qm first && {who} commit --amend", timeout=20_000)
+    assert result.meta["exit_code"] == 0
+    assert "first" in result.content
