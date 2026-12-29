@@ -59,6 +59,8 @@
 - Chat Completions servers that number every parallel call 0, leave the number out, answer without streaming, send content in parts (Mistral) or arguments as an object are understood.
 - A PreToolUse hook that answers `ask` gets the question to you; without anybody to ask the call is not run. The answer was ignored.
 - Config files that start with a byte order mark (Windows PowerShell writes one) are read.
+- When a model's API still refuses the schema of an MCP tool, KaroX tells that tool's arguments in words and goes on, instead of ending the conversation.
+- A conversation that is too long for the model is shortened also when Z.ai, Moonshot, Alibaba, Groq or GitHub Copilot say so, and when a gateway wraps the reason in a long text. Before, the run ended with an error.
 
 ## [6.0.0b10] - 2026-12-27
 

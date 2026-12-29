@@ -40,34 +40,38 @@ if TYPE_CHECKING:
     import httpx
 
 _REASONING_FIELDS = ("reasoning_content", "reasoning", "reasoning_text")
-_CONTEXT_HINTS = (
-    "context length",
-    "context_length",
-    "maximum context",
-    "too many tokens",
-    "context window",
-    # the same refusal in other servers' words
+_TOO_LONG = (  # overflow in the words of one provider each; clear in any answer
     "prompt is too long",  # Anthropic: prompt is too long: N tokens > M maximum
     "exceed context limit",  # Anthropic: input length and `max_tokens` exceed context limit
     "exceeds the maximum number of tokens",  # Gemini: The input token count (N) exceeds ...
     "maximum prompt length",  # xAI: This model's maximum prompt length is N but ...
     "exceeds the available context size",  # llama.cpp server
+    "prompt exceeds max length",  # Z.ai (code 1261)
+    "exceeded model token limit",  # Moonshot
+    "range of input length should be",  # Alibaba: ... should be [1, N]
+    "reduce the length of the messages",  # Groq
+    "tokens exceed the configured limit",  # OpenAI: Input tokens exceed the configured ...
+)
+_TOO_LONG_RX = re.compile(r"prompt token count of \d+ exceeds the limit")  # GitHub Copilot
+_CONTEXT_HINTS = (
+    *_TOO_LONG,
+    "context length",
+    "context_length",
+    "maximum context",
+    "too many tokens",
+    "context window",
     "input is too long",  # Bedrock: Input is too long for requested model.
 )
 # In a 5xx body only explicit overflow wording counts ("failed to load context window
 # configuration" is a gateway fault to retry, not an overflow).
 _OVERFLOW_HINTS = (
+    *_TOO_LONG,
     "context_length_exceeded",
     "maximum context",
     "too many tokens",
     "exceeds the context",
     "exceed the context",
     "context length exceeded",
-    "prompt is too long",
-    "exceed context limit",
-    "maximum prompt length",
-    "exceeds the available context size",
-    "exceeds the maximum number of tokens",
 )
 
 
@@ -661,8 +665,8 @@ def _as_text(arguments: Any) -> str:
 def _sse_error_status(code: Any, kind: Any) -> int:
     """HTTP-like status for an error sent inside the stream; its code is often a string
     ("rate_limit_exceeded", "context_length_exceeded") rather than a number."""
-    if str(code).isdigit():
-        return int(str(code))
+    if str(code).isdigit() and 400 <= int(str(code)) < 600:
+        return int(str(code))  # (Z.ai's own numbers, 1261 or 1302, are no HTTP status)
     label = f"{code} {kind}".lower()
     if "rate" in label or "quota" in label:
         return 429
@@ -713,6 +717,10 @@ def _http_error(status: int, text: str, headers: Any) -> ProviderError:
     retry_after = retry_after_seconds(headers, text)
     code: ErrorCode
     lowered = snippet.lower()
+    # A gateway may wrap the reason deep in its own text. (Only the clear words are looked
+    # for there: a server may also echo the request, which can speak of anything.)
+    deep = " ".join(text[:5_000].lower().split())
+    too_long = _TOO_LONG_RX.search(deep) is not None or any(hint in deep for hint in _TOO_LONG)
     if status in (402, 429) and any(hint in lowered for hint in _QUOTA_HINTS):
         short = retry_after is not None and retry_after <= QUOTA_SHORT_WAIT_S
         code = "rate_limit" if status == 429 and short else "quota"
@@ -722,13 +730,13 @@ def _http_error(status: int, text: str, headers: Any) -> ProviderError:
         code = "auth"
     elif status in (408, 504):
         code = "timeout"
-    elif status >= 500 and any(hint in lowered for hint in _OVERFLOW_HINTS):
+    elif status >= 500 and (too_long or any(hint in lowered for hint in _OVERFLOW_HINTS)):
         # Gateways wrap an upstream context overflow in a 500/502; retrying the same
         # oversized request cannot succeed.
         code = "context_window"
     elif status >= 500 or status == 409:
         code = "server"
-    elif any(hint in lowered for hint in _CONTEXT_HINTS):
+    elif too_long or any(hint in lowered for hint in _CONTEXT_HINTS):
         code = "context_window"
     else:
         code = "bad_request"

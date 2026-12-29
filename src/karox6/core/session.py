@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import re
 import shutil
 import time
 import uuid
@@ -146,6 +147,15 @@ EMPTY_REPLY_NOTICE = (
 )
 MAX_EMPTY_REPLIES = 3  # per run; after that the run ends with the provider's error
 MAX_STOP_BLOCKS = 3  # a Stop hook may send the model back this many times per run
+# A request refused for a tool in it: Anthropic "tools.12.custom.input_schema: ...", OpenAI
+# "Invalid schema for function 'x'", Gemini "...function_declarations[3]...", or nothing but
+# "Request contains an invalid argument."
+_TOOL_REFUSED = re.compile(
+    r"input_schema|function_declarations|functionDeclarations|schema for function"
+    r"|\btools?\b[^a-z]{0,20}(?:\d|function|custom|param)|contains an invalid argument",
+    re.IGNORECASE,
+)
+_TOOL_NUMBER = re.compile(r"(?:tools\.|(?:function_declarations|functionDeclarations)\[)(\d+)")
 MAX_RECOVERIES = 3  # refusals the session fixes and resends, per step
 MAX_SERVER_SHRINKS = 2  # per run: requests cut down after a server error on every retry
 
@@ -222,6 +232,7 @@ class Session:
         self._subagents = 0
         self._tool_map = {t.name: t for t in self.tools}
         self._shelved: set[str] = set()  # tools the model sees by name only (mcp.shelf)
+        self._loose: set[str] = set()  # their schema is told in words (_tool_refused)
         if mcp := [t for t in self.tools if t.name.startswith("mcp__")]:
             from karox6.mcp.shelf import shelve
 
@@ -461,6 +472,7 @@ class Session:
                             self._too_many_pictures(exc, emit)
                             or self._picture_refused(exc, emit)
                             or self._images_refused(exc, emit)
+                            or self._tool_refused(exc, emit)
                         ):
                             recovered = True  # the same request, (fewer) pictures as notes
                         elif exc.code == "context_window":  # once: twice ends the run
@@ -868,7 +880,7 @@ class Session:
             model=model,
             system=self.system_prompt,
             messages=messages,
-            tools=[ToolSpec(t.name, t.description, t.parameters) for t in tools],
+            tools=[self._tool_spec(t) for t in tools],
             max_output_tokens=self.config.max_output_tokens,
             temperature=self.config.temperature,
             reasoning_effort=effort,
@@ -877,6 +889,13 @@ class Session:
             pauses=self.config.chat,
             cache_key=self.session_id,
         )
+
+    def _tool_spec(self, tool: Tool) -> ToolSpec:
+        if tool.name not in self._loose:
+            return ToolSpec(tool.name, tool.description, tool.parameters)
+        schema = json.dumps(tool.parameters, ensure_ascii=False, separators=(",", ":"))[:4_000]
+        about = f"{tool.description[:2_000]}\nIts arguments, as JSON Schema: {schema}"
+        return ToolSpec(tool.name, about, {"type": "object", "properties": {}})
 
     def _asked_model(self) -> str:
         """The configured model, or its stand-in once it declined this conversation."""
@@ -1729,6 +1748,32 @@ class Session:
                 kind="no_images",
                 text=f"{self.config.model} does not take pictures: sent without them "
                 "(remembered; models.json in the KaroX home changes it)",
+            )
+        )
+        return True
+
+    def _tool_refused(self, exc: ProviderError, emit: Callable[[ev.Event], None]) -> bool:
+        """The provider refused the arguments' schema of an MCP tool. It would refuse every
+        request with it, so that schema goes into the description instead: of the tools the
+        error names, or of all when it names none (or did before)."""
+        mcp = [t.name for t in self.tools if t.name.startswith("mcp__")]
+        left = [name for name in mcp if name not in self._loose]
+        said = str(exc.args[0])
+        if exc.code != "bad_request" or not left or not _TOOL_REFUSED.search(said):
+            return False
+        numbers = [int(n) for n in _TOOL_NUMBER.findall(said)]
+        named = {self.tools[n].name for n in numbers if n < len(self.tools)}
+        named |= {name for name in left if re.search(rf"\b{re.escape(name)}\b", said)}
+        chosen = [name for name in left if name in named] or left
+        if self._loose:
+            chosen = left
+        self._loose.update(chosen)
+        which = ", ".join(chosen[:5]) + (f" and {len(chosen) - 5} more" if chosen[5:] else "")
+        emit(
+            ev.Notice(
+                kind="tool_schema",
+                text=f"the provider refused the argument schema of {which} ({said[:200]}): "
+                "sent as text",
             )
         )
         return True

@@ -7,11 +7,14 @@ import re
 
 import pytest
 
+from karox6.core.session import Session, SessionConfig
 from karox6.mcp.client import McpServerHandle, McpTool
 from karox6.mcp.schema import portable
 from karox6.mcp.shelf import shelve
+from karox6.providers.base import ProviderError
 from karox6.providers.gemini import _SCHEMA_KEYS, _schema
-from karox6.tools.base import ToolArgsError, parse_arguments
+from karox6.providers.scripted import ScriptedProvider, Turn
+from karox6.tools.base import ToolArgsError, ToolResult, parse_arguments
 
 UNIONS = ("anyOf", "oneOf", "allOf")
 TYPES = {"string", "number", "integer", "boolean", "array", "object", "null"}
@@ -329,3 +332,65 @@ def test_random_schemas_are_always_taken():
         assert set(own) <= set(sent["properties"])
         assert gemini_refuses(_schema(sent)) is None, given
         assert portable(sent)[0] == sent, given
+
+
+class Strict(ScriptedProvider):
+    """Refuses the schema of some tools, in the words of ``say(number, name)``."""
+
+    def __init__(self, turns, say):
+        super().__init__(turns)
+        self.say, self.sent = say, []
+
+    async def complete(self, request, on_delta=None):
+        self.sent.append(request.tools)
+        for number, tool in enumerate(request.tools):
+            if "odd" in tool.parameters["properties"]:
+                raise ProviderError("bad_request", self.say(number, tool.name), status=400)
+        return await super().complete(request, on_delta)
+
+
+SAID = {
+    "openai": (lambda n, name: f"Invalid schema for function '{name}': what is odd?", 3),
+    "anthropic": (lambda n, name: f"tools.{n}.custom.input_schema.properties: odd", 3),
+    "gemini": (lambda n, name: "Request contains an invalid argument.", 2),
+    "something else": (lambda n, name: "max_tokens is too large", 0),
+}
+
+
+@pytest.mark.parametrize("words", SAID)
+def test_a_schema_refused_for_a_reason_we_do_not_know(tmp_path, words):
+    say, requests = SAID[words]
+
+    class Tool:
+        read_only, description = True, "d"
+
+        def __init__(self, name, *arguments):
+            self.name = name
+            fields = {a: {"type": "integer"} for a in arguments}
+            self.parameters = {"type": "object", "properties": fields, "required": list(fields)}
+
+        async def run(self, args, ctx):
+            return ToolResult(f"got {args}")
+
+    tools = [Tool("mcp__s__a", "x"), Tool("mcp__s__b", "odd"), Tool("mcp__s__c", "odd")]
+    turns = [Turn(calls=[("mcp__s__b", {"odd": "3"})]), Turn(text="done")]
+    provider = Strict(turns, say)
+    config = SessionConfig(model="t", workspace=tmp_path, home=tmp_path / "home")
+    session = Session(config, provider, extra_tools=tools)
+
+    async def go():
+        return [e async for e in session.run("go")]
+
+    events = asyncio.run(go())
+    if not requests:
+        assert events[-1].status == "error"
+        return
+    assert events[-1].status == "completed"
+    assert len(provider.sent) == requests + 1  # refusals and their repairs, then one step more
+    sent = {t.name: t for t in provider.sent[-1]}
+    assert sent["mcp__s__b"].parameters == {"type": "object", "properties": {}}
+    assert '"odd":{"type":"integer"}' in sent["mcp__s__b"].description
+    assert [m.content for m in session.messages if m.role == "tool"] == ["got {'odd': 3}"]
+    if words == "openai":  # named ones only, at first
+        first = {t.name: t for t in provider.sent[1]}
+        assert first["mcp__s__c"].parameters["required"] == ["odd"]

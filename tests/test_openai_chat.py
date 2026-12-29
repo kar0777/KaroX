@@ -212,6 +212,12 @@ def test_http_errors(status, body, code):
         "prompt is too long: 213000 tokens > 200000 maximum",
         "input length and `max_tokens` exceed context limit: 196280 + 21333 > 200000",
         "The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).",
+        "Prompt exceeds max length",
+        "Invalid request: Your request exceeded model token limit: 262144",
+        "<400> InternalError.Algo.InvalidParameter: Range of input length should be [1, 129024]",
+        "Please reduce the length of the messages or completion.",
+        "prompt token count of 131072 exceeds the limit of 128000",
+        "litellm.BadRequestError: " + "wrapped " * 100 + "prompt is too long: 9 tokens > 8 maximum",
     ],
 )
 def test_a_context_overflow_in_other_servers_words(refusal):
@@ -675,3 +681,14 @@ def test_content_in_parts_and_a_refusal():
     declined = chunk({"content": None, "refusal": "I can't help with that."})
     result, _ = run_response(sse(declined, chunk({}, "stop")))
     assert result.message.content == "I can't help with that."
+
+
+def test_a_server_with_numbers_of_its_own_in_the_stream():
+    for code, message, expected in (
+        ("1261", "Prompt exceeds max length", "context_window"),
+        ("1302", "too many requests", "server"),
+        (429, "busy", "rate_limit"),
+    ):
+        with pytest.raises(ProviderError) as exc:
+            run_response(sse({"error": {"code": code, "message": message}}))
+        assert exc.value.code == expected
