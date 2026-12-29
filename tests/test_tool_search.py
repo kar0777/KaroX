@@ -315,3 +315,53 @@ def test_without_ripgrep_what_was_not_searched_is_said(ctx, monkeypatch):
     assert late.startswith("No matches found.")
     assert "Not searched to the end" in late
     assert "app.log" in late
+
+
+@pytest.mark.parametrize(
+    ("pattern", "path", "matches"),
+    [
+        ("{*.ts,*.tsx}", "src/a.tsx", True),
+        ("**/{package.json,*.toml}", "a/b/pyproject.toml", True),
+        ("{src/**/*.ts,docs/*}", "src/a/b.ts", True),
+        ("{src/**/*.ts,docs/*}", "lib/b.ts", False),
+        ("*.{a,{b,c}}", "x.c", True),
+        ("{a", "{a", True),
+        (r"src\*.py", "src/a.py", True),
+        (r"\[id\].ts", "app/[id].ts", True),
+    ],
+)
+def test_glob_regex_braces_and_escapes(pattern, path, matches):
+    assert bool(glob_regex(pattern).match(path)) is matches
+
+
+def test_glob_takes_absolute_patterns_and_folders_in_brackets(ctx):
+    page = ctx.workspace / "app" / "[id]" / "page.tsx"
+    page.parent.mkdir(parents=True)
+    page.write_text("x")
+    for pattern in (f"{ctx.workspace.as_posix()}/app/**/*.tsx", "app/[id]/page.tsx", "./app/**"):
+        result = asyncio.run(GlobTool().run({"pattern": pattern}, ctx))
+        assert result.content == "app/[id]/page.tsx", pattern
+
+
+@pytest.mark.parametrize("rg", [True, False])
+def test_grep_sees_hidden_files_of_the_project(ctx, monkeypatch, rg):
+    if rg and not ripgrep():
+        pytest.skip("no ripgrep")
+    if not rg:
+        monkeypatch.setattr("karox6.tools.search.ripgrep", lambda: None)
+    for name in (".github/ci.yml", ".git/x", ".venv/lib.py", "src/a.py"):
+        (ctx.workspace / name).parent.mkdir(parents=True, exist_ok=True)
+        (ctx.workspace / name).write_text("needle\n")
+    found = asyncio.run(GrepTool().run({"pattern": "needle", "output": "files"}, ctx)).content
+    assert ".github/ci.yml" in found
+    assert "src/a.py" in found
+    assert ".git/x" not in found
+    assert ".venv" not in found
+    args = {"pattern": "needle", "include": "./src/*.py"}
+    assert "src/a.py" in asyncio.run(GrepTool().run(args, ctx)).content
+
+
+@pytest.mark.skipif(not ripgrep(), reason="needs ripgrep")
+def test_grep_reads_a_stray_carriage_return(ctx):
+    (ctx.workspace / "a").write_bytes(b"BAR\r\r\nx\r\n")
+    assert "a" in asyncio.run(GrepTool().run({"pattern": "^$"}, ctx)).content

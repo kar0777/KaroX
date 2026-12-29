@@ -69,14 +69,26 @@ def ripgrep() -> str | None:
 # --- glob pattern matching (gitignore-like: no slash = match the basename anywhere) -------
 
 
+def _plain_glob(pattern: str, root: Path) -> str:
+    """The pattern relative to ``root``: ``./src/*.py`` and ``C:\\repo\\src\\*.py`` mean
+    ``src/*.py``. A backslash stays before a bracket or brace (it takes it literally)."""
+    pat = re.sub(r"\\(?![\[\]{}])", "/", pattern.strip())
+    base = root.as_posix().rstrip("/") + "/"
+    if os.path.normcase(pat).startswith(os.path.normcase(base)):
+        pat = "/" + pat[len(base) :]
+    return "/" + pat[2:] if pat.startswith("./") else pat
+
+
 @lru_cache(maxsize=256)
 def glob_regex(pattern: str) -> re.Pattern[str]:
-    pat = pattern.replace("\\", "/").strip()
-    if pat.startswith("./"):
-        pat = pat[2:]
+    pat = re.sub(r"\\(?![\[\]{}])", "/", pattern.strip())
     anchored = "/" in pat.rstrip("/")
-    if pat.startswith("/"):
-        pat = pat[1:]
+    body = _glob_body(pat.removeprefix("./").removeprefix("/"))
+    prefix = "" if anchored else "(?:.*/)?"
+    return re.compile(f"^{prefix}{body}$", re.IGNORECASE if os.name == "nt" else 0)
+
+
+def _glob_body(pat: str) -> str:
     out = []
     i = 0
     while i < len(pat):
@@ -89,15 +101,18 @@ def glob_regex(pattern: str) -> re.Pattern[str]:
             out.append(".*")
             i += 2
             continue
+        if ch == "\\" and i + 1 < len(pat):
+            out.append(re.escape(pat[i + 1]))
+            i += 2
+            continue
         if ch == "*":
             out.append("[^/]*")
         elif ch == "?":
             out.append("[^/]")
         elif ch == "{":
-            end = pat.find("}", i)
+            end, alts = _alternatives(pat, i)
             if end > i:
-                alts = pat[i + 1 : end].split(",")
-                out.append("(?:" + "|".join(re.escape(a) for a in alts) + ")")
+                out.append("(?:" + "|".join(map(_glob_body, alts)) + ")")
                 i = end + 1
                 continue
             out.append(re.escape(ch))
@@ -114,9 +129,23 @@ def glob_regex(pattern: str) -> re.Pattern[str]:
         else:
             out.append(re.escape(ch))
         i += 1
-    body = "".join(out)
-    prefix = "" if anchored else "(?:.*/)?"
-    return re.compile(f"^{prefix}{body}$", re.IGNORECASE if os.name == "nt" else 0)
+    return "".join(out)
+
+
+def _alternatives(pat: str, start: int) -> tuple[int, list[str]]:
+    """Where the brace group at ``start`` ends (-1: never) and what stands between its commas."""
+    depth, begin, alts = 0, start + 1, []
+    for i in range(start, len(pat)):
+        if pat[i] == "{":
+            depth += 1
+        elif pat[i] in ",}" and depth == 1:
+            alts.append(pat[begin:i])
+            begin = i + 1
+        if pat[i] == "}":
+            depth -= 1
+            if not depth:
+                return i, alts
+    return -1, []
 
 
 def _list_files(root: Path) -> list[str]:
@@ -216,10 +245,13 @@ class GlobTool:
 
 
 def _glob(root: Path, pattern: str) -> list[str]:
+    pattern = _plain_glob(pattern, root)
     regex = glob_regex(pattern)
     stamped = _stamped(root, regex, _git_ls_files(root) or [])
     if not stamped:  # among the ignored files, or no repository
         stamped = _stamped(root, regex, _walk(root))
+    if not stamped and re.search(r"(?<!\\)\[", pattern):  # a folder of Next.js: app/[id]/page.tsx
+        return _glob(root, re.sub(r"(?<!\\)([\[\]])", r"\\\1", pattern))
     stamped.sort(key=lambda item: (-item[0], item[1]))
     return [rel for _, rel in stamped]
 
@@ -287,6 +319,7 @@ class GrepTool:
         except (TypeError, ValueError):
             return ToolResult("Error: context must be an integer.", is_error=True)
         base = root if root.is_dir() else root.parent
+        include = include and _plain_glob(include, base)
         hits: list[Hit] | None = None
         counts: dict[str, int] | None = None
         complete = True
@@ -351,9 +384,12 @@ async def _run_rg(
     can act on; None to fall back."""
     # --crlf: $ also matches before CRLF, so anchors work in Windows-style files.
     argv = [rg, "--no-config", "--crlf", "--color", "never", "--null", "--with-filename"]
+    argv.append("--hidden")  # .github and .env.example belong to the project
     argv += [*flags, "--regexp", pattern]
     if include:
         argv += ["--glob", include]
+    for folder in sorted(f for f in _SKIP_DIRS if f.startswith(".")):
+        argv += ["--glob", "!" + folder]
     for folder in _skipped(root):  # after the include: the last glob that matches wins
         argv += ["--glob", "!/" + re.sub(r"([\\*?\[\]{}!])", r"\\\1", folder)]
     argv += ["--", "." if root.is_dir() else root.name]
@@ -421,6 +457,8 @@ def _parse_rg(output: str, root: Path) -> list[Hit]:
             continue
         number, _, rest = rest.partition(":")
         column, _, text = rest.partition(":")
+        if not column.isdigit():  # rg names no column for an empty match before "\r\r\n"
+            column, text = "1", rest
         line = _cut_line(text.rstrip("\r"), int(column))
         hits.append((_rel(path, root), int(number), line))
     return hits

@@ -48,6 +48,8 @@
 - After "context window exceeded" Claude and Gemini refused the request for a checkpoint, because it began with a reply of the model, and the run ended.
 - A file with both kinds of line endings (CRLF and LF): an `edit` of several lines rewrote the endings of the whole file, so every line showed up in the diff. Lines outside the edit keep theirs. `write` over such a file no longer turns it all into CRLF.
 - `write` over a file with a byte order mark keeps the mark (UTF-8 and UTF-16). Without it Windows PowerShell reads other than English letters of a script wrongly.
+- `grep` with ripgrep left out hidden files such as `.github/workflows` and `.env.example` without a word. They are searched now (not `.git`, `.venv` and the like).
+- `glob` found nothing for `{*.ts,*.tsx}`, for a pattern with the whole path, and for folders in brackets (`app/[id]/page.tsx`); `include` of `grep` found nothing for `./src/*.py`.
 
 ## [6.0.0b10] - 2026-12-27
 
