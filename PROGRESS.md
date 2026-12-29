@@ -2947,4 +2947,8 @@ Asked for: a leap that costs nothing. Looked at first: what KaroX loses in long 
 - A cap on one reply's thinking (1 % of the steps write a quarter to a third of all thinking; `eff6` had named it as the next candidate): NO-GO from the records, $0. With a follow-up of 1,500 tokens it saves 5 to 9 % of the output in
   conversations and 1 to 2 % in single tasks.
 - Commands that hang until their time limit: 13 of 3,000 steps in conversations, each the model's own waiting script, 1 of 2,063 in single tasks. Nothing to win in the harness.
+- Random input ($0, bench `robust/fuzz`, `robust/chatfuzz.py`): conversations for four APIs, edits, streamed replies, rendered texts, searches, whole chats with `/undo`, `/fork`, `/resume` and server errors. Three faults came out of
+  it and are repaired: tool calls an API refuses to take back, line endings outside an edit, hidden files and brackets in searches. No fault left in the last runs (dev20).
+- MCP servers: an argument schema went to the API as the server wrote it, and one the API refuses failed EVERY request of the conversation (`mcp/schema.py`; the refusals are from bug reports and a survey of 21,812 public tool
+  lists). The session also repairs a refusal it does not know (`_tool_refused`). In the situations b10 ends with HTTP 400, dev21 goes on. Not tried with real public servers.
 - Looked at and not built: see D-032.
