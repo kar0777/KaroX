@@ -2939,4 +2939,12 @@ Asked for: a leap that costs nothing. Looked at first: what KaroX loses in long 
   * single tasks, b10 against the candidate (`lean1.md`, 22 pairs, GLM): output 1.06 [0.87, 1.31], time 0.89 [0.67, 1.18], solves 10 against 11. No gain there.
   * `evo5.md` runs: b10 against the candidate on four conversations not seen before, DeepSeek V4 Flash (GLM was down).
 - An empty reply to the checkpoint request ended the whole run (also in b10); fixed. The sign-in pages of a KaroX published below a path were not where Claude looks; fixed, not yet tried with claude.ai itself.
+- b10 against the local commits in 66 situations of daily work (bench `robust/robust.py`, `data/prereg/robust.md`): the installed `karox`, a scripted model that keeps the documented rules of the APIs, no model asked, $0.
+  Linux, Windows, macOS, Alpine and slim images with Python 3.12 to 3.14, as root and as a user without a home. b10 fails 16 on Linux and 21 on Windows, b11.dev19 none (without git `/undo` moves the messages only, and says so).
+  Most of the failures are in situations written because the fault was known, so the counts are no estimate for daily work. New faults the runs brought up, all in both versions, all repaired: `grep` without ripgrep left out files
+  over 4 MB in silence, `git commit` opened vim on Windows, PowerShell turned every exit code into 1, a key asked for in a piped chat waited for the keyboard on Windows. The other 40 situations written without a known fault passed in both.
+- The connector of claude.ai beside a dead site on 443: reproduced with the official MCP client and a Tailscale look-alike (bench `robust/connect`): b10 "Registration failed: 502", b11.dev19 signs in and runs a command.
+- A cap on one reply's thinking (1 % of the steps write a quarter to a third of all thinking; `eff6` had named it as the next candidate): NO-GO from the records, $0. With a follow-up of 1,500 tokens it saves 5 to 9 % of the output in
+  conversations and 1 to 2 % in single tasks.
+- Commands that hang until their time limit: 13 of 3,000 steps in conversations, each the model's own waiting script, 1 of 2,063 in single tasks. Nothing to win in the harness.
 - Looked at and not built: see D-032.
