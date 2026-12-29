@@ -2933,6 +2933,10 @@ Asked for: a leap that costs nothing. Looked at first: what KaroX loses in long 
 - Against Claude Code 2.1.358 on the same four conversations and model (bench `data/prereg/evo2.md`): equally right (17 against 18 of 31 rounds, 3103 against 3104 of 3118 checks), but KaroX wrote 2.6 times
   as much and took 2.3 times as long. The KaroX runs had been sent without the effort level the product sends (a fault of our bench). On the two tasks run again as the product runs, KaroX wrote 1.45 and 1.48
   times as much. The cause: it checks everything three times (own test suite, end-to-end script, probes) and goes on reworking after everything passes.
-- A shorter "Verify" text (`lean`, NOT in the product) is on trial: bench `data/prereg/evo3.md` (conversations) and `lean1.md` (single tasks).
-  Interim, three of four pairs: 0.75 of the output, 0.60 of the time, no fewer passing checks; but it leaves finished projects without tests. `lean2` (one small test file, `evo4.md`) answers that.
+- A shorter "Verify" text (branch `lean-tests`, NOT in the product). By the rules written beforehand it is not proven, so nothing was released:
+  * four conversations (`evo3.md`): output 0.935, time 0.78, 21 against 13 of 31 rounds whole; the bar was output 0.85. It left finished projects without tests.
+  * with one small test file (`evo4.md`): 981 of 981 checks, output 0.859 against the bar of 0.85.
+  * single tasks, b10 against the candidate (`lean1.md`, 22 pairs, GLM): output 1.06 [0.87, 1.31], time 0.89 [0.67, 1.18], solves 10 against 11. No gain there.
+  * `evo5.md` runs: b10 against the candidate on four conversations not seen before, DeepSeek V4 Flash (GLM was down).
+- An empty reply to the checkpoint request ended the whole run (also in b10); fixed. The sign-in pages of a KaroX published below a path were not where Claude looks; fixed, not yet tried with claude.ai itself.
 - Looked at and not built: see D-032.
