@@ -27,6 +27,10 @@ from typing import Any
 
 FUNNEL_PORTS = (443, 8443, 10000)  # the only HTTPS ports Funnel accepts
 TIMED_OUT = -1
+# Where a client looks for the sign-in of a server that is published below a path: RFC 8414
+# and RFC 9728 put the metadata of https://host/karox6 at the ROOT of the host, that path
+# behind it. There the other site answers, and Claude gave up on its 502.
+DISCOVERY = ("oauth-authorization-server", "oauth-protected-resource", "openid-configuration")
 _ENABLE_URL = re.compile(r"https://login\.tailscale\.com/\S+")
 
 Runner = Callable[[list[str], float], tuple[int, str]]
@@ -154,6 +158,21 @@ def open_tailscale(
     if path != "/":
         publish[-1:-1] = [f"--set-path={path}"]
 
+    sign_in: dict[str, str] = {}
+    if path != "/":
+        sign_in = {f"/.well-known/{d}{path}": f"{target}/.well-known/{d}" for d in DISCOVERY}
+
+    def publish_sign_in(now: dict[str, Any]) -> None:
+        """Add the missing sign-in routes. A help, not a condition: the address with the
+        token works without them, so a failure or a route of someone else is passed over."""
+        routes = _routes(now, host, port)
+        for at, to in sign_in.items():
+            if isinstance(routes, dict) and routes.get(at) == {"Proxy": to}:
+                continue
+            if mount_free(now, host, at, to, public=public, alive=alive or loopback_alive):
+                with contextlib.suppress(TunnelError):
+                    run([exe, kind, "--bg", "--yes", f"--https={port}", f"--set-path={at}", to], 60)
+
     def present(now: dict[str, Any]) -> bool:
         routes = _routes(now, host, port)
         return isinstance(routes, dict) and routes.get(path) == {"Proxy": target}
@@ -178,7 +197,12 @@ def open_tailscale(
                 now = _serve_config(exe, run)
             except TunnelError:
                 return
-            mine = present(now) and (path != "/" or len(_routes(now, host, port)) == 1)
+            routes = _routes(now, host, port)
+            for at, to in sign_in.items():
+                if isinstance(routes, dict) and routes.get(at) == {"Proxy": to}:
+                    with contextlib.suppress(TunnelError):
+                        run([exe, kind, f"--https={port}", f"--set-path={at}", to, "off"], 30)
+            mine = present(now) and (path != "/" or len(routes) == 1)
             if mine:
                 with contextlib.suppress(TunnelError):
                     run([exe, kind, f"--https={port}", f"--set-path={path}", target, "off"], 30)
@@ -195,12 +219,16 @@ def open_tailscale(
                         "KaroX leaves it alone, so the connector URL does not reach KaroX"
                     )
                 if present(now):
+                    publish_sign_in(now)
                     return None  # still ours
                 code, out = run(publish, 60)
             except TunnelError as exc:
                 return str(exc)
             if code != 0:
                 return "could not put the Tailscale route back: " + explain_failure(kind, code, out)
+            if sign_in:
+                with contextlib.suppress(TunnelError):
+                    publish_sign_in(_serve_config(exe, run))
             return f"the Tailscale route had vanished; put it back ({url} -> {target})"
 
     code, out = run(publish, 60)
@@ -208,6 +236,9 @@ def open_tailscale(
         if code == TIMED_OUT:  # it may have been applied after all
             stop()
         raise TunnelError(explain_failure(kind, code, out))
+    if sign_in:
+        with contextlib.suppress(TunnelError):
+            publish_sign_in(_serve_config(exe, run))
     return Tunnel(url=url, public=public, stop=stop, keep=keep)
 
 
@@ -252,7 +283,7 @@ def usable(config: dict[str, Any], host: str, port: int, target: str, *, public:
 def loopback_alive(target: str) -> bool:
     """Something accepts connections at ``target`` (``http://127.0.0.1:PORT``). A target
     that is not on this machine's loopback counts as alive: it is not ours to judge."""
-    found = re.fullmatch(r"https?://(127\.0\.0\.1|\[::1\]|localhost):(\d+)/?", target)
+    found = re.fullmatch(r"https?://(127\.0\.0\.1|\[::1\]|localhost):(\d+)(?:/.*)?", target)
     if not found:
         return True
     host = "::1" if found.group(1) == "[::1]" else "127.0.0.1"

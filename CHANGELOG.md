@@ -39,6 +39,7 @@
 - `karox run ... | head` and other broken outputs end the run. Before, it could hang for good when the output closed while a command was starting.
 - On Windows, output in the system's code page (Russian messages and file names from `ping`, `dir`, Windows PowerShell, compilers) is read correctly. Before, the model saw `����` instead. `wsl` output is readable too.
 - An empty reply of the model to the request for a checkpoint (at 200k tokens) no longer ends the run: KaroX asks once more without tools and otherwise shortens the conversation without the model.
+- `/bridge` beside another site on the same address: the sign-in (OAuth) pages are also published where Claude looks for them, at the root of the host. Adding the connector failed with "could not register" when the other site did not answer.
 
 ## [6.0.0b10] - 2026-12-27
 
