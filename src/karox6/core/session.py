@@ -226,6 +226,7 @@ class Session:
         self._tool_map = {t.name: t for t in self.tools}
         self._shelved: set[str] = set()  # tools the model sees by name only (mcp.shelf)
         self._loose: set[str] = set()  # their schema is told in words (_tool_refused)
+        self._brief = {"desktop"} if _has_pages(self.workspace) else set(BRIEF)
         if mcp := [t for t in self.tools if t.name.startswith("mcp__")]:
             from karox6.mcp.shelf import shelve
 
@@ -845,6 +846,8 @@ class Session:
         )
 
     def _tool_spec(self, tool: Tool) -> ToolSpec:
+        if tool.name in self._brief:
+            return ToolSpec(tool.name, BRIEF[tool.name] + HOW, {"type": "object", "properties": {}})
         if tool.name not in self._loose:
             return ToolSpec(tool.name, tool.description, tool.parameters)
         schema = json.dumps(tool.parameters, ensure_ascii=False, separators=(",", ":"))[:4_000]
@@ -1115,6 +1118,10 @@ class Session:
                 if tool.name in self._shelved:
                     schema = json.dumps(tool.parameters, ensure_ascii=False)
                     content += f" {tool.name} takes: {schema}"
+                elif tool.name in self._brief:
+                    from karox6.mcp.shelf import definition
+
+                    content, is_error = definition(tool), False
             else:
                 notes: list[str] = []
                 if self._hook_halt:  # by an earlier call of this step
@@ -2003,6 +2010,22 @@ def _inside(path: Path, workspace: Path) -> tuple[str, ...]:
 
 
 _PAGE_TOOLS = ("browser", "page_screenshot")
+# Long to describe and rarely used: told in a sentence, in full when called without arguments.
+BRIEF = {
+    "desktop": "Use apps on the user's Windows desktop: read a window, click, type.",
+    "browser": "Use a real web browser: open a page, read it, click, type, run checks in it.",
+    "page_screenshot": "Look at a web page: a screenshot and the errors of its console.",
+}
+HOW = " Call it without arguments first: the answer says how it is used."
+
+
+def _has_pages(workspace: Path) -> bool:
+    """A folder where web pages are likely the work: an empty one, or with a page on top."""
+    try:
+        names = [p.name for p in workspace.iterdir() if not p.name.startswith(".")]
+    except OSError:
+        return True
+    return not names or any(n == "package.json" or n.endswith((".html", ".htm")) for n in names)
 
 
 def _command_text(arguments: str) -> str:
