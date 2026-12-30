@@ -676,11 +676,11 @@ class Session:
         started: float,
         emit: Callable[[ev.Event], None],
     ) -> ModelResponse | None:
-        if self.config.fold and "claude" not in self.config.model.lower():
-            # Claude ties its thinking to the unchanged history, and writing to its cache is dear
-            if saved := fold(self.messages, self.store.dir / "spill"):
-                self._chars_since_measure -= saved
-                self.store.append("fold", chars=saved)
+        # Claude ties its thinking to the unchanged history, and writing to its cache is dear.
+        may_fold = self.config.fold and "claude" not in self.config.model.lower()
+        if may_fold and (saved := fold(self.messages, self.store.dir / "spill")):
+            self._chars_since_measure -= saved
+            self.store.append("fold", chars=saved)
         request = self._request()
         self._keep_warm(step, request, emit)
         timing = _CallTiming()
