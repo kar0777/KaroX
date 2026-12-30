@@ -2983,3 +2983,12 @@ Asked for: a leap that costs nothing. Looked at first: what KaroX loses in long 
   the same kinds in both; the largest temporary files are scripts that edit the project. A first request of 5.6k tokens against 19.3k saves only about $0.5 over 36 tasks. On one strong model trimming cannot give 25%.
   Proposed: effort by difficulty, or KaroX with a cheap model against the others with a dear one. Open: the user's choice.
 - Looked at and not built: see D-032.
+
+## 2026-12-30: KaroX takes work off the model (local, not pushed)
+- Direction of the user: no more prompt tuning; the harness itself does what it can. New `core/headstart.py`, `--head-start`, off: with the first message KaroX names the 8 source files that match the task best
+  (BM25 over the tracked files, 0.13 s; on 80 held-out tasks a right file is among the first five in 84 %), the project's tools that are not installed and the last five sessions in the project with the files they changed.
+- Measured before building the memory: of 942 commands in 68 Haiku sessions 32 failed, about a dozen for not knowing the environment. Remembering "how tests run" would save next to nothing, so it is not kept.
+- `start1` (bench, free GLM): sessions up to the first change, with and without; the rule is in the bench's data/prereg/start1.md.
+- Clean-up on branch `cleanup` (tag `before-cleanup` holds the state before): fresh read, fresh look, early look and page tests are gone (switched off, never proven; 2,450 lines with their tests). Split into short
+  methods: the main loop (366 lines), the danger rules (245; 366,000 commands judged as before), the browser actions (162), the chat start (286, now `chat_start.py`). Full suite: 2,575 tests, 0 failures.
+- The runner of the full suite collected only 1,919 tests when PYTHONPATH was not set; it now refuses to start below 2,000.
