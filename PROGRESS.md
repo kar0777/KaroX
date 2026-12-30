@@ -2999,3 +2999,11 @@ Asked for: a leap that costs nothing. Looked at first: what KaroX loses in long 
 - The rest of a session, split by price on 64 Haiku sessions (duel48h; `D:\early\mem\mid.py`, `quote.py`; the 100K step left out): conversation reread 32 %, cache writes 29 %, output 38 %. About two thirds of the output is not visible, so
   it is thinking (an estimate from characters per token; GLM reports the same share). Most that could be saved by taking work off the model: git and lint calls 6 %, reads joined into one step 5 %, old code quoted in edits about 1 %,
   failed edits 0 %. Nothing reaches 10 %. Full suite after the clean-up: 2,570 tests, 0 failures, 13 skipped.
+
+## 2026-12-30: what others do, checked against our own records
+- Read: puq code (arXiv 2612.11850), HarnessTax (2612.05657), Agency (2611.12122), SoL-Pi (2609.20519), code-mode study (2612.15434), Specialize by Subtraction (2612.08852), "What does a harness buy" (2610.04433), changelogs of OpenCode, Codex, Cursor, Amp, Devin.
+- Shared finding: the harness hardly changes what is solved, it changes the price (median 1.33x). Subagents 3-14x the price for no gain; earlier compaction 1.5-1.7x dearer; code mode dearer on Haiku.
+- KaroX on 66 Haiku sessions: fixed part of a request 13 % of all money (21 % in the mean session), 3 cache misses in 1,009 calls (1.4 %).
+- Candidate: a tool result over 6-10 KB is sent whole twice, then as a short excerpt with the path of the full text (SoL-Pi's ObservationPack). Replayed with the cache rewrite counted and 20-50 % fetched again
+  (`D:\early\mem\pack.py`, `pack2.py`): GLM 0.79-0.92, DeepSeek 0.94-0.96 (20 % fetched), Haiku 1.00-1.02, Sonnet 1.22 and more. So only behind a check that it pays at this model's prices. Not built, not tested live.
+- On a user's machine `browser`, `page_screenshot` and `desktop` add about 8,600 characters to every request; 1-2 % of the bench sessions used the first two.
