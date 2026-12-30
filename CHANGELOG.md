@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [6.0.0b11] - 2026-12-30
+
 ### Added
 
 - `/compact what to keep`: the shortened conversation holds on to it in full detail.
