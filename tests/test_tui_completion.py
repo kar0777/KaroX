@@ -97,3 +97,7 @@ def test_cancelling_completion_drops_a_retry_queued_by_delete(cancel: str) -> No
                 first.cancel()
 
     asyncio.run(scenario())
+
+
+def test_a_click_on_a_closed_popup_does_nothing():
+    CompletionBuffer().go_to_completion(0)

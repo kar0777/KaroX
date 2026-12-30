@@ -124,3 +124,23 @@ def test_dangling_agent_call_closed(tmp_path):
     ]
     run(parent, "next")
     assert [m.role for m in parent.messages] == ["user", "assistant", "tool", "user", "assistant"]
+
+
+def test_a_subagent_has_what_is_left_of_the_cost_limit(tmp_path, monkeypatch):
+    limits = []
+    real = session_mod.Session.run
+
+    def spy(self, prompt):
+        limits.append(self.config.max_cost_usd)
+        return real(self, prompt)
+
+    monkeypatch.setattr(session_mod.Session, "run", spy)
+    turns = [
+        Turn(calls=[("agent", {"description": "d", "prompt": "p"})]),
+        Turn(text="report"),
+        Turn(text="done"),
+    ]
+    parent = Session(config(tmp_path, subagents=True, max_cost_usd=2.0), ScriptedProvider(turns))
+    parent.cost_usd = 1.5
+    run(parent)
+    assert limits == [2.0, 0.5]

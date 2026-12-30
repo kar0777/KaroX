@@ -50,16 +50,23 @@ class ProviderError(Exception):
         status: int | None = None,
         retry_after: float | None = None,
         unreached: bool = False,
+        usage: Usage | None = None,
     ) -> None:
         super().__init__(message)
         self.code: ErrorCode = code
         self.status = status
         self.retry_after = retry_after
         self.unreached = unreached  # no connection was made: the server got nothing
+        self.usage = usage  # what it cost all the same
 
     def __str__(self) -> str:
         status = f" (HTTP {self.status})" if self.status else ""
         return f"{self.code}{status}: {self.args[0]}"
+
+
+def empty_reply(usage: Usage) -> ProviderError:
+    text = "the model returned no text and no tool calls"
+    return ProviderError("empty_response", text, usage=usage)
 
 
 @dataclass(slots=True)

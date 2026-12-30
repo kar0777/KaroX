@@ -502,7 +502,10 @@ def _grep_py(
         if path.is_symlink() and not root.is_file():
             continue  # as rg does: a link may lead out of the folder that was asked for
         try:
-            large = path.stat().st_size > _MAX_FILE_BYTES
+            info = path.stat()
+            if not stat.S_ISREG(info.st_mode):
+                continue  # a named pipe would be waited for
+            large = info.st_size > _MAX_FILE_BYTES
             if time.monotonic() > deadline:
                 unread.append(rel)
                 continue

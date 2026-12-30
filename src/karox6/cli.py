@@ -1501,10 +1501,10 @@ def _approver(mode: str | None, *, json_mode: bool) -> Any:
     async def ask(request: ApprovalRequest) -> bool:
         import asyncio
 
-        sys.stderr.write(
-            f"\n[karox] {request.reason}\n  rule: {request.rule}\n  command: {request.summary}\n"
-            "  Run it? [y/N] "
-        )
+        from karox6.tui_text import _plain_text
+
+        asked = f"[karox] {request.reason}\n  rule: {request.rule}\n  command: {request.summary}"
+        sys.stderr.write(f"\n{_plain_text(asked)}\n  Run it? [y/N] ")
         sys.stderr.flush()
         answer = await asyncio.to_thread(sys.stdin.readline)
         return answer.strip().lower() in ("y", "yes")

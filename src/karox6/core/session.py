@@ -231,6 +231,7 @@ class Session:
         self._hook_halt = ""  # a hook said {"continue": false}: why
         self._approvals = 0  # questions to the user in this run
         self._subagents = 0
+        self._ran: dict[str, str] = {}  # call id -> result of a tool whose hook was stopped
         self._tool_map = {t.name: t for t in self.tools}
         self._shelved: set[str] = set()  # tools the model sees by name only (mcp.shelf)
         self._loose: set[str] = set()  # their schema is told in words (_tool_refused)
@@ -539,12 +540,14 @@ class Session:
                     continue
                 truncations = 0  # the limit is on consecutive cut-off replies
                 self._effort = None  # a reply came through: back to the configured effort
+                if response.finish_reason == "content_filter":
+                    # The provider cut the reply: neither the final answer nor calls to run.
+                    final_text = message.content
+                    self._close_dangling_calls()
+                    status, reason = "error", "the provider stopped the reply (content_filter)"
+                    break
                 if not message.tool_calls:
                     final_text = message.content
-                    if response.finish_reason == "content_filter":
-                        # The provider cut the reply; it is not the model's final answer.
-                        status, reason = "error", "the provider stopped the reply (content_filter)"
-                        break
                     if eyes is not None:  # the claims are worth the wait
                         told, seen = await eyes
                         eyes = None
@@ -661,7 +664,7 @@ class Session:
                 await asyncio.gather(eyes, return_exceptions=True)
             if not self.config.chat:  # in a chat a dev server goes on between the turns
                 with contextlib.suppress(Exception):
-                    await self.jobs.shutdown()
+                    await self.close()
             if self._snapshotting is not None:  # nothing was changed: the next turn takes it
                 await self._snapshotting.cancel()
                 self._snapshotting = self._broad_runs = None
@@ -705,6 +708,14 @@ class Session:
             with contextlib.suppress(Exception):
                 self.store.append("event", event=finished.to_dict())
             emit(finished)
+
+    async def close(self) -> None:
+        """Stop what the tools started: background jobs, the browser."""
+        await self.jobs.shutdown()
+        for tool in self.tools:
+            if close := getattr(tool, "close", None):
+                with contextlib.suppress(Exception):
+                    await close()
 
     def _file_stamps(self, paths: list[str] | None) -> dict[str, tuple[int, int] | None]:
         """(mtime, size) of each changed file (``None``: gone), to tell which of them
@@ -755,21 +766,33 @@ class Session:
 
         def on_retry(attempt: int, delay: float, exc: ProviderError) -> None:
             timing.retry(delay)
+            self._account_failed(step, exc, emit)
             emit(ev.Retry(attempt=attempt, delay_s=round(delay, 2), error=str(exc)))
 
         call = complete_with_retry(
             self.provider, request, on_delta, self.config.retry, on_retry=on_retry
         )
-        if self.config.max_seconds is None:
-            response = await call
-        else:
-            remaining = self.config.max_seconds - (time.monotonic() - started)
-            try:
+        try:
+            if self.config.max_seconds is None:
+                response = await call
+            else:
+                remaining = self.config.max_seconds - (time.monotonic() - started)
                 response = await asyncio.wait_for(call, max(remaining, 1.0))
-            except TimeoutError:
-                return None
+        except TimeoutError:
+            return None
+        except ProviderError as exc:
+            self._account_failed(step, exc, emit)
+            raise
         self._account(step, response, emit, timing=timing)
         return response
+
+    def _account_failed(
+        self, step: int, exc: ProviderError, emit: Callable[[ev.Event], None]
+    ) -> None:
+        """An empty reply is paid for like any other (its thinking may be long)."""
+        if exc.usage is not None:
+            nothing = ModelResponse(Message("assistant", ""), exc.usage, "empty")
+            self._account(step, nothing, emit, measures_context=False)
 
     def _keep_warm(
         self, step: int, request: ModelRequest, emit: Callable[[ev.Event], None]
@@ -1061,9 +1084,12 @@ class Session:
         except BaseException:
             # Cancelled (or a bug) mid-batch: keep the results of the calls that finished,
             # so the history - and a resumed session - shows what was already done.
-            for result in results:
+            for call, result in zip(asked, results, strict=True):
+                ran = self._ran.pop(call.id, None)
                 if result is not None:
                     self._append(result)
+                elif ran is not None:
+                    self._append(Message("tool", ran, tool_call_id=call.id, name=call.name))
             raise
 
         stop: str | None = None
@@ -1181,7 +1207,11 @@ class Session:
                             await self.before_change()
                             self.before_change = None
                         result = await tool.run(args, ctx)
-                        result = await self._post_tool_hook(tool.name, args, result, emit)
+                        try:
+                            result = await self._post_tool_hook(tool.name, args, result, emit)
+                        except asyncio.CancelledError:  # stopped in the hook: the tool has run
+                            self._ran[call.id] = result.content[:GENERIC_TOOL_CAP]
+                            raise
                     if notes:
                         result.content = _with_hook_notes(result.content, notes)
                     content, is_error, meta = result.content, result.is_error, result.meta
@@ -1374,7 +1404,7 @@ class Session:
             stream_deltas=False,
             max_steps=min(cfg.max_steps or SUBAGENT_MAX_STEPS, SUBAGENT_MAX_STEPS),
             max_seconds=self._subagent_seconds(),
-            max_cost_usd=None,
+            max_cost_usd=cfg.max_cost_usd and max(cfg.max_cost_usd - self.cost_usd, 1e-9),
             system_append="\n\n".join(p for p in (cfg.system_append, SUBAGENT_APPEND) if p),
         )
         child = Session(
@@ -1388,27 +1418,35 @@ class Session:
             child.hooks = self.hooks.for_tools(child.session_id)
         tag = f"agent-{number}"
         final, status, reason, steps = "", "error", "", 0
-        async with contextlib.aclosing(child.run(prompt)) as events:
-            async for event in events:
-                if isinstance(event, ev.ToolStarted | ev.ToolFinished):
-                    ctx.emit(
-                        replace(event, call_id=f"{tag}:{event.call_id}", name=f"{tag}/{event.name}")
-                    )
-                elif isinstance(event, ev.Retry):
-                    ctx.emit(event)
-                elif isinstance(event, ev.RunFinished):
-                    final, status, reason, steps = (
-                        event.final_text,
-                        event.status,
-                        event.reason,
-                        event.steps,
-                    )
-        self.usage.add(child.usage)
-        self.cost_usd += child.cost_usd
-        with contextlib.suppress(Exception):
-            self.store.append(
-                "usage", step=0, usage=child.usage.to_dict(), cost_usd=child.cost_usd, source=tag
-            )
+        try:
+            async with contextlib.aclosing(child.run(prompt)) as events:
+                async for event in events:
+                    if isinstance(event, ev.ToolStarted | ev.ToolFinished):
+                        ctx.emit(
+                            replace(
+                                event, call_id=f"{tag}:{event.call_id}", name=f"{tag}/{event.name}"
+                            )
+                        )
+                    elif isinstance(event, ev.Retry):
+                        ctx.emit(event)
+                    elif isinstance(event, ev.RunFinished):
+                        final, status, reason, steps = (
+                            event.final_text,
+                            event.status,
+                            event.reason,
+                            event.steps,
+                        )
+        finally:  # stopped, it has cost what it has
+            self.usage.add(child.usage)
+            self.cost_usd += child.cost_usd
+            with contextlib.suppress(Exception):
+                self.store.append(
+                    "usage",
+                    step=0,
+                    usage=child.usage.to_dict(),
+                    cost_usd=child.cost_usd,
+                    source=tag,
+                )
         if not final:
             final = next(
                 (
@@ -1819,12 +1857,14 @@ class Session:
         end = last + 1
         while end < len(self.messages) and self.messages[end].role == "tool":
             end += 1
-        answered = {m.tool_call_id for m in self.messages[last + 1 : end]}
+        answered = [m.tool_call_id for m in self.messages[last + 1 : end]]
         # An API takes results only right after their calls: a note (/undo) stays behind.
         later = self.messages[end:]
         del self.messages[end:]
         for call in self.messages[last].tool_calls:
-            if call.id not in answered:
+            if call.id in answered:
+                answered.remove(call.id)  # (a server may use one id twice)
+            else:
                 self._append(
                     Message(
                         "tool",

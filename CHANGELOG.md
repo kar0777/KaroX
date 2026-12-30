@@ -77,6 +77,15 @@
 - `Remove-Item -Recurse` and `cmd /c rd /s` outside the project ask first, as `rm -rf` does.
 - The question before a dangerous command shows the whole command, also through the MCP bridge (it was cut at 2,000 characters, so its end could hide).
 - `/bridge stop` and `karox mcp` say so when the public address could not be taken down. The bridge's log can be read only by you (Linux, macOS), and a slow address of one client no longer holds up the sign-in of others.
+- A question before a dangerous command waits until you pause typing. It took the keyboard in the middle of a word, so the last letters and Enter could answer it (`a` allows everything).
+- `karox chat` with piped input asks nothing: the next line of the pipe is a message and was taken for the answer. Such a command is refused; `--approve-dangerous allow` runs it.
+- `karox run` and the chat close the browser they opened when they end (on Linux and macOS it went on running).
+- An example of a tool call in a code block of a reply is no longer run as a call. Calls in a reply the provider filtered or broke off are not run either; a reply that was broken off is asked for again.
+- Control codes in a background command, a refused command or the description of an MCP tool no longer reach the terminal, and a mouse click on suggestions that have just closed no longer interrupts the chat.
+- Ctrl+C while a PostToolUse hook runs keeps the result of the tool: the model was told the call had been cancelled.
+- Empty replies count towards the tokens and `--max-cost`, and a subagent gets what is left of `--max-cost` (it had no limit).
+- `browser`: a wait for a text that never comes ends the list of steps, Enter on a payment button inside a frame asks first, a file downloaded in one page test is not given to the next. `desktop`: a click by position presses what is there now.
+- `final_check` runs a test file that was named although pytest would not find it in its folder by itself. `job_kill` on Windows says when a process may be left.
 
 ## [6.0.0b10] - 2026-12-27
 

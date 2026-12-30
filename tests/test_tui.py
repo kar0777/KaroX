@@ -1,4 +1,5 @@
 import asyncio
+import io
 import os
 import shutil
 import subprocess
@@ -8,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from karox6 import cli
+from karox6 import cli, tui
 from karox6.core import events as ev
 from karox6.core.session import CANCELLED_RESULT, SessionConfig
 from karox6.providers.scripted import ScriptedProvider, Turn
@@ -1126,3 +1127,36 @@ def test_a_key_is_read_from_a_pipe_like_every_other_answer(monkeypatch, capsys):
     monkeypatch.setattr("getpass.getpass", lambda *a, **k: pytest.fail("asks the console"))
     monkeypatch.setattr("sys.stdin", io.StringIO("sk-1\n"))
     assert asyncio.run(secret_reader()("API key: ")) == "sk-1"
+
+
+def test_piped_input_answers_no_question(tmp_path, monkeypatch):
+    """The next line of a pipe is the next message: "a" allowed everything."""
+    term = FakeTerm(["go", "/quit"])
+    app, _ = make_app(
+        tmp_path,
+        [Turn(calls=[("danger", {})]), Turn(text="ok")],
+        term,
+        extra_tools=[ApprovalTool()],
+    )
+    app._read_answer = tui._plain_read
+    monkeypatch.setattr(sys, "stdin", io.StringIO("a\n"))
+    asyncio.run(app.run())
+    assert tool_results(app.session) == ["denied by user"]
+    assert app.approval_mode != "allow"
+    assert sys.stdin.read() == "a\n"
+
+
+def test_a_model_cannot_write_control_codes_through_a_job_or_a_server(tmp_path):
+    term = FakeTerm()
+    app, _ = make_app(tmp_path, [], term)
+    app.session = SimpleNamespace(
+        jobs=SimpleNamespace(running_note=lambda: "1 (sleep 9 # \x1b[2J\x1b]0;x\x07)")
+    )
+    app._say_running()
+    assert "\x1b[2J" not in term.text
+    assert "sleep 9" in term.text
+
+
+def test_an_exit_code_of_five_thousand_digits_can_be_shown():
+    assert not tui._EXIT_CODE.findall("[exit code: " + "9" * 5000 + "]")
+    assert tui._EXIT_CODE.findall("[exit code: 3]") == ["3"]

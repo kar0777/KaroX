@@ -138,7 +138,7 @@ LIVE_COMMANDS = frozenset(
 )
 DIFF_CAP = 40_000
 _EXIT_LINE = re.compile(r"^\[exit code:\s*-?\d+")
-_EXIT_CODE = re.compile(r"^\[exit code:\s*(-?\d+)", re.MULTILINE)
+_EXIT_CODE = re.compile(r"^\[exit code:\s*(-?\d{1,10})\b", re.MULTILINE)
 _CLEAR_SCREEN = "\x1b[2J\x1b[H"
 MENTION_MAX_BYTES = 64 * 1024
 REPLAY_TURNS = 10  # exchanges a resumed session shows
@@ -798,7 +798,7 @@ class ChatApp:
         session = getattr(self, "session", None)  # none yet when the chat ends early
         if session is not None:  # the servers its turns started
             with contextlib.suppress(Exception):
-                await session.jobs.shutdown()
+                await session.close()
         if self._checkpoints is not None:
             self._checkpoints.abort()  # a snapshot still being taken must not delay the exit
 
@@ -943,7 +943,9 @@ class ChatApp:
         session = getattr(self, "session", None)
         note = session.jobs.running_note() if session is not None else ""
         if note and note != self._said_running:
-            self.write(self.paint("dim", f"still running in the background: {note}") + "\n")
+            self.write(
+                self.paint("dim", f"still running in the background: {_plain_text(note)}") + "\n"
+            )
         self._said_running = note
 
     # -- background work ------------------------------------------------------------
@@ -1686,9 +1688,17 @@ class ChatApp:
         if self.approval_mode == "allow":
             return True
         self._end_stream()
+        if self._read_answer is _plain_read and not sys.stdin.isatty():
+            # The next line of piped input is a message, not an answer to this.
+            self.write(
+                self.paint("yellow", f"  refused: {_plain_text(request.summary)[:160]}")
+                + self.paint("dim", " (nobody to ask; --approve-dangerous allow runs it)")
+                + "\n"
+            )
+            return False
         if self.approval_mode == "deny":
             self.write(
-                self.paint("yellow", f"  refused: {request.summary[:160]}")
+                self.paint("yellow", f"  refused: {_plain_text(request.summary)[:160]}")
                 + self.paint("dim", " (/approve ask to be asked)")
                 + "\n"
             )

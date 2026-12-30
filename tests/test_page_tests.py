@@ -363,3 +363,17 @@ def test_the_prompt_asks_for_page_tests_only_with_the_flag():
         verify, _, rest = with_page_tests(base).partition("\n\n# Efficiency")
         assert verify.endswith(PAGE_TESTS_RULE)
         assert rest
+
+
+@needs_browser
+def test_a_file_of_one_test_is_not_given_to_the_next(tmp_path: Path) -> None:
+    (tmp_path / "index.html").write_text(PAGE, encoding="utf-8")
+    get = "const a = document.createElement('a'); a.download = 'x.csv'; a.href = URL.createObjectURL(new Blob(['1'])); a.click();"
+    code = f"""
+test('downloads and does not look', async ({{ page }}) => {{
+  await page.evaluate(() => {{ {get} }}); await page.waitForTimeout(1000); }});
+test('waits for a file that never comes', async ({{ page }}) => {{
+  await page.waitForEvent('download'); }});
+"""
+    (result,) = run(tmp_path, {"url": "index.html", "code": code})
+    assert "1 of 2 page tests passed" in result.content, result.content

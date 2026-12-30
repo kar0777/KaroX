@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import codecs
 import contextlib
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -244,6 +245,12 @@ class JobKillTool:
             # runs and holds the output: that one is still stopped below.
             return ToolResult(f"Job {job.id} already finished ({job.status}).")
         job.killed_by_model = True
+        orphans = sys.platform == "win32" and job.run.returncode is not None
         await job.run.kill()
         await asyncio.sleep(0)
+        if orphans:  # Windows does not say whose children they were
+            return ToolResult(
+                f"Job {job.id}: its shell had ended before; a process it left behind may still "
+                "run. Find it (Get-Process, netstat -ano) and stop it by its id."
+            )
         return ToolResult(f"Job {job.id} stopped.")

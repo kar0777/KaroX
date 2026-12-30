@@ -18,6 +18,7 @@ from karox6.providers.base import (
     ModelRequest,
     ModelResponse,
     ProviderError,
+    empty_reply,
     is_empty,
     portable_calls,
 )
@@ -293,5 +294,5 @@ class GeminiProvider(StreamProvider):
             extra={"gemini_text_signature": signature} if signature else {},
         )
         if is_empty(msg) and normalized not in ("length", "content_filter"):
-            raise ProviderError("empty_response", "the model returned no text and no tool calls")
+            raise empty_reply(usage)
         return ModelResponse(msg, usage, normalized, model)

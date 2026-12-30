@@ -25,6 +25,7 @@ from karox6.providers.base import (
     ModelResponse,
     ProviderError,
     StreamStalled,
+    empty_reply,
     is_empty,
     json_post,
     network_error,
@@ -82,9 +83,12 @@ _QUIRKS = (
     ("no_stream_options", "stream_options"),
     ("no_reasoning_effort", "reasoning_effort"),
     ("no_reasoning_content", "reasoning_content"),  # on the messages of the history
+    ("no_reasoning_text", "reasoning_text"),
     ("no_thinking", "thinking"),
     ("no_reasoning", "reasoning"),
 )
+# The server gave up in the middle (vLLM, SGLang, OpenRouter, DeepSeek): a call may be cut.
+_BROKEN_OFF = ("abort", "error", "insufficient_system_resource")
 _REFUSAL_WORDS = (
     "unsupported",
     "not supported",
@@ -175,6 +179,8 @@ class OpenAIChatProvider:
         if request.system:
             messages.append({"role": "system", "content": request.system})
         refused = {"reasoning_content"} if "no_reasoning_content" in self.quirks else set()
+        if "no_reasoning_text" in self.quirks:
+            refused.add("reasoning_text")
         if "no_reasoning" in self.quirks and not _openrouter_api(self.base_url):
             refused.add("reasoning")  # (on OpenRouter that is the effort parameter)
         limit = 40 if _host_is(self.base_url, "openai.com") else 1000
@@ -312,6 +318,8 @@ class OpenAIChatProvider:
     @staticmethod
     def _finished(acc: _Accumulator, body: dict[str, Any], request: ModelRequest) -> ModelResponse:
         response = acc.result()
+        if acc.finish_reason in _BROKEN_OFF:
+            raise ProviderError("server", f"the server broke the reply off ({acc.finish_reason})")
         stopped = response.finish_reason == "stop" and not response.message.tool_calls
         if request.tools and stopped and not acc.refused:
             # A host that did not parse the model's call markup sends it as text; taken as
@@ -331,7 +339,7 @@ class OpenAIChatProvider:
             "length",
             "content_filter",
         ):
-            raise ProviderError("empty_response", "the model returned no text and no tool calls")
+            raise empty_reply(response.usage)
         return response
 
 
@@ -467,6 +475,8 @@ class _Accumulator:
             self.usage_seen = True
             self._usage(chunk["usage"])
         for choice in chunk.get("choices") or []:
+            if choice.get("index"):
+                continue  # another version of the reply (n=2), not more of it
             delta = choice.get("delta") or {}
             text, thoughts = _texts(delta)
             self.refused = self.refused or bool(delta.get("refusal"))

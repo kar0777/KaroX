@@ -705,3 +705,50 @@ def test_a_refusal_that_quotes_a_call_runs_nothing(stream):
     response = run_response(given, stream=stream, req=request)[0]
     assert response.message.tool_calls == []
     assert response.message.content == said
+
+
+def test_a_second_version_of_the_reply_is_left_out():
+    def said(index, name):
+        call = {"index": 0, "id": name, "function": {"name": name, "arguments": "{}"}}
+        return {"choices": [{"index": index, "delta": {"content": name, "tool_calls": [call]}}]}
+
+    body = sse(said(0, "one"), said(1, "two"), chunk({}, "tool_calls"))
+    message = run_response(body)[0].message
+    assert (message.content, [c.name for c in message.tool_calls]) == ("one", ["one"])
+
+
+def test_a_reply_the_server_broke_off_is_asked_for_again():
+    call = {"index": 0, "id": "c", "function": {"name": "write", "arguments": "{}"}}
+    with pytest.raises(ProviderError) as caught:
+        run_response(sse(chunk({"tool_calls": [call]}, "abort")))
+    assert caught.value.code in RETRYABLE
+
+
+def test_an_empty_reply_tells_what_it_cost():
+    usage = {"prompt_tokens": 5, "completion_tokens": 7}
+    body = sse(chunk({"reasoning_content": "hm"}, "stop"), {"choices": [], "usage": usage})
+    with pytest.raises(ProviderError) as caught:
+        run_response(body)
+    assert caught.value.usage.output_tokens == 7
+
+
+def test_a_refused_reasoning_text_is_not_sent_again():
+    def handler(http_request):
+        body = json.loads(http_request.content)
+        if any("reasoning_text" in m for m in body["messages"]):
+            return httpx.Response(400, text="Unknown parameter: messages[1].reasoning_text")
+        return httpx.Response(200, text=sse(chunk({"content": "ok"}, "stop")))
+
+    async def go():
+        provider = OpenAIChatProvider("https://example.test")
+        provider._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        thought = Message(
+            "assistant", "a", reasoning="t", extra={"reasoning_field": "reasoning_text"}
+        )
+        history = [Message("user", "1"), thought, Message("user", "2")]
+        try:
+            return await provider.complete(ModelRequest("m", "s", history))
+        finally:
+            await provider.aclose()
+
+    assert asyncio.run(go()).message.content == "ok"

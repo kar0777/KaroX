@@ -1316,3 +1316,80 @@ def test_a_checkpoint_after_an_overflow_is_asked_for_from_a_user_message(tmp_pat
     assert len(asked) < len(history)
     assert asked[0].role == "user"
     assert not any("left out" in m.content for m in session.messages)
+
+
+def test_calls_of_a_filtered_reply_are_not_run(tmp_path):
+    turn = Turn(
+        calls=[("write", {"file_path": "a", "content": "b"})], finish_reason="content_filter"
+    )
+    session = Session(config(tmp_path), ScriptedProvider([turn]))
+    assert finish(run(session)).status == "error"
+    assert not (tmp_path / "a").exists()
+    assert len(results(session)) == 1  # the call has its answer: the chat can go on
+
+
+def test_an_empty_reply_is_counted(tmp_path):
+    class Empty:
+        name = "empty"
+
+        async def complete(self, request, on_delta=None):
+            raise ProviderError("empty_response", "nothing", usage=Usage(10, output_tokens=20))
+
+    cfg = config(tmp_path, retry=RetryPolicy(max_retries=1))
+    session = Session(cfg, Empty())
+    run(session)
+    assert session.usage.requests >= 2
+    assert session.usage.output_tokens == 20 * session.usage.requests
+
+
+def test_an_id_used_twice_gets_both_results(tmp_path):
+    session = Session(config(tmp_path), ScriptedProvider([]))
+    calls = [ToolCall(id="c", name="bash", arguments="{}") for _ in range(2)]
+    session._append(Message("assistant", "", tool_calls=calls))
+    session._append(Message("tool", "ran", tool_call_id="c", name="bash"))
+    session._close_dangling_calls()
+    session._close_dangling_calls()
+    assert len(results(session)) == 2
+
+
+def test_a_run_stopped_in_a_hook_keeps_what_the_tool_did(tmp_path):
+    session = Session(
+        config(tmp_path),
+        ScriptedProvider([Turn(calls=[("write", {"file_path": "a", "content": "b"})])]),
+    )
+    in_hook = asyncio.Event()
+
+    async def slow_hook(*_args):
+        in_hook.set()
+        await asyncio.sleep(60)
+
+    session._post_tool_hook = slow_hook
+
+    async def go():
+        async def collect():
+            async for _event in session.run("task"):
+                pass
+
+        task = asyncio.create_task(collect())
+        await asyncio.wait_for(in_hook.wait(), 20)
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    asyncio.run(go())
+    assert (tmp_path / "a").read_text() == "b"
+    assert "Created" in results(session)[0].content or "Wrote" in results(session)[0].content
+
+
+def test_the_end_of_a_run_closes_what_its_tools_opened(tmp_path):
+    closed = []
+
+    class Holder(RecordingTool):
+        async def close(self):
+            closed.append(1)
+
+    tool = Holder.__new__(Holder)
+    tool.name, tool.read_only = "holder", True
+    tool.description, tool.parameters = "", {"type": "object", "properties": {}}
+    run(Session(config(tmp_path), ScriptedProvider([Turn(text="x")]), extra_tools=[tool]))
+    assert closed == [1]

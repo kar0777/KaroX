@@ -92,6 +92,7 @@ if TYPE_CHECKING:
     from karox6.splash import Splash
 
 MAX_LOGICAL_LINES = 20_000
+TYPING_PAUSE_S = 1.0  # without a key before a question takes the keyboard
 _TRIM_BATCH = 2_000
 _WHEEL_LINES = 3
 _TAB = 4
@@ -1351,7 +1352,9 @@ class FullScreenTui:
             completer=active_completer,
             complete_while_typing=True,
             multiline=True,
+            on_text_changed=self._typed,
         )
+        self._typed_at = 0.0
         self._answer_buffer = Buffer(name="karox_answer", multiline=False)
         self._secret_buffer = Buffer(name="karox_secret", multiline=False)
         self._pick_buffer = Buffer(
@@ -1731,7 +1734,13 @@ class FullScreenTui:
             if self._read_future is fut:
                 self._read_future = None
 
+    def _typed(self, _buffer: Buffer) -> None:
+        self._typed_at = time.monotonic()
+
     async def read_answer(self, prompt: str) -> str:
+        # Someone is in the middle of a word: its last letters and Enter are no answer.
+        while self._input_buffer.text and time.monotonic() - self._typed_at < TYPING_PAUSE_S:
+            await asyncio.sleep(0.05)
         self._question_prompt = prompt.lstrip() or "> "
         return await self._read_modal("question", self._answer_buffer)
 

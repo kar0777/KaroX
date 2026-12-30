@@ -1110,6 +1110,11 @@ async def _finish(work: Any) -> None:
         raise cancelled
 
 
+def _usual(file: Path) -> bool:
+    """Would pytest find ``file`` by itself when it is given the directory?"""
+    return file.suffix != ".py" or _TEST_FILE.fullmatch(file.name) is not None
+
+
 def _merged(new: list[str], related: list[str], cwd: Path) -> list[str]:
     """All targets once: a test named twice (its id and its directory) would run twice."""
 
@@ -1128,7 +1133,7 @@ def _merged(new: list[str], related: list[str], cwd: Path) -> list[str]:
             if file == wide:
                 if not inner or rest == inner or rest.startswith((f"{inner}::", f"{inner}[")):
                     break
-            elif not inner and wide in file.parents:
+            elif not inner and wide in file.parents and _usual(file):
                 break
         else:
             out.append(target)

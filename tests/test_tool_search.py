@@ -400,3 +400,11 @@ def test_context_reads_past_the_rest_of_a_large_file(ctx, backend, monkeypatch):
     assert shown[-1].startswith("Line 12- line")
     assert "\r" not in found
     assert backend == "python" or read == []
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes here")
+def test_a_named_pipe_is_not_waited_for(ctx, monkeypatch):
+    monkeypatch.setenv("KAROX_NO_RG", "1")
+    os.mkfifo(ctx.workspace / "pipe")
+    (ctx.workspace / "a.txt").write_text("needle\n")
+    assert "a.txt" in call(GrepTool(), ctx, pattern="needle").content

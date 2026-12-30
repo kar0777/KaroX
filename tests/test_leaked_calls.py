@@ -121,3 +121,10 @@ def test_calls_of_two_turns_have_different_ids():
     text = '<tool_call>{"name": "read", "arguments": {}}</tool_call>'
     first, second = (recover_leaked_calls(text, ["read"])[1][0].id for _ in range(2))
     assert first != second
+
+
+def test_an_example_in_code_is_no_call():
+    call = '<tool_call>{"name":"write","arguments":{"file_path":"a","content":"b"}}</tool_call>'
+    for text in (f"So:\n```xml\n{call}\n```\nThat is it.", f"Write `{call}` there."):
+        assert recover_leaked_calls(text, ["write"]) is None
+    assert recover_leaked_calls(f"```\nx\n```\n{call}", ["write"]) is not None

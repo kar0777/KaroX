@@ -49,6 +49,8 @@ def recover_leaked_calls(text: str, tool_names: Iterable[str]) -> tuple[str, lis
         if found is None:
             continue
         start, raw = found
+        if _in_code(text[:start]):
+            return None  # an example the model shows
         batch = secrets.token_hex(4)  # the ids stay unique across turns
         calls = [
             ToolCall(id=f"call_leaked_{batch}_{n}", name=name, arguments=json.dumps(args))
@@ -58,6 +60,12 @@ def recover_leaked_calls(text: str, tool_names: Iterable[str]) -> tuple[str, lis
         if calls:
             return text[:start].rstrip(), calls
     return None
+
+
+def _in_code(before: str) -> bool:
+    """Does text after ``before`` stand in a fenced block or in backticks?"""
+    fences = sum(line.lstrip().startswith(("```", "~~~")) for line in before.split("\n"))
+    return fences % 2 == 1 or before.rpartition("\n")[2].count("`") % 2 == 1
 
 
 def _value(raw: str, is_string: bool) -> Any:

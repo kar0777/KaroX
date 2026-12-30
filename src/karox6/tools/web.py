@@ -912,7 +912,9 @@ class BrowserTool:
                         await chrome.settle(tab, budget=1.0)
                         return await self._page(tab, f"{wanted!r} is on the page.")
                 await asyncio.sleep(0.2)
-            return await self._page(tab, f"{wanted!r} did not appear within {limit:g}s.")
+            page = await self._page(tab, f"{wanted!r} did not appear within {limit:g}s.")
+            page.is_error = True  # what was to follow it must not run
+            return page
         await asyncio.sleep(min(max(ms, 0), 30_000) / 1000)
         await chrome.settle(tab, budget=2.0)
         return await self._page(tab, f"Waited {ms} ms.")
@@ -1180,13 +1182,18 @@ def _int(args: dict[str, Any], key: str, default: int) -> int:
 
 # Nothing focused is the body: its text is the whole page, not what a key acts on.
 _FOCUSED = """(() => {
-  const el = document.activeElement;
+  let el = document.activeElement;
+  while (el && el.contentDocument) el = el.contentDocument.activeElement;
+  if (el && el.tagName === 'IFRAME') return 'frame ' + el.src;
+  if (el && el === el.ownerDocument.body) return '';
   return el && el !== document.body && el !== document.documentElement
     ? window.__karox.describe(el) : '';
 })()"""
 
 _SUBMITTER = """(() => {
-  const el = document.activeElement, form = el && el.form;
+  let el = document.activeElement;
+  while (el && el.contentDocument) el = el.contentDocument.activeElement;
+  const form = el && el.form;
   if (!form) return '';
   const button = form.querySelector(
     'button:not([type]), button[type=submit], input[type=submit], input[type=image]');

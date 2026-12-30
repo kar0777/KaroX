@@ -995,3 +995,28 @@ def test_scripts_run_the_way_models_write_them(monkeypatch, tmp_path):
         assert not bracketed.is_error, bracketed.content
 
     _call_browser(tmp_path, go)
+
+
+def test_a_failed_wait_ends_the_steps_and_a_frame_hides_no_payment(monkeypatch, tmp_path):
+    monkeypatch.delenv("KAROX_BROWSER", raising=False)
+    (tmp_path / "shop.html").write_text(
+        "<title>Shop</title><p id=out>-</p><button onclick=\"out.textContent='gone'\">Go</button>"
+        '<iframe srcdoc="<button id=b onclick=&quot;this.textContent=1&quot;>Buy now</button>">'
+        "</iframe>",
+        encoding="utf-8",
+    )
+
+    async def go(call: Any) -> None:
+        await call(action="open", url="shop.html")
+        steps = [{"action": "wait", "text": "Thanks", "ms": 200}, {"action": "click", "name": "Go"}]
+        waited = await call(action="steps", steps=steps)
+        assert waited.is_error
+        assert "not done" in waited.content
+        await call(action="js", code="document.querySelector('iframe').contentWindow.b.focus()")
+        pressed = await call(action="press", key="Enter")
+        assert not pressed.is_error
+        assert [a.rule for a in asked][-1] == "browser-payment"
+
+    ctx, asked = _context(tmp_path)
+    monkeypatch.setitem(globals(), "_context", lambda _workspace: (ctx, asked))
+    _call_browser(tmp_path, go)

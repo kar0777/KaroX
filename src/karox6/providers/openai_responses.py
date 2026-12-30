@@ -15,6 +15,7 @@ from karox6.providers.base import (
     ModelRequest,
     ModelResponse,
     ProviderError,
+    empty_reply,
     is_empty,
     portable_calls,
 )
@@ -200,7 +201,7 @@ class OpenAIResponsesProvider(StreamProvider):
             extra={"responses_reasoning": reasoning} if reasoning else {},
         )
         if is_empty(msg) and finish not in ("length", "content_filter"):
-            raise ProviderError("empty_response", "the model returned no text and no tool calls")
+            raise empty_reply(usage)
         if calls and finish == "stop":
             finish = "tool_calls"
         return ModelResponse(msg, usage, finish, model)

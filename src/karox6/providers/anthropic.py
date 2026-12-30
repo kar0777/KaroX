@@ -16,6 +16,7 @@ from karox6.providers.base import (
     ModelRequest,
     ModelResponse,
     ProviderError,
+    empty_reply,
     is_empty,
     json_post,
     portable_calls,
@@ -355,5 +356,5 @@ class AnthropicProvider(StreamProvider):
             extra={"anthropic_thinking": thinking} if thinking else {},
         )
         if is_empty(message) and finish not in ("length", "content_filter"):
-            raise ProviderError("empty_response", "the model returned no text and no tool calls")
+            raise empty_reply(usage)
         return ModelResponse(message, usage, finish, model)

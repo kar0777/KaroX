@@ -242,8 +242,8 @@ def mcp_report(
             return f"{server}: not connected ({_plain_text(reason or 'unknown reason')})\n"
         lines = [paint("bold", f"{server}") + f"  {len(handle.tools)} tools"]
         for spec in handle.tools:
-            about = " ".join(str(spec.get("description") or "").split())
-            name = tool_name(server, str(spec.get("name")))
+            about = _plain_text(" ".join(str(spec.get("description") or "").split()))
+            name = _plain_text(tool_name(server, str(spec.get("name"))))
             lines.append(f"  {paint('cyan', name)}  {paint('dim', clip_cells(about, 100))}")
         return "\n".join(lines) + "\n"
     lines = [paint("bold", "MCP servers") + paint("dim", f"  ({state.path})")]
