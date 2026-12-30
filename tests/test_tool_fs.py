@@ -620,14 +620,14 @@ def test_half_an_emoji_keeps_the_encoding_of_the_file(ctx):
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes here")
 def test_a_named_pipe_is_not_waited_for(ctx):
-    from karox6.tools.patch import ApplyPatchTool
+    from karox6.tools.apply_patch import ApplyPatchTool
 
     os.mkfifo(ctx.workspace / "file")
     patch = "*** Begin Patch\n*** Update File: file\n@@\n-a\n+b\n*** End Patch"
     results = [
         edit(ctx, "a", "b"),
         call(WriteTool(), ctx, file_path="file", content="x"),
-        call(ApplyPatchTool(), ctx, patch=patch),
+        call(ApplyPatchTool(), ctx, input=patch),
     ]
     assert all(r.is_error and "regular file" in r.content for r in results)
 
