@@ -96,6 +96,12 @@
 - `browser`: a space or Enter typed without naming a field asks first when a frame of another site has the focus, as pressing Enter did.
 - A call shown as an example in a code block is not run when a real call left in the text (DeepSeek's markup) stands before it.
 - `/bridge stop` still says when the public route could not be removed; a second try for a checkpoint is not paid for once `--max-cost` is reached.
+- `/undo` never deletes through a link to a folder: a turn that had replaced such a link by a folder cost files outside the project (macOS, Linux).
+- A question comes before `rm -r` outside the project without `-f` too, and before commands piped or handed into a shell (`echo '...' | bash`).
+- A full disk no longer empties the file being written; a patch that needs a folder where a file stands is refused before anything is changed.
+- The list of changed files also names a file that was changed or new before the session and was restored or deleted in it.
+- A `SessionStart` hook that answers `{"continue": false}` ends the run. A command that restores files after its tests is no longer cut before the tests.
+- An edit whose text occurs very often in a large file is refused at once instead of after minutes.
 
 ## [6.0.0b10] - 2026-12-27
 

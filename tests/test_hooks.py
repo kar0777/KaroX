@@ -473,3 +473,14 @@ def test_questions_of_one_run_are_numbered_through(tmp_path):
     for _ in range(2):
         asked = [e.request_id for e in _run(session, "go") if isinstance(e, ev.ApprovalRequested)]
         assert asked == ["approval-1", "approval-2"]
+
+
+def test_a_session_start_hook_can_end_the_run(tmp_path):
+    answer = json.dumps({"continue": False, "stopReason": "Access denied"})
+    command = _script(tmp_path / "h", "start.py", f"print({answer!r})\n")
+    _hooks_file(tmp_path / "home", {"SessionStart": _one(command)})
+    session, provider = _session(tmp_path, [Turn(text="hi")])
+    for _ in range(2):  # and the next message does not slip through
+        end = _run(session, "hello")[-1]
+        assert "Access denied" in end.reason
+    assert provider.requests == []

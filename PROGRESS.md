@@ -2962,6 +2962,9 @@ Asked for: a leap that costs nothing. Looked at first: what KaroX loses in long 
 - Reviews six (install, update, uninstall, setup, long conversations: 15 remarks, 14 repaired in d22bd95) and seven (those repairs: 12 remarks, 10 repaired in the commit after it). The worst: an uninstall that could delete another
   folder, and a saved key sent to a second server of the same name. Left: `--base-url` or `KAROX_BASE_URL` with another address still uses the saved key, as an own proxy needs it; a file changed before the run and again by a
   shell command is not listed when more than 2,000 files were changed before the run; an install stopped half-way can leave KaroX missing until the installer is run again.
+- Review eight (the tools, undo, hooks as a whole: 14 remarks, 10 repaired). The worst: `/undo` deleted a file outside the project through a link that it had just put back (seen on Linux in the old code). Left: a related test
+  that fails only after another one is named as "passed on its own" and does not stop the verdict; a background process that outlives its shell is reported with the shell's exit code; without ripgrep a search pattern
+  that backtracks badly holds the tool up; a git filter that hangs holds up the snapshot at the start.
 - Situations (71 now) with dev27: none failed on Linux, Windows and macOS, `/undo` without git in containers; b10 fails 21, 24 and 20.
 - Random games with the interface found a click on suggestions that had just closed: prompt_toolkit raised, and the chat stopped at "Press ENTER to continue". Repaired; 960 games afterwards are clean.
 - Corrected: the Linux suite noted as passed on 17a4db1 had one failing test (a wrong import in the test itself, which only runs where named pipes exist). "ok" in that log only says that the packages are there.

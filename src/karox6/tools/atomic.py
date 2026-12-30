@@ -8,6 +8,7 @@ temporary file next to the target, which then replaces it in one step.
 from __future__ import annotations
 
 import contextlib
+import errno
 import os
 import shutil
 import sys
@@ -51,7 +52,9 @@ def write_atomic(path: Path, data: bytes) -> None:
             return
     try:
         fd, tmp_name = tempfile.mkstemp(prefix=".karox-", suffix=".tmp", dir=target.parent)
-    except OSError:
+    except OSError as exc:
+        if exc.errno in (errno.ENOSPC, errno.EDQUOT):
+            raise  # writing in place would empty the file first and then fail as well
         # The directory forbids new files: write in place, as before.
         target.write_bytes(data)
         return

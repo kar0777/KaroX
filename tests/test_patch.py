@@ -196,3 +196,24 @@ def test_deleting_or_moving_a_link_leaves_its_target(tmp_path: Path) -> None:
     assert not (tmp_path / "two.txt").is_symlink()
     assert (tmp_path / "moved.txt").read_text() == "b\n"
     assert (tmp_path / "real.txt").read_text() == "c\n"  # an edit goes through the link
+
+
+@pytest.mark.parametrize(
+    "ops",
+    [
+        "*** Add File: new\n+x\n*** Add File: new/child.txt\n+y",
+        "*** Add File: kept.txt/child.txt\n+y",
+    ],
+)
+def test_a_file_where_a_folder_has_to_be_is_refused_before_anything(tmp_path, ops):
+    (tmp_path / "old.txt").write_text("old\n")
+    (tmp_path / "kept.txt").write_text("kept\n")
+    with pytest.raises(PatchError, match="Not a folder"):
+        apply_patch(patch(f"*** Delete File: old.txt\n{ops}"), tmp_path)
+    assert (tmp_path / "old.txt").exists()
+
+
+def test_a_file_may_become_a_folder(tmp_path):
+    (tmp_path / "a").write_text("x\n")
+    apply_patch(patch("*** Delete File: a\n*** Add File: a/b.txt\n+y"), tmp_path)
+    assert (tmp_path / "a" / "b.txt").read_text() == "y\n"

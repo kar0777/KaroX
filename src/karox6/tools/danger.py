@@ -293,6 +293,9 @@ def _flags(args: list[str]) -> tuple[bool, bool]:
     return recursive, force
 
 
+_SAYS = {"echo", "printf", "write-output"}
+
+
 class _Checker:
     def __init__(self, cwd: Path, workspace: Path, home: Path) -> None:
         self.cwd = str(cwd).replace("\\", "/")
@@ -426,21 +429,28 @@ class _Checker:
                 args = args[index:]
             return (
                 self.simple(
-                    args, shell, cwd, depth + 1, [], outputs=outputs, herestrings=herestrings
+                    args,
+                    shell,
+                    cwd,
+                    depth + 1,
+                    [] if name == "xargs" else producer,
+                    outputs=outputs,
+                    herestrings=herestrings,
                 )
                 if depth < 8
                 else None
             )
         if name in {"bash", "sh", "zsh", "dash", "ksh", "pwsh", "powershell", "cmd"}:
+            inner_shell = (
+                "pwsh" if name in {"pwsh", "powershell"} else "cmd" if name == "cmd" else "bash"
+            )
+            if all(arg.startswith(("-", "/")) for arg in args[1:]):  # it reads its commands
+                said = producer[1:] if producer and _basename(producer[0]) in _SAYS else []
+                for text in (*said, " ".join(said), *herestrings):
+                    if found := self.scan(text, inner_shell, cwd, depth + 1):
+                        return found
             for i, arg in enumerate(args[1:], 1):
                 if arg.lower() in {"-c", "-lc", "-command", "/c"} and i + 1 < len(args):
-                    inner_shell = (
-                        "pwsh"
-                        if name in {"pwsh", "powershell"}
-                        else "cmd"
-                        if name == "cmd"
-                        else "bash"
-                    )
                     found = self.scan(" ".join(args[i + 1 :]), inner_shell, cwd, depth + 1)
                     if found:
                         return found
@@ -477,7 +487,7 @@ class _Checker:
                 path = _path(target, cwd, self.home)
                 if path is not None and (recursive or force) and _git(target):
                     return _match("rm.git-metadata", target)
-                if not (recursive and force):
+                if not recursive:
                     continue
                 if path is None:
                     # An unset variable expands to nothing: `rm -rf $DIR/` deletes `/`.

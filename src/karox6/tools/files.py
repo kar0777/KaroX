@@ -120,6 +120,8 @@ class FileTracker:
                 for p in now & baseline
                 if self._was_written(p) or (p in self._dirty and self._state(p) != self._dirty[p])
             }
+            # One that is clean or gone now, but not as the session found it.
+            out |= {p for p in self._dirty.keys() - now if self._state(p) != self._dirty[p]}
             if self._in_git and head != self.start_head:
                 out |= self._ours(_git_committed(self.workspace, self.start_head, head))
         for raw in self._written:

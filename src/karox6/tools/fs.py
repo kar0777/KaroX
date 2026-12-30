@@ -556,12 +556,14 @@ def _same(a: str, b: str) -> int:
 
 def _match_lines(text: str, needle: str) -> list[int]:
     out: list[int] = []
-    start = 0
+    start, line, counted = 0, 1, 0
     while True:
         idx = text.find(needle, start)
         if idx < 0:
             return out
-        out.append(text.count("\n", 0, idx) + 1)
+        line += text.count("\n", counted, idx)
+        counted = idx
+        out.append(line)
         start = idx + 1
 
 

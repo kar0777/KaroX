@@ -30,7 +30,9 @@ FILES = 3  # this many test files are a broad run too
 ANSWERS = 2  # until the next final check; a model that insists has its reasons
 SHOWN = 160  # characters of the part that was not run
 _WRITES = re.compile(r"<<|\bsed\s+-\w*i|\bgit\s+(?:commit|add|checkout|apply)\b")
-_CLEANS = re.compile(r"\b(?:mv|cp|rm|ln|kill|pkill|docker|podman|systemctl|service)\b")
+_CLEANS = re.compile(
+    r"\b(?:mv|cp|rm|ln|kill|pkill|docker|podman|systemctl|service|git\s+(?:restore|stash|reset))\b"
+)
 _NOTHING_RAN = "[not run, nothing of this command]"
 _TEST_PATH = re.compile(
     r"(?:^|/)(?:tests?|testing)/|(?:^|/)(?:test_[^/]*|[^/]*_test|conftest)\.py$"

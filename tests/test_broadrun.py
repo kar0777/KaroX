@@ -375,3 +375,10 @@ def test_a_background_command_is_not_cut(ctx, repo, gate):  # noqa: F811
         return said.content
 
     assert "Started background job" in asyncio.run(start())
+
+
+def test_a_command_that_puts_a_file_back_afterwards_is_not_cut():
+    from karox6.tools import broadrun
+
+    for rest in ("git restore app.ini", "git stash pop", "mv a b"):
+        assert broadrun._CLEANS.search(f"cp t.ini app.ini; pytest tests; {rest}", 20)

@@ -700,3 +700,20 @@ def test_a_dirty_file_changed_by_a_command_is_reported(tmp_path: Path) -> None:
     assert tracker.changed_files() == []
     (ws / "app.py").write_text("and changed by a shell command\n", encoding="utf-8")
     assert tracker.changed_files() == ["app.py"]
+
+
+def test_a_file_dirty_at_the_start_and_then_removed_or_restored_counts(tmp_path: Path) -> None:
+    ws = tmp_path
+    git(ws, "init", "-q")
+    for name in ("a.py", "b.py"):
+        (ws / name).write_text("1\n", encoding="utf-8")
+    git(ws, "add", ".")
+    git(ws, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "base")
+    (ws / "a.py").write_text("22\n", encoding="utf-8")
+    (ws / "b.py").write_text("33\n", encoding="utf-8")
+    (ws / "notes.txt").write_text("n", encoding="utf-8")
+    tracker = FileTracker(ws)
+    assert tracker.changed_files() == []
+    (ws / "notes.txt").unlink()
+    git(ws, "checkout", "--", "a.py")
+    assert tracker.changed_files() == ["a.py", "notes.txt"]

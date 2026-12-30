@@ -481,3 +481,28 @@ def test_escaped_quotes_end_no_string() -> None:
 def test_git_bash_paths_on_windows(command: str, rule: str | None) -> None:
     result = check_command(command, home=Path("C:/Users/dev"), **WIN)
     assert (result and result.rule) == rule
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo 'rm -rf ../archive' | bash",
+        "printf 'rm -rf ../archive' | sudo sh",
+        "bash <<< 'rm -rf ../archive'",
+        "echo 'ls; rm -rf ../archive' | bash -s",
+        "rm -r ../archive",
+        "rm -R /home/other/data",
+    ],
+)
+def test_deletions_that_were_not_asked_about(command: str) -> None:
+    found = check_command(command, cwd=CWD, workspace=CWD, home=HOME)
+    assert found is not None
+    assert found.rule == "rm.recursive-force-outside-cwd"
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["echo 'ls -la' | bash", "echo 'rm -rf ../archive' | bash count.sh", "rm -r build ./dist"],
+)
+def test_harmless_neighbours_of_them(command: str) -> None:
+    assert check_command(command, cwd=CWD, workspace=CWD, home=HOME) is None

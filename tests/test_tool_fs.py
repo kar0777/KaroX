@@ -1,6 +1,7 @@
 import asyncio
 import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -659,3 +660,28 @@ def test_a_change_during_a_read_is_noticed(ctx, monkeypatch):
     monkeypatch.undo()
     result = call(WriteTool(), ctx, file_path="file", content="stale\n")
     assert "changed on disk" in result.content
+
+
+def test_a_full_disk_does_not_empty_the_file(tmp_path, monkeypatch):
+    import errno
+
+    from karox6.tools import atomic
+
+    def full(*_args, **_kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    path = tmp_path / "a.txt"
+    path.write_text("old")
+    monkeypatch.setattr(atomic.tempfile, "mkstemp", full)
+    with pytest.raises(OSError, match="No space"):
+        atomic.write_atomic(path, b"new")
+    assert path.read_text() == "old"
+
+
+def test_lines_of_many_matches_are_counted_in_one_pass():
+    from karox6.tools.fs import _match_lines
+
+    assert _match_lines("0\n00\n\n0", "0") == [1, 2, 2, 4]
+    began = time.monotonic()
+    assert len(_match_lines("0,1\n" * 200_000, "0")) == 200_000
+    assert time.monotonic() - began < 5

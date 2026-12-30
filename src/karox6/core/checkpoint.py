@@ -145,6 +145,8 @@ class Checkpoints:
             )
         for rel in remove:
             path = self.workspace / rel
+            if any(part.is_symlink() for part in path.parents if self.workspace in part.parents):
+                continue  # its folder was a link before: the file went with the folder
             with contextlib.suppress(OSError):
                 path.unlink()
             self._drop_empty_parents(path.parent)

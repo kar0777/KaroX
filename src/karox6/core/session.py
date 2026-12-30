@@ -1269,6 +1269,11 @@ class Session:
                 source = "resume" if self.resumed else "startup"
                 outcome = await self.hooks.run("SessionStart", {"source": source}, match=source)
                 self._hook_warnings(outcome, emit)
+                if outcome.halt:
+                    self._session_started = False  # it is asked again with the next message
+                    reason = outcome.reason or "(no reason given)"
+                    emit(ev.Notice(kind="hook", text=f"a SessionStart hook blocked it: {reason}"))
+                    return f"blocked by a hook: {reason}", prompt
                 self._start_context = list(outcome.context)
         context = list(self._start_context)  # kept until a prompt gets through
         if self.hooks.has("UserPromptSubmit"):
