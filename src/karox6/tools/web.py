@@ -1006,7 +1006,8 @@ class BrowserTool:
                 submitter = await self.chrome.call(tab, _SUBMITTER) or ""
                 if _PAYMENT.search(submitter):
                     what = submitter
-        if not _PAYMENT.search(what):
+        closed = action.startswith("press ") and what.startswith("frame ")
+        if not _PAYMENT.search(what) and not closed:  # another site's frame: nobody can tell
             return None
         host = urlsplit(tab.url).hostname or tab.url
         hit = "" if what in action else f" ({what[:120]})"

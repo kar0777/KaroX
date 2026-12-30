@@ -86,6 +86,7 @@
 - Empty replies count towards the tokens and `--max-cost`, and a subagent gets what is left of `--max-cost` (it had no limit).
 - `browser`: a wait for a text that never comes ends the list of steps, Enter on a payment button inside a frame asks first, a file downloaded in one page test is not given to the next. `desktop`: a click by position presses what is there now.
 - `final_check` runs a test file that was named although pytest would not find it in its folder by itself. `job_kill` on Windows says when a process may be left.
+- Sign-in to MCP servers and other secrets: a token goes only over https (or to this computer), also one that was saved before; a client description that was withdrawn no longer counts.
 
 ## [6.0.0b10] - 2026-12-27
 

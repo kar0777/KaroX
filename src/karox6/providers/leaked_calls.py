@@ -49,8 +49,6 @@ def recover_leaked_calls(text: str, tool_names: Iterable[str]) -> tuple[str, lis
         if found is None:
             continue
         start, raw = found
-        if _in_code(text[:start]):
-            return None  # an example the model shows
         batch = secrets.token_hex(4)  # the ids stay unique across turns
         calls = [
             ToolCall(id=f"call_leaked_{batch}_{n}", name=name, arguments=json.dumps(args))
@@ -79,8 +77,8 @@ def _value(raw: str, is_string: bool) -> Any:
 
 def _dsml(text: str) -> tuple[int, list[tuple[str, dict[str, Any]]]] | None:
     first = _DSML_TAG.search(text)
-    if first is None:
-        return None
+    if first is None or _in_code(text[: first.start()]):
+        return None  # none, or an example the model shows
     calls: list[tuple[str, dict[str, Any]]] = []
     invokes = list(_DSML_INVOKE.finditer(text))
     for i, inv in enumerate(invokes):
@@ -100,7 +98,9 @@ def _dsml(text: str) -> tuple[int, list[tuple[str, dict[str, Any]]]] | None:
 
 
 def _deepseek_tokens(text: str) -> tuple[int, list[tuple[str, dict[str, Any]]]] | None:
-    matches = list(_DS_CALL.finditer(text))
+    matches = [
+        m for m in _DS_CALL.finditer(text) if not _in_code(_DS_CALL.sub("", text[: m.start()]))
+    ]
     if not matches:
         return None
     calls: list[tuple[str, dict[str, Any]]] = []
@@ -124,7 +124,9 @@ def _deepseek_tokens(text: str) -> tuple[int, list[tuple[str, dict[str, Any]]]] 
 
 
 def _xml_tool_call(text: str) -> tuple[int, list[tuple[str, dict[str, Any]]]] | None:
-    matches = list(_XML_CALL.finditer(text))
+    matches = [
+        m for m in _XML_CALL.finditer(text) if not _in_code(_XML_CALL.sub("", text[: m.start()]))
+    ]
     if not matches:
         return None
     calls: list[tuple[str, dict[str, Any]]] = []

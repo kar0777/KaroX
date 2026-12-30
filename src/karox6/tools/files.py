@@ -53,9 +53,11 @@ class FileTracker:
     def _key(path: Path) -> str:
         return os.path.normcase(str(path))
 
-    def observe(self, path: Path) -> None:
+    def observe(self, path: Path, st: os.stat_result | None = None) -> None:
+        """``path`` is known as it is now, or as it was at ``st`` (taken before a read:
+        a change during the read is then noticed)."""
         try:
-            st = path.stat()
+            st = st or path.stat()
         except OSError:
             self._seen.pop(self._key(path), None)
             return

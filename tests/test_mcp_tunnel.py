@@ -473,4 +473,9 @@ def test_a_route_that_could_not_be_removed_is_told() -> None:
         broken.append(failing)
         assert "may still be there" in str(tunnel.stop())
     broken.clear()
-    assert open_tailscale(8765, exe="ts", run=fake).stop() is None
+    tunnel = open_tailscale(8765, exe="ts", run=fake)
+    assert tunnel.stop() is None
+    tunnel = open_tailscale(8765, exe="ts", run=fake)
+    port = next(iter(fake.serve["TCP"]))
+    fake.serve["Web"][f"{HOST}:{port}"]["Handlers"]["/mine"] = {"Proxy": "http://127.0.0.1:1"}
+    assert "may still be there" in str(tunnel.stop())  # `off` would remove /mine as well

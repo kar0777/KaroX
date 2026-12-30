@@ -331,7 +331,8 @@ class OpenAIChatProvider:
                 response.message.content, response.message.tool_calls = leaked
                 response.finish_reason = "tool_calls"
         cap = body.get("max_tokens") or body.get("max_completion_tokens")  # as sent
-        if cap and response.finish_reason != "length" and response.usage.output_tokens == cap:
+        cut = response.finish_reason in ("length", "content_filter")
+        if cap and not cut and response.usage.output_tokens == cap:
             # Some routers report tool_calls (or stop) for a reply cut at max_tokens; its
             # last call's arguments are then incomplete, so treat it as the cut it is.
             response.finish_reason = "length"

@@ -1,6 +1,7 @@
 import asyncio
 import os
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -640,3 +641,21 @@ def test_a_read_past_the_end_is_no_read(ctx):
     result = call(WriteTool(), ctx, file_path="file", content="stale\n")
     assert "changed on disk" in result.content
     assert path.read_text() == "one\nmine\n"
+
+
+def test_a_change_during_a_read_is_noticed(ctx, monkeypatch):
+    path = ctx.workspace / "file"
+    path.write_text("one\n")
+    real = Path.read_bytes
+
+    def slow(self):
+        data = real(self)
+        if self == path:
+            path.write_text("one\nmine\n")
+        return data
+
+    monkeypatch.setattr(Path, "read_bytes", slow)
+    read(ctx)
+    monkeypatch.undo()
+    result = call(WriteTool(), ctx, file_path="file", content="stale\n")
+    assert "changed on disk" in result.content

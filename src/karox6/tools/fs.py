@@ -216,7 +216,7 @@ def _read_file(
             ),
             0,
         )
-    ctx.files.observe(path)  # from here on the model sees the file as it is
+    ctx.files.observe(path, info)  # from here on the model sees the file as it is
     ctx.files.record_read(path)
     out: list[str] = []
     size = 0

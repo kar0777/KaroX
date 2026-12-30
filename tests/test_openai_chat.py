@@ -752,3 +752,11 @@ def test_a_refused_reasoning_text_is_not_sent_again():
             await provider.aclose()
 
     assert asyncio.run(go()).message.content == "ok"
+
+
+def test_a_filtered_reply_as_long_as_the_limit_is_still_filtered():
+    req = request()
+    req.max_output_tokens = 7
+    usage = {"prompt_tokens": 5, "completion_tokens": 7}
+    body = sse(chunk({"content": "x"}, "content_filter"), {"choices": [], "usage": usage})
+    assert run_response(body, req=req)[0].finish_reason == "content_filter"

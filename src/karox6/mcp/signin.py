@@ -79,7 +79,7 @@ class SignedIn(httpx.Auth):
         self, request: httpx.Request
     ) -> AsyncGenerator[httpx.Request, httpx.Response]:
         grant = load_grant(self.home, self.url)
-        if grant is None:
+        if grant is None or not _safe(self.url):
             yield request
             return
         if 0 < grant.get("expires", 0) < time.time() + EARLY_S:

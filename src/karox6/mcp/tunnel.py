@@ -206,9 +206,10 @@ def open_tailscale(
                 if isinstance(routes, dict) and routes.get(at) == {"Proxy": to}:
                     with contextlib.suppress(TunnelError):
                         run([exe, kind, f"--https={port}", f"--set-path={at}", to, "off"], 30)
-            mine = present(now) and (path != "/" or len(routes) == 1)
-            if not mine:
+            if not present(now):
                 return None
+            if path == "/" and len(routes) != 1:  # `off` would take the other routes too
+                return left
             off = [exe, kind, f"--https={port}", f"--set-path={path}", target, "off"]
             try:
                 return left if run(off, 30)[0] != 0 else None

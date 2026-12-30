@@ -120,10 +120,13 @@ class OAuth:
     def respond(self, method: str, target: str, headers: dict[str, str], body: bytes) -> Response:
         found = None
         asked = parse_qs(urlsplit(target).query).get("client_id", [""])[0]
-        if asked.startswith("https://") and method == "GET" and "/oauth/authorize" in target:
+        fetch = asked.startswith("https://") and method == "GET" and "/oauth/authorize" in target
+        if fetch:
             # Outside the lock: a slow address of a stranger must not hold up everybody else.
             found = _fetch_client_metadata(asked)
         with self._lock:
+            if fetch:  # what it said before may have been withdrawn
+                self._fetched.pop(asked, None)
             if found is not None:
                 self._fetched = {**dict(list(self._fetched.items())[-20:]), asked: found}
             return self._respond(method, target, headers, body)

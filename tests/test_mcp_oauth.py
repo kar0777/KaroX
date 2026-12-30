@@ -384,3 +384,15 @@ def test_a_long_command_to_be_approved_shows_its_end():
     cut = shown("echo " + "x" * 90_000 + "; rm -rf ~")
     assert cut.endswith("; rm -rf ~")
     assert "CHARACTERS NOT SHOWN" in cut
+
+
+def test_a_withdrawn_client_description_is_forgotten(tmp_path, monkeypatch):
+    from karox6.mcp import oauth as mod
+
+    said = [{"redirect_uris": [REDIRECT], "client_name": "c"}, None]
+    monkeypatch.setattr(mod, "_fetch_client_metadata", lambda _url: said.pop(0))
+    oauth = OAuth(tmp_path / "oauth.json")
+    query = urlencode({"client_id": "https://a.example/c.json", "redirect_uri": REDIRECT})
+    for _ in range(2):
+        oauth.respond("GET", f"/oauth/authorize?{query}", {"host": "localhost"}, b"")
+    assert not oauth._fetched

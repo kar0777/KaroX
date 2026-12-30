@@ -300,3 +300,28 @@ def test_a_sign_out_during_the_renewal_holds(tmp_path):
     with pytest.raises(McpClientError):
         asyncio.run(ask(site, home))
     assert load_grant(home, URL) is None
+
+
+def test_a_token_saved_earlier_does_not_go_over_plain_http(tmp_path):
+    url, sent = "http://tools.test/mcp", []
+
+    def site(request):
+        sent.append(request.headers.get("authorization"))
+        rid = json.loads(request.content).get("id")
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": rid, "result": {"tools": []}})
+
+    names = ("access_token", "token_endpoint", "client_id", "resource")
+    signin._save(tmp_path, url, dict.fromkeys(names, "secret"))
+    assert load_grant(tmp_path, url)
+
+    async def go():
+        transport = httpx.MockTransport(site)
+        auth = SignedIn(tmp_path, url, transport=transport)
+        connection = HttpConnection(url, transport=transport, auth=auth)
+        try:
+            await connection.request("tools/list", {}, 5)
+        finally:
+            await connection.close()
+
+    asyncio.run(go())
+    assert sent == [None]

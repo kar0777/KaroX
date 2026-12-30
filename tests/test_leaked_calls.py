@@ -128,3 +128,8 @@ def test_an_example_in_code_is_no_call():
     for text in (f"So:\n```xml\n{call}\n```\nThat is it.", f"Write `{call}` there."):
         assert recover_leaked_calls(text, ["write"]) is None
     assert recover_leaked_calls(f"```\nx\n```\n{call}", ["write"]) is not None
+    unknown = call.replace("write", "other")
+    assert recover_leaked_calls(f"{unknown}\n```\n{call}\n```", ["write"]) is None
+    tick = call.replace('"b"', '"`b"')  # a backtick in one call says nothing about the next
+    _, calls = recover_leaked_calls(tick + call, ["write"])
+    assert len(calls) == 2

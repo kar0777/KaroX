@@ -391,5 +391,7 @@ class Baseline:
                 if not dest.parent.resolve().is_relative_to(tree.resolve()):
                     continue  # through a link of the original tree, out of the copy
                 dest.parent.mkdir(parents=True, exist_ok=True)
+                if dest.is_symlink():  # the copy would go to where it leads
+                    dest.unlink()
                 shutil.copy2(src, dest)
                 total += size

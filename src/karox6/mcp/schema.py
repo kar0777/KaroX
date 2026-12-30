@@ -191,6 +191,7 @@ class _Refs:
 
     def __init__(self, own: dict[str, Any], sent: dict[str, Any]) -> None:
         self.own, self.sent = own, sent
+        self.visits = 0  # of targets written out in place
 
     def broken(self, ref: Any) -> bool:
         return lookup(self.sent, ref) is None
@@ -204,6 +205,9 @@ def _clean(node: Any, refs: _Refs, depth: int) -> dict[str, Any]:
         return {}  # `true`, null or nonsense: anything goes
     if "$ref" in node and refs.broken(node["$ref"]):
         rest = {k: v for k, v in node.items() if k != "$ref"}
+        refs.visits += 1
+        if refs.visits > MAX_VISITS:
+            return {}
         return _clean({**refs.target(node["$ref"]), **rest}, refs, depth + 10)
     out: dict[str, Any] = {}
     for key, value in node.items():

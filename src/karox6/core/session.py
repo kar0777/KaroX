@@ -231,7 +231,7 @@ class Session:
         self._hook_halt = ""  # a hook said {"continue": false}: why
         self._approvals = 0  # questions to the user in this run
         self._subagents = 0
-        self._ran: dict[str, str] = {}  # call id -> result of a tool whose hook was stopped
+        self._ran: dict[int, str] = {}  # id(call) -> result of a tool whose hook was stopped
         self._tool_map = {t.name: t for t in self.tools}
         self._shelved: set[str] = set()  # tools the model sees by name only (mcp.shelf)
         self._loose: set[str] = set()  # their schema is told in words (_tool_refused)
@@ -1084,8 +1084,8 @@ class Session:
         except BaseException:
             # Cancelled (or a bug) mid-batch: keep the results of the calls that finished,
             # so the history - and a resumed session - shows what was already done.
-            for call, result in zip(asked, results, strict=True):
-                ran = self._ran.pop(call.id, None)
+            for call, own, result in zip(asked, calls, results, strict=True):
+                ran = self._ran.pop(id(own), None)
                 if result is not None:
                     self._append(result)
                 elif ran is not None:
@@ -1210,7 +1210,7 @@ class Session:
                         try:
                             result = await self._post_tool_hook(tool.name, args, result, emit)
                         except asyncio.CancelledError:  # stopped in the hook: the tool has run
-                            self._ran[call.id] = result.content[:GENERIC_TOOL_CAP]
+                            self._ran[id(call)] = result.content[:GENERIC_TOOL_CAP]
                             raise
                     if notes:
                         result.content = _with_hook_notes(result.content, notes)

@@ -407,3 +407,10 @@ def test_a_schema_that_refers_to_itself_everywhere_is_cut_short():
     sent, _, _ = portable(schema)
     assert time.monotonic() - started < 5
     assert sent["properties"] == {"a": {"type": "string"}}
+
+
+def test_a_union_branch_that_refers_to_itself_is_cut_short():
+    again = {f"p{i}": {"$ref": "#/anyOf/0"} for i in range(40)}
+    started = time.monotonic()
+    portable({"type": "object", "anyOf": [{"type": "object", "properties": again}] * 2})
+    assert time.monotonic() - started < 5
