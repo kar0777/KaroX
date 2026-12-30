@@ -101,9 +101,10 @@ class OAuth:
 
     def __post_init__(self) -> None:
         try:
-            self._data = json.loads(self.state_path.read_text(encoding="utf-8"))
+            data = json.loads(self.state_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            self._data = {}
+            data = None
+        self._data = data if isinstance(data, dict) else {}
         for key in ("clients", "access", "refresh"):
             if not isinstance(self._data.get(key), dict):
                 self._data[key] = {}

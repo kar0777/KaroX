@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 from karox6.core.session import Session, SessionConfig
+from karox6.mcp import client
 from karox6.mcp.client import close_all, load_mcp_tools, render_result, tool_name
 from karox6.mcp.protocol import McpServer
 from karox6.mcp.runs import RunManager
@@ -650,3 +651,25 @@ def test_closing_does_not_wait_for_a_server_that_hangs(monkeypatch):
 
     monkeypatch.setattr(mcp_client, "CLOSE_TIMEOUT_S", 0.05)
     asyncio.run(go())
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"command": "tool", "args": ["-y", "a b", "C:/x"]},
+        {"command": "tool", "args": '-y "a b" C:/x'},
+        {"command": ["tool", "-y", "a b", "C:/x"]},
+    ],
+)
+def test_the_ways_configs_write_a_command(spec):
+    assert client._words(spec) == ["tool", "-y", "a b", "C:/x"]
+    assert client.describe_server(spec) == ("stdio", "tool -y a b C:/x")
+
+
+def test_a_command_with_an_open_quote_is_reported(tmp_path):
+    config = tmp_path / "mcp.json"
+    config.write_text('{"mcpServers": {"a": {"command": "tool", "args": "-y \\"b"}}}')
+    said = []
+    assert asyncio.run(client.load_mcp_tools(config, warn=said.append)) == ([], [])
+    assert "skipped: No closing quotation" in said[0]
+    assert client.describe_server({"command": "tool", "args": '-y "b'}) == ("stdio", 'tool -y "b')

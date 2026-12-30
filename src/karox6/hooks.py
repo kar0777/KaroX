@@ -124,7 +124,8 @@ def _parse(path: Path, source: str, root: str, warn: list[str]) -> list[Hook]:
             if not isinstance(group, dict):
                 continue
             matcher = str(group.get("matcher") or "")
-            for hook in group.get("hooks") or []:
+            listed = group.get("hooks")
+            for hook in listed if isinstance(listed, list) else []:
                 if not isinstance(hook, dict) or hook.get("type", "command") != "command":
                     continue
                 command = str(hook.get("command") or "").strip()

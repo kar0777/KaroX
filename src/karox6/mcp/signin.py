@@ -50,7 +50,9 @@ def load_grant(home: Path, url: str) -> dict[str, Any] | None:
         grant = json.loads(load_key(home, _key(url)) or "null")
     except ValueError:
         return None
-    return grant if isinstance(grant, dict) and grant.get("access_token") else None
+    needed = ("access_token", "token_endpoint", "client_id", "resource")
+    whole = isinstance(grant, dict) and all(isinstance(grant.get(k), str) for k in needed)
+    return grant if whole and grant["access_token"] else None
 
 
 def forget_grant(home: Path, url: str) -> bool:

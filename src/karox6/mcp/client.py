@@ -29,6 +29,7 @@ import itertools
 import json
 import os
 import re
+import shlex
 import shutil
 import sys
 import time
@@ -604,6 +605,19 @@ def expand_vars(value: str) -> str:
     return _VAR_RX.sub(one, value)
 
 
+def _words(spec: dict[str, Any]) -> list[str]:
+    """The command of a server with its arguments. Some configs write it as one list, or the
+    arguments as one line."""
+    head, args = spec.get("command") or [], spec.get("args") or []
+    if isinstance(args, str):
+        split = shlex.shlex(args, posix=True, punctuation_chars=False)
+        split.whitespace_split, split.commenters = True, ""
+        if os.name == "nt":
+            split.escape = ""  # C:\tools is a path
+        args = list(split)
+    return [str(w) for part in (head, args) for w in (part if isinstance(part, list) else [part])]
+
+
 def server_url(spec: dict[str, Any]) -> str:
     return expand_vars(str(spec.get("url") or ""))
 
@@ -630,12 +644,12 @@ async def _open(spec: dict[str, Any], home: Path | None = None) -> StdioConnecti
 
             auth = SignedIn(home, url)
         return HttpConnection(url, headers, call_timeout=call_timeout(spec), auth=auth)
-    if spec.get("command"):
+    if words := _words(spec):
         env = {str(k): expand_vars(str(v)) for k, v in (spec.get("env") or {}).items()}
         path = env.get("PATH") or env.get("Path")
         command = [
-            _executable(str(spec["command"]), path),
-            *[expand_vars(str(a)) for a in spec.get("args") or []],
+            _executable(words[0], path),
+            *[expand_vars(word) for word in words[1:]],
         ]
         connection = StdioConnection(command, env, spec.get("cwd"))
         await connection.start()
@@ -713,8 +727,10 @@ def describe_server(spec: dict[str, Any]) -> tuple[str, str]:
     (they may hold tokens)."""
     if spec.get("url"):
         return "http", str(spec["url"])
-    command = [str(spec.get("command") or ""), *(str(a) for a in spec.get("args") or [])]
-    return "stdio", " ".join(part for part in command if part)
+    try:
+        return "stdio", " ".join(word for word in _words(spec) if word)
+    except ValueError:  # a quote that is never closed
+        return "stdio", f"{spec.get('command')} {spec.get('args')}"
 
 
 class ServerSkipped(str):

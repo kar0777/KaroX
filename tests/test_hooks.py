@@ -417,3 +417,9 @@ def test_a_hook_that_asks_leaves_the_call_to_the_user(tmp_path, answer):
     assert asked == ([] if answer is None else [("write", "sure?")])
     if not answer:
         assert "needs the user's yes" in _tool_results(provider)[0]
+
+
+@pytest.mark.parametrize("groups", ["5", '[{"hooks": 5}]', '[{"hooks": "exit 1"}]', "[[]]"])
+def test_a_hooks_file_of_another_shape_adds_nothing(tmp_path, groups):
+    (tmp_path / "hooks.json").write_text('{"hooks": {"Stop": ' + groups + "}}")
+    assert hooks_mod.load(tmp_path, []) == []
