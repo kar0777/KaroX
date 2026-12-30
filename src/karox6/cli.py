@@ -444,6 +444,11 @@ def _add_session_args(p: argparse.ArgumentParser, settings: dict[str, Any] | Non
         "(experimental)",
     )
     p.add_argument(
+        "--fold",
+        action="store_true",
+        help="shorten old big tool results where that makes the session cheaper (experimental)",
+    )
+    p.add_argument(
         "--progress-guard",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -887,6 +892,7 @@ def _session_config(
         hooks=_hooks_on(args),
         final_check=args.final_check,
         memory=args.memory,
+        fold=args.fold,
     )
 
 
