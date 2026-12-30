@@ -418,7 +418,7 @@ def test_every_command_answers(launch: Launcher) -> None:
     t.key("end")
     chat.say("/clear", "Type a task to start.")
     chat.say("/status", "messages   0")
-    assert "context    0 / 250.0k (0%)" in t.text()  # the same number as the status bar
+    assert "context    0 / 400.0k (0%)" in t.text()  # the same number as the status bar
     chat.say("/cost", "requests   0")
     t.line("/model")  # the picker, with the fake server's list
     t.wait("Model (2)")
