@@ -64,6 +64,10 @@
 - A conversation that is too long for the model is shortened also when Z.ai, Moonshot, Alibaba, Groq or GitHub Copilot say so, and when a gateway wraps the reason in a long text. Before, the run ended with an error.
 - A saved session with damaged lines (a power cut, a full disk) can be continued: the damaged lines are left out, and so is a tool result whose call was lost, for which an API refused every further request.
 - MCP config: the arguments of a server may be one line (`"args": "-y some-server"`, before every letter became an argument) and the command a list with its arguments.
+- Hooks hold for subagents too, and a later PreToolUse hook sees the arguments an earlier one changed. Two approvals asked for at once through the MCP bridge no longer carry the same number.
+- A repository whose `AGENTS.md` is a link to a private file of your computer no longer has that file sent to the model; links to other `.md` files still work. `grep` without ripgrep no longer follows links out of the folder it searches.
+- `grep` with `context` in a log of gigabytes no longer reads the whole file into memory. `edit`, `write` and `apply_patch` refuse a named pipe instead of waiting for ever.
+- Ctrl+C while the rules of a folder are read no longer loses the results of calls that had run.
 
 ## [6.0.0b10] - 2026-12-27
 

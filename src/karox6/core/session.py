@@ -229,6 +229,7 @@ class Session:
         self._picture_cap = MAX_LIVE_PICTURES  # lowered when a provider says fewer
         self._start_context: list[str] = []  # SessionStart's, until a prompt is accepted
         self._hook_halt = ""  # a hook said {"continue": false}: why
+        self._approvals = 0  # questions to the user in this run
         self._subagents = 0
         self._tool_map = {t.name: t for t in self.tools}
         self._shelved: set[str] = set()  # tools the model sees by name only (mcp.shelf)
@@ -351,6 +352,7 @@ class Session:
         self._deadline = (
             started + self.config.max_seconds if self.config.max_seconds is not None else None
         )
+        self._approvals = 0
         ctx = ToolContext(
             workspace=self.workspace,
             session_dir=self.store.dir,
@@ -1076,10 +1078,12 @@ class Session:
         last = results[-1]
         if notes and last is not None:
             results[-1] = replace(last, content=last.content + "\n\n" + "\n".join(notes))
-        await self._add_rules(calls, results, ctx, emit)
-        for result in results:
-            assert result is not None
-            self._append(result)
+        try:
+            await self._add_rules(calls, results, ctx, emit)
+        finally:  # stopped here, the calls have run all the same
+            for result in results:
+                assert result is not None
+                self._append(result)
         for text in self.guard.take_reminders():
             self._notice("loop_guard", text, emit)
         return stop
@@ -1329,12 +1333,9 @@ class Session:
         return kept
 
     def _make_approver(self, emit: Callable[[ev.Event], None]) -> Approver:
-        counter = 0
-
         async def approve(request: Any) -> bool:
-            nonlocal counter
-            counter += 1
-            request_id = f"approval-{counter}"
+            self._approvals += 1  # one count per run: the MCP bridge counts along
+            request_id = f"approval-{self._approvals}"
             emit(
                 ev.ApprovalRequested(
                     request_id=request_id,
@@ -1383,6 +1384,8 @@ class Session:
             tools=[ShellTool(self.shell), ReadTool(), GrepTool(), GlobTool()],
             session_id=f"{self.session_id}.agent-{number}",
         )
+        if self.hooks:
+            child.hooks = self.hooks.for_tools(child.session_id)
         tag = f"agent-{number}"
         final, status, reason, steps = "", "error", "", 0
         async with contextlib.aclosing(child.run(prompt)) as events:

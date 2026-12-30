@@ -188,6 +188,8 @@ def _resolve(root: Path, name: str) -> tuple[Path, str]:
 
 
 def _read(path: Path, name: str) -> bytes:
+    if path.exists() and not path.is_file():
+        raise PatchError(f"Not a regular file: {name}")
     try:
         data = path.read_bytes()
         if b"\0" in data[:8000]:

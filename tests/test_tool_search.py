@@ -365,3 +365,38 @@ def test_grep_sees_hidden_files_of_the_project(ctx, monkeypatch, rg):
 def test_grep_reads_a_stray_carriage_return(ctx):
     (ctx.workspace / "a").write_bytes(b"BAR\r\r\nx\r\n")
     assert "a" in asyncio.run(GrepTool().run({"pattern": "^$"}, ctx)).content
+
+
+def test_grep_does_not_follow_links_out_of_the_folder(ctx, backend):
+    secret = ctx.workspace.parent / "secret.txt"
+    secret.write_text("needle\n")
+    try:
+        (ctx.workspace / "link.txt").symlink_to(secret)
+    except OSError:
+        pytest.skip("symlinks need privileges here")
+    (ctx.workspace / "own.txt").write_text("needle\n")
+    found = call(GrepTool(), ctx, pattern="needle").content
+    assert "own.txt" in found
+    assert "link.txt" not in found
+
+
+def test_context_reads_past_the_rest_of_a_large_file(ctx, backend, monkeypatch):
+    path = ctx.workspace / "big.log"
+    lines = [f"line {n}\r" for n in range(1, 2001)]
+    lines[9] = "needle\r"
+    lines[10] = "x" * 100_000
+    path.write_text("\n".join(lines) + "\n", newline="")
+    real, read = type(path).read_bytes, []
+    monkeypatch.setattr(type(path), "read_bytes", lambda p: read.append(p) or real(p))
+    found = call(GrepTool(), ctx, pattern="needle", context=2).content
+    shown = [line[:14] for line in found.splitlines() if line.startswith("Line")]
+    assert shown == [
+        "Line 8- line 8",
+        "Line 9- line 9",
+        "Line 10: needl",
+        *["Line 11- xxxxx"],
+        shown[-1],
+    ]
+    assert shown[-1].startswith("Line 12- line")
+    assert "\r" not in found
+    assert backend == "python" or read == []

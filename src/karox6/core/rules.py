@@ -51,6 +51,16 @@ def _imports(path: Path, text: str, base: Path) -> list[Path]:
     return found
 
 
+def _may_follow(link: Path, base: Path) -> bool:
+    """Rules may be a link to rules kept elsewhere, but a repository must not have a key or
+    another private file of this computer read to the model as its "rules"."""
+    try:
+        target = link.resolve()
+    except (OSError, RuntimeError):
+        return False
+    return target.is_relative_to(base) or target.suffix.lower() == ".md"
+
+
 def _collect(files: Iterable[Path], base: Path, limit: int) -> tuple[str, list[Path]]:
     """The files as prompt text of about ``limit`` characters, and which they are."""
     seen: set[str] = set()
@@ -60,6 +70,8 @@ def _collect(files: Iterable[Path], base: Path, limit: int) -> tuple[str, list[P
 
     def take(path: Path, depth: int) -> None:
         nonlocal limit
+        if path.is_symlink() and not _may_follow(path, base):
+            return
         text = _read(path)
         if not text or path in done:
             return

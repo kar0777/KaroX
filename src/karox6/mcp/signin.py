@@ -104,6 +104,9 @@ class SignedIn(httpx.Auth):
             except (SignInError, httpx.HTTPError):
                 return None
             grant = {**used, **fresh}
+            now = load_grant(self.home, self.url)
+            if now is None or now["access_token"] != used["access_token"]:
+                return now  # signed out, or in again, while the server was answering
             _save(self.home, self.url, grant)
             return grant
 
@@ -172,9 +175,12 @@ async def _first(client: httpx.AsyncClient, urls: list[str], needed: str) -> dic
         if not _safe(url):
             continue
         try:
-            reply = await client.get(
-                url, headers={"Accept": "application/json"}, follow_redirects=True
-            )
+            reply = await client.get(url, headers={"Accept": "application/json"})
+            for _ in range(3):
+                follow = reply.next_request
+                if follow is None or not _safe(str(follow.url)):  # never on to plain http
+                    break
+                reply = await client.send(follow)
         except httpx.HTTPError:
             continue
         found = _object(reply) if reply.status_code == 200 else {}
@@ -334,6 +340,8 @@ async def sign_in(
     wait_s: float = WAIT_S,
 ) -> None:
     """Sign in to the server at ``url`` in the browser and save the grant."""
+    if not _safe(url):
+        raise SignInError("a token would travel in the open: the server's url must be https")
     given = client_spec or {}
     state, verifier = secrets.token_urlsafe(24), secrets.token_urlsafe(48)
     callback = _Callback(state)

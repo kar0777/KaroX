@@ -11,11 +11,13 @@ the server checks its arguments itself.
 
 from __future__ import annotations
 
+import itertools
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from typing import Any
 
 MAX_DEPTH = 40
+MAX_VISITS = 2_000  # branches looked into for one tool
 MAX_NUMBER = 2**53
 _KEY = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 _TYPES = {"string", "number", "integer", "boolean", "array", "object", "null"}
@@ -49,7 +51,7 @@ def portable(schema: Any) -> tuple[dict[str, Any], dict[str, str], str]:
     """The schema to send, the server's names of renamed arguments (sent name -> its own),
     and a sentence for the description about what the schema can no longer say."""
     root = schema if isinstance(schema, dict) else {}
-    top, choices = _flat(root, root, 0)
+    top, choices = _flat(root, root, 0, itertools.count())
     result = _clean(top, _Refs(root, top), 0)
     for key in _NOT_ON_TOP:
         result.pop(key, None)
@@ -99,16 +101,18 @@ def lookup(root: Any, ref: Any) -> Any:
 
 
 def _flat(
-    node: dict[str, Any], root: dict[str, Any], depth: int
+    node: dict[str, Any], root: dict[str, Any], depth: int, visits: Iterator[int]
 ) -> tuple[dict[str, Any], list[Any]]:
     """An object schema without a union at its top: every argument any branch knows, and
     required only what all branches require. Second: what each choice requires."""
+    if next(visits) > MAX_VISITS:  # a schema that refers to itself in every branch
+        depth = 8
     target = lookup(root, node.get("$ref")) if depth < 8 else None
     if target is not None:
         node = {**target, **{k: v for k, v in node.items() if k != "$ref"}}
         if "$ref" in target:
             node["$ref"] = target["$ref"]
-            return _flat(node, root, depth + 1)
+            return _flat(node, root, depth + 1, visits)
     out = {k: v for k, v in node.items() if k not in ("anyOf", "oneOf", "allOf", "$ref")}
     properties = dict(_dict(node.get("properties")))
     required = _names(node.get("required"))
@@ -120,7 +124,7 @@ def _flat(
         return [b for b in found if "object" in (_kinds(b.get("type")) or ["object"])]
 
     for branch in branches("allOf"):
-        part, inner = _flat(branch, root, depth + 1)
+        part, inner = _flat(branch, root, depth + 1, visits)
         for key, value in _dict(part.get("properties")).items():
             old = properties.get(key)
             merged = isinstance(old, dict) and isinstance(value, dict)
@@ -128,7 +132,7 @@ def _flat(
         required += [k for k in _names(part.get("required")) if k not in required]
         choices = choices or inner
     for union in _UNIONS:
-        parts = [_flat(branch, root, depth + 1)[0] for branch in branches(union)]
+        parts = [_flat(branch, root, depth + 1, visits)[0] for branch in branches(union)]
         if not parts:
             continue
         for part in parts:

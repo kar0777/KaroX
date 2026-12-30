@@ -607,3 +607,25 @@ def test_write_keeps_the_mark_and_the_endings_of_the_old_file(ctx, before, after
     args = {"file_path": "file", "content": "$б = 2\n$c = 3\n"}
     assert not asyncio.run(WriteTool().run(args, ctx)).is_error
     assert (ctx.workspace / "file").read_bytes() == after
+
+
+def test_half_an_emoji_keeps_the_encoding_of_the_file(ctx):
+    path = ctx.workspace / "file"
+    path.write_bytes("\ufeffold\n".encode("utf-16-le"))
+    read(ctx)
+    call(WriteTool(), ctx, file_path="file", content="new \ud83d\n")
+    assert path.read_bytes().decode("utf-16") == "new ?\n"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="no named pipes here")
+def test_a_named_pipe_is_not_waited_for(ctx):
+    from karox6.tools.patch import ApplyPatchTool
+
+    os.mkfifo(ctx.workspace / "file")
+    patch = "*** Begin Patch\n*** Update File: file\n@@\n-a\n+b\n*** End Patch"
+    results = [
+        edit(ctx, "a", "b"),
+        call(WriteTool(), ctx, file_path="file", content="x"),
+        call(ApplyPatchTool(), ctx, patch=patch),
+    ]
+    assert all(r.is_error and "regular file" in r.content for r in results)

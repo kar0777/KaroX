@@ -201,7 +201,10 @@ class ProcessRun:
                     del self.tail[: len(self.tail) - TAIL_CAP]
                 if self.total_bytes > MAX_OUTPUT_BYTES:
                     self.flooded = self.killed = True
-                    await asyncio.to_thread(kill_tree, self.proc.pid)
+                    if self.proc.returncode is None or sys.platform != "win32":  # as in kill()
+                        await asyncio.to_thread(kill_tree, self.proc.pid)
+                    else:
+                        break  # a process it left behind: closing the pipe ends its writing
         finally:
             with contextlib.suppress(OSError):
                 self._log.close()

@@ -179,6 +179,11 @@ class Hooks:
     def __bool__(self) -> bool:
         return bool(self.hooks)
 
+    def for_tools(self, session_id: str) -> Hooks:
+        """The hooks a subagent's calls go through as well."""
+        chosen = [h for h in self.hooks if h.event in ("PreToolUse", "PostToolUse")]
+        return Hooks(chosen, session_id=session_id, workspace=self.workspace, shell=self.shell)
+
     def has(self, event: str) -> bool:
         return any(h.event == event for h in self.hooks)
 
@@ -209,8 +214,10 @@ class Hooks:
         if tool is not None:
             body["tool_name"] = _CLAUDE_NAMES.get(tool, tool)  # what Claude Code hooks expect
             body["karox_tool_name"] = tool
-        data = json.dumps(body, ensure_ascii=False, default=str).encode("utf-8")
         for hook in chosen:
+            if outcome.updated_input is not None:  # a later hook judges what will really run
+                body["tool_input"] = outcome.updated_input
+            data = json.dumps(body, ensure_ascii=False, default=str).encode("utf-8", "replace")
             code, out, err = await self._exec(hook, data)
             label = f"{event} hook ({hook.source}) `{hook.command[:60]}`"
             if code is None:

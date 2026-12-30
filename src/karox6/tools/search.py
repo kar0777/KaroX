@@ -499,6 +499,8 @@ def _grep_py(
         if inc is not None and not inc.match(rel):
             continue
         path = base / rel
+        if path.is_symlink() and not root.is_file():
+            continue  # as rg does: a link may lead out of the folder that was asked for
         try:
             large = path.stat().st_size > _MAX_FILE_BYTES
             if time.monotonic() > deadline:
@@ -556,6 +558,23 @@ def _lines_of(path: Path, deadline: float, rel: str, unread: list[str]) -> Itera
         return
 
 
+def _lines_at(path: Path, wanted: set[int]) -> dict[int, str]:
+    """The lines with these numbers; a log of gigabytes is read past, not kept."""
+    found: dict[int, str] = {}
+    number, last, fresh = 0, max(wanted), True
+    with path.open("rb") as file:
+        while piece := file.readline(4 * _MATCH_LINE_CHARS):
+            if fresh:
+                number += 1
+                if number > last:
+                    break
+                if number in wanted:
+                    found[number] = piece.decode("utf-8", "replace").removesuffix("\n")
+                    found[number] = found[number].removesuffix("\r")
+            fresh = piece.endswith(b"\n")
+    return found
+
+
 def _with_context(hits: list[Hit], base: Path, context: int) -> list[Hit]:
     """Matches plus ``context`` surrounding lines. Context lines carry a negative line
     number; a gap between windows is a ``(rel, 0, "")`` separator."""
@@ -564,23 +583,20 @@ def _with_context(hits: list[Hit], base: Path, context: int) -> list[Hit]:
         by_file.setdefault(rel, {})[number] = line
     out: list[Hit] = []
     for rel, numbers in by_file.items():
+        wanted: set[int] = set()
+        for n in numbers:
+            wanted.update(range(max(n - context, 1), n + context + 1))
         try:
-            raw = (base / rel).read_bytes().decode("utf-8", "replace")
-            lines = raw.replace("\r\n", "\n").split("\n")
+            lines = _lines_at(base / rel, wanted)
         except OSError:
             out.extend(h for h in hits if h[0] == rel)
             continue
-        if lines and lines[-1] == "":
-            lines.pop()  # the final newline does not start a line
-        wanted: set[int] = set()
-        for n in numbers:
-            wanted.update(range(max(n - context, 1), min(n + context, len(lines)) + 1))
         previous = None
-        for n in sorted(wanted):
+        for n in sorted(lines.keys() | numbers.keys()):
             if previous is not None and n != previous + 1:
                 out.append((rel, 0, ""))
             found = numbers.get(n)
-            out.append((rel, -n, _cut_line(lines[n - 1])) if found is None else (rel, n, found))
+            out.append((rel, -n, _cut_line(lines[n])) if found is None else (rel, n, found))
             previous = n
     return out
 

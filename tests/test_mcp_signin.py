@@ -259,3 +259,44 @@ def test_asks_for_a_token_that_can_be_renewed(wanted, offers, scope):
             return await signin.discover(client, URL)
 
     assert asyncio.run(go())["scope"] == scope
+
+
+def test_a_description_is_not_taken_over_plain_http():
+    asked = []
+
+    def answer(request):
+        asked.append(str(request.url))
+        if request.url.path == "/old":
+            return httpx.Response(302, headers={"location": "https://tools.test/new"})
+        if request.url.path == "/bad":
+            return httpx.Response(302, headers={"location": "http://tools.test/new"})
+        return httpx.Response(200, json={"x": "y"})
+
+    async def go(path):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+            return await signin._first(client, [f"https://tools.test{path}"], "x")
+
+    assert asyncio.run(go("/old")) == {"x": "y"}
+    assert asyncio.run(go("/bad")) is None
+    assert "http://tools.test/new" not in asked
+
+
+def test_no_sign_in_over_plain_http(tmp_path):
+    with pytest.raises(SignInError, match="must be https"):
+        asyncio.run(sign_in("http://tools.test/mcp", tmp_path))
+
+
+def test_a_sign_out_during_the_renewal_holds(tmp_path):
+    site, home = Site(tmp_path), tmp_path / "home"
+    site.run(home)
+    site.oauth._data["access"].clear()
+
+    def change(request, reply):
+        if request.url.path == "/oauth/token":
+            signin.forget_grant(home, URL)
+        return reply
+
+    site.change = change
+    with pytest.raises(McpClientError):
+        asyncio.run(ask(site, home))
+    assert load_grant(home, URL) is None

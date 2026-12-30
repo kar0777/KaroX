@@ -1,5 +1,8 @@
 """Instruction files deeper in the tree, imports, and the user's own."""
 
+import asyncio
+import contextlib
+
 import pytest
 
 from karox6.context.compaction import prune_tool_results
@@ -117,3 +120,38 @@ def test_the_model_sees_a_folders_rules_once_and_again_after_they_were_lost(tmp_
     session.messages = [m for m in session.messages if m.role != "tool" and not m.tool_calls]
     asyncio.run(turn("two"))
     assert sum("web rule" in m.content for m in session.messages) == 1
+
+
+def test_a_link_to_a_private_file_is_no_rule(tmp_path):
+    root = tmp_path / "repo"
+    key = put(tmp_path / "id_rsa", "PRIVATE")
+    shared = put(tmp_path / "team" / "AGENTS.md", "team rule")
+    (root / "src").mkdir(parents=True)
+    try:
+        (root / "AGENTS.md").symlink_to(key)
+        (root / "src" / "AGENTS.md").symlink_to(key)
+        (root / "src" / "CLAUDE.md").symlink_to(shared)
+    except OSError:
+        pytest.skip("symlinks need privileges here")
+    assert project_instructions(root, root) == ""
+    text, _ = nested(root, "src/a.py")
+    assert "team rule" in text
+    assert "PRIVATE" not in text
+
+
+def test_a_stop_while_rules_are_read_keeps_the_results(tmp_path, monkeypatch):
+    async def stopped(*_args):
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(Session, "_add_rules", stopped)
+    config = SessionConfig(model="m", workspace=tmp_path, home=tmp_path / "home")
+    calls = [("write", {"file_path": "a.txt", "content": "x\n"})]
+    session = Session(config, ScriptedProvider([Turn(calls=calls), Turn(text="ok")]))
+
+    async def go():
+        with contextlib.suppress(asyncio.CancelledError):
+            async for _ in session.run("go"):
+                pass
+
+    asyncio.run(go())
+    assert [m.content for m in session.messages if m.role == "tool"] == ["Created a.txt (1 lines)."]

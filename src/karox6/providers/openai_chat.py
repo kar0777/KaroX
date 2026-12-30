@@ -312,7 +312,8 @@ class OpenAIChatProvider:
     @staticmethod
     def _finished(acc: _Accumulator, body: dict[str, Any], request: ModelRequest) -> ModelResponse:
         response = acc.result()
-        if request.tools and not response.message.tool_calls and response.finish_reason == "stop":
+        stopped = response.finish_reason == "stop" and not response.message.tool_calls
+        if request.tools and stopped and not acc.refused:
             # A host that did not parse the model's call markup sends it as text; taken as
             # the final answer it would end the run after one step.
             leaked = recover_leaked_calls(
@@ -444,6 +445,7 @@ class _Accumulator:
         self.usage_seen = False
         self.model: str | None = None
         self.done = False
+        self.refused = False  # the text is the model's refusal
         self.flowing = False  # answer tokens (text or tool calls) have started to arrive
 
     def feed_sse_line(self, line: str, on_delta: DeltaCallback | None) -> None:
@@ -467,6 +469,7 @@ class _Accumulator:
         for choice in chunk.get("choices") or []:
             delta = choice.get("delta") or {}
             text, thoughts = _texts(delta)
+            self.refused = self.refused or bool(delta.get("refusal"))
             if thoughts:
                 self.reasoning.append(thoughts)
                 if on_delta:
@@ -525,6 +528,7 @@ class _Accumulator:
         choice = choices[0]
         msg = choice.get("message") or {}
         text, thoughts = _texts(msg)
+        self.refused = bool(msg.get("refusal"))
         self.text.append(text)
         if thoughts:
             self.reasoning.append(thoughts)

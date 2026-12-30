@@ -692,3 +692,16 @@ def test_a_server_with_numbers_of_its_own_in_the_stream():
         with pytest.raises(ProviderError) as exc:
             run_response(sse({"error": {"code": code, "message": message}}))
         assert exc.value.code == expected
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_a_refusal_that_quotes_a_call_runs_nothing(stream):
+    tool = ToolSpec("bash", "", {"type": "object", "properties": {}})
+    said = 'I will not run <tool_call>{"name": "bash", "arguments": {}}</tool_call>'
+    message = {"content": None, "refusal": said}
+    body = {"choices": [{"message": message, "finish_reason": "stop"}]}
+    given = sse(chunk(message, "stop")) if stream else json.dumps(body)
+    request = ModelRequest(model="m", system="", messages=[], tools=[tool])
+    response = run_response(given, stream=stream, req=request)[0]
+    assert response.message.tool_calls == []
+    assert response.message.content == said

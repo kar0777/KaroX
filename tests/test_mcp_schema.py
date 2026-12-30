@@ -4,6 +4,7 @@ the APIs were seen to give; each one fails the whole request, whatever tool is u
 import asyncio
 import random
 import re
+import time
 
 import pytest
 
@@ -394,3 +395,15 @@ def test_a_schema_refused_for_a_reason_we_do_not_know(tmp_path, words):
     if words == "openai":  # named ones only, at first
         first = {t.name: t for t in provider.sent[1]}
         assert first["mcp__s__c"].parameters["required"] == ["odd"]
+
+
+def test_a_schema_that_refers_to_itself_everywhere_is_cut_short():
+    schema = {
+        "type": "object",
+        "properties": {"a": {"type": "string"}},
+        "anyOf": [{"$ref": "#"}] * 10,
+    }
+    started = time.monotonic()
+    sent, _, _ = portable(schema)
+    assert time.monotonic() - started < 5
+    assert sent["properties"] == {"a": {"type": "string"}}

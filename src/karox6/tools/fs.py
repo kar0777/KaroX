@@ -285,6 +285,8 @@ class WriteTool:
         if path.is_dir():
             return ToolResult(f"Error: {shown} is a directory.", is_error=True)
         existed = path.exists()
+        if existed and not path.is_file():  # reading a FIFO would wait for ever
+            return ToolResult(f"Error: {shown} is not a regular file.", is_error=True)
         old = b""
         if existed:
             stale = ctx.files.check_fresh(path)
@@ -317,10 +319,7 @@ def _as_before(content: str, old: bytes) -> bytes:
         content = content.replace("\n", "\r\n")
     if (codec or old.startswith(b"\xef\xbb\xbf")) and not content.startswith("\ufeff"):
         content = "\ufeff" + content
-    try:
-        return content.encode(codec or "utf-8")
-    except UnicodeEncodeError:
-        return content.encode("utf-8", "replace")
+    return content.encode(codec or "utf-8", "replace")
 
 
 class EditTool:
@@ -367,9 +366,11 @@ class EditTool:
         elif ctx.files.check_fresh(path):
             unsure = "changed on disk since it was last read"
         try:
-            size = path.stat().st_size
-            if size > READ_MAX_FILE_BYTES:
-                return _too_large(shown, size)
+            info = path.stat()
+            if not stat.S_ISREG(info.st_mode):  # reading a FIFO would wait for ever
+                return ToolResult(f"Error: {shown} is not a regular file.", is_error=True)
+            if info.st_size > READ_MAX_FILE_BYTES:
+                return _too_large(shown, info.st_size)
             data = path.read_bytes()
         except OSError as exc:
             return ToolResult(f"Error: cannot read {shown}: {exc}", is_error=True)
