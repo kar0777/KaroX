@@ -2976,4 +2976,10 @@ Asked for: a leap that costs nothing. Looked at first: what KaroX loses in long 
 - Situations (71 now) with dev27 and dev29: none failed on Linux, Windows and macOS, `/undo` without git in containers; b10 fails 21, 24 and 20.
 - Random games with the interface found a click on suggestions that had just closed: prompt_toolkit raised, and the chat stopped at "Press ENTER to continue". Repaired; 960 games afterwards are clean.
 - Corrected: the Linux suite noted as passed on 17a4db1 had one failing test (a wrong import in the test itself, which only runs where named pipes exist). "ok" in that log only says that the packages are there.
+- 6.0.0b11 is released (2026-12-30): tag v6.0.0b11 = ece313e on main, CI green there; `karox6/main` c2410c7 has the same source. Suite 2,603 tests, 0 failures on Windows (two lots repeated: one test still expected 250k, one ran into a stall of
+  the whole PC that hit an independent test at the same second) and on Linux. Installing and updating from the one-line script gives 6.0.0b11 on Linux; uninstalling there works through a terminal.
+- The user's goal since 2026-12-30: solve no less than the others, cost less, and the code itself must not be bad. Speed is second.
+- Where the money goes (36 pairs of the Sonnet 5.6 duel, `D:/early/night/price.py`): KaroX $18.10, Claude Code $17.84. KaroX: visible output 28%, thinking 25%, cache writes 38%, reading 9%. 389 against 386 requests, the written text is of
+  the same kinds in both; the largest temporary files are scripts that edit the project. A first request of 5.6k tokens against 19.3k saves only about $0.5 over 36 tasks. On one strong model trimming cannot give 25%.
+  Proposed: effort by difficulty, or KaroX with a cheap model against the others with a dear one. Open: the user's choice.
 - Looked at and not built: see D-032.
