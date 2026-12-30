@@ -95,6 +95,7 @@ test.describe('list', () => {
     await expect(page.locator('#list li')).toContainText(['milk', 'bread']);
     await page.fill('#name', 'typed'); await page.reload();
     await expect(page.locator('#name')).toHaveValue('');
+    if (!await page.getByText('milk').count()) await page.reload(); // kept
     await expect(page.getByText('milk')).toBeVisible(); // kept
   });
   test('starts empty again', async ({ page }) => { expect(await page.locator('li').count()).toBe(0); });
@@ -176,7 +177,7 @@ test('storage set before the page', async ({ page }) => {
 """
     if sys.platform != "win32":
         # Chrome 159 on Linux shows a file:// page its old localStorage after 3 of 100 reloads
-        # (plain Playwright, too: 33 of 1063; over http 0 of 379; seen once on macOS, on Windows never).
+        # (plain Playwright, too: 33 of 1063; over http 0 of 379; seen once on macOS and once on Windows, hence the second reload).
         code = "\n".join(line for line in code.split("\n") if "// kept" not in line)
     few = "test('few', async ({ page }) => { await page.locator('#add').dispatchEvent('click'); await expect(page.locator('li')).toHaveCount(1); });"
     call = {"url": "index.html", "code": code}
@@ -362,3 +363,17 @@ def test_the_prompt_asks_for_page_tests_only_with_the_flag():
         verify, _, rest = with_page_tests(base).partition("\n\n# Efficiency")
         assert verify.endswith(PAGE_TESTS_RULE)
         assert rest
+
+
+@needs_browser
+def test_a_file_of_one_test_is_not_given_to_the_next(tmp_path: Path) -> None:
+    (tmp_path / "index.html").write_text(PAGE, encoding="utf-8")
+    get = "const a = document.createElement('a'); a.download = 'x.csv'; a.href = URL.createObjectURL(new Blob(['1'])); a.click();"
+    code = f"""
+test('downloads and does not look', async ({{ page }}) => {{
+  await page.evaluate(() => {{ {get} }}); await page.waitForTimeout(1000); }});
+test('waits for a file that never comes', async ({{ page }}) => {{
+  await page.waitForEvent('download'); }});
+"""
+    (result,) = run(tmp_path, {"url": "index.html", "code": code})
+    assert "1 of 2 page tests passed" in result.content, result.content

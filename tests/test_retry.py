@@ -17,7 +17,7 @@ from karox6.providers.base import (
     complete_with_retry,
     retry_after_seconds,
 )
-from karox6.providers.openai_chat import _http_error
+from karox6.providers.openai_chat import OpenAIChatProvider, _http_error
 
 
 def request():
@@ -40,8 +40,10 @@ class Flaky:
         pass
 
 
-def run_with_recorded_sleeps(provider, policy, monkeypatch):
+def run_with_recorded_sleeps(provider, policy, monkeypatch, messages=None):
     slept = []
+    asked = request()
+    asked.messages = messages or asked.messages
 
     async def fake_sleep(seconds):
         slept.append(seconds)
@@ -49,7 +51,7 @@ def run_with_recorded_sleeps(provider, policy, monkeypatch):
     monkeypatch.setattr(base.asyncio, "sleep", fake_sleep)
 
     async def go():
-        return await complete_with_retry(provider, request(), policy=policy)
+        return await complete_with_retry(provider, asked, policy=policy)
 
     try:
         return asyncio.run(go()), slept
@@ -176,6 +178,37 @@ def test_outage_with_retry_after_is_waited_out_on_its_budget(monkeypatch):
     assert isinstance(result, ProviderError)
     assert 4 <= len(slept) <= 5
     assert sum(slept) <= 600.0
+
+
+def test_a_lost_network_is_waited_out_in_a_running_conversation(monkeypatch):
+    offline = ProviderError("transport", "connection failed", unreached=True)
+    provider = Flaky([offline] * 30)
+    talk = [Message("user", "hi"), Message("assistant", "hello")]
+    result, slept = run_with_recorded_sleeps(provider, RetryPolicy(), monkeypatch, talk)
+    assert isinstance(result, ModelResponse)
+    assert 200 < sum(slept) < 600
+    assert max(slept) <= 11  # back within seconds of the network
+    provider = Flaky([offline] * 999)
+    result, slept = run_with_recorded_sleeps(provider, RetryPolicy(), monkeypatch, talk)
+    assert isinstance(result, ProviderError)
+    assert sum(slept) <= 600
+    # a server that never answered: most likely a wrong address
+    result, slept = run_with_recorded_sleeps(Flaky([offline] * 9), RetryPolicy(), monkeypatch)
+    assert isinstance(result, ProviderError)
+    assert sum(slept) < 20
+
+
+def test_a_refused_connection_counts_as_never_reached():
+    async def go():
+        provider = OpenAIChatProvider("http://127.0.0.1:9/v1")
+        try:
+            await provider.complete(request(), None)
+        finally:
+            await provider.aclose()
+
+    with pytest.raises(ProviderError) as failed:
+        asyncio.run(go())
+    assert failed.value.unreached
 
 
 def test_an_empty_reply_is_asked_for_again_only_once(monkeypatch):

@@ -407,7 +407,7 @@ def _add_session_args(p: argparse.ArgumentParser, settings: dict[str, Any] | Non
         action="store_true",
         help="do not copy changed files to <session>/submissions at the end of the run",
     )
-    p.add_argument("--replay-reasoning", choices=["turn", "all", "none"], default="turn")
+    p.add_argument("--replay-reasoning", choices=["all", "turn", "none"], default="all")
     p.add_argument("--system-prompt-file", type=Path, default=None)
     p.add_argument(
         "--append-system-prompt",
@@ -689,10 +689,11 @@ async def _run_async(args: argparse.Namespace, task: str) -> int:
             config, provider, approver=approver, extra_tools=mcp_tools, **session_kwargs
         )
         render = _JsonRenderer() if args.json else _TextRenderer()
-        async for event in session.run(task):
-            render(event)
-            if event.type == "run_finished":
-                status = getattr(event, "status", "error")
+        async with contextlib.aclosing(session.run(task)) as events:
+            async for event in events:
+                render(event)
+                if event.type == "run_finished":
+                    status = getattr(event, "status", "error")
     finally:
         await provider.aclose()
         await _close_mcp(mcp_handles)
@@ -924,7 +925,7 @@ async def _chat_async(args: argparse.Namespace, splash: Any = None) -> int:
 
             raise asyncio.CancelledError from None
         if typed:
-            save_key(home, typed, getattr(args, "saved_key", None) or "")
+            save_key(home, typed, app.key_name)
             app.provider.api_key = typed
             app.bridge_agent_args += ["--api-key-env", "KAROX_BRIDGE_API_KEY"]
             app.bridge_env = {"KAROX_BRIDGE_API_KEY": typed}
@@ -1151,7 +1152,7 @@ def _session_config(
         extra_body = loaded
     system_prompt = None
     if args.system_prompt_file:
-        system_prompt = args.system_prompt_file.read_text(encoding="utf-8")
+        system_prompt = args.system_prompt_file.read_text(encoding="utf-8-sig")
     from karox6.effort import resolve_effort
 
     model_efforts = getattr(args, "model_efforts", {}) or {}
@@ -1400,8 +1401,9 @@ async def _mcp_async(args: argparse.Namespace) -> None:
         if keeper is not None:
             keeper.cancel()
             await asyncio.wait([keeper])
-        if tunnel is not None:  # waits for a keep still running in its thread
-            await asyncio.to_thread(tunnel.stop)
+        # Waits for a keep still running in its thread.
+        if tunnel is not None and (left := await asyncio.to_thread(tunnel.stop)):
+            print(f"karox mcp: {left}", file=sys.stderr, flush=True)
         await backend.shutdown()
         if provider is not None:
             await provider.aclose()
@@ -1471,7 +1473,7 @@ async def _mcp_tools(
         return [], []
     from karox6.mcp.client import load_mcp_tools
 
-    tools, handles = await load_mcp_tools(path, warn=warn, extra=extra)
+    tools, handles = await load_mcp_tools(path, warn=warn, extra=extra, home=home)
     return list(tools), list(handles)
 
 
@@ -1499,10 +1501,10 @@ def _approver(mode: str | None, *, json_mode: bool) -> Any:
     async def ask(request: ApprovalRequest) -> bool:
         import asyncio
 
-        sys.stderr.write(
-            f"\n[karox] {request.reason}\n  rule: {request.rule}\n  command: {request.summary}\n"
-            "  Run it? [y/N] "
-        )
+        from karox6.tui_text import _plain_text
+
+        asked = f"[karox] {request.reason}\n  rule: {request.rule}\n  command: {request.summary}"
+        sys.stderr.write(f"\n{_plain_text(asked)}\n  Run it? [y/N] ")
         sys.stderr.flush()
         answer = await asyncio.to_thread(sys.stdin.readline)
         return answer.strip().lower() in ("y", "yes")

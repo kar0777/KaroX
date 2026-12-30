@@ -21,7 +21,7 @@ from typing import Any, Literal
 from karox6.context.spill import limit_output
 from karox6.tools.base import ApprovalRequest, ToolContext, ToolResult
 from karox6.tools.danger import check_command
-from karox6.tools.proc import ProcessRun, silence_note
+from karox6.tools.proc import ProcessRun, flood_note, silence_note
 
 DEFAULT_TIMEOUT_MS = 120_000
 MAX_TIMEOUT_MS = 600_000
@@ -38,11 +38,16 @@ ENV_OVERRIDES = {
     "PAGER": "cat",
     "GIT_PAGER": "cat",
     "GIT_TERMINAL_PROMPT": "0",
+    # Nobody can type in an editor: on Windows vim held `git commit` until the timeout. With
+    # this a commit without a message says so at once; a merge or rebase takes its default.
+    "GIT_EDITOR": "true",
+    "GIT_SEQUENCE_EDITOR": "true",
     "PYTHONUNBUFFERED": "1",
     "PYTHONIOENCODING": "utf-8",
     # open(path, "w") without an encoding wrote in the ANSI code page (cp1251...) and
     # failed on the first character outside it; UTF-8 mode makes it UTF-8 everywhere
     "PYTHONUTF8": "1",
+    "WSL_UTF8": "1",  # wsl.exe itself prints UTF-16 otherwise
 }
 
 
@@ -71,14 +76,19 @@ class ShellInfo:
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            command if _PWSH_MUST_LEAD.match(command) else PWSH_UTF8_PREFIX + command,
+            ("" if _PWSH_MUST_LEAD.match(command) else PWSH_UTF8_PREFIX) + command + PWSH_EXIT_CODE,
         ]
 
 
 # BOM-less: [Text.Encoding]::UTF8 would prefix piped input to native programs with a BOM.
 PWSH_UTF8_PREFIX = (
     "[Console]::OutputEncoding=New-Object System.Text.UTF8Encoding $false;"
-    "$OutputEncoding=New-Object System.Text.UTF8Encoding $false; "
+    "$OutputEncoding=New-Object System.Text.UTF8Encoding $false\n"
+)
+# ``-Command`` ends with 1 for every failure: a program's own code (pytest's 5, a hook's 2)
+# has to be handed on.
+PWSH_EXIT_CODE = (
+    "\nif ($?) { exit 0 } elseif ($LASTEXITCODE) { exit $LASTEXITCODE } else { exit 1 }"
 )
 # Statements PowerShell only accepts at the very start of a script.
 _PWSH_MUST_LEAD = re.compile(r"^\s*(param\s*\(|using\s|#requires\b)", re.IGNORECASE)
@@ -286,7 +296,7 @@ class ShellTool:
             raise
         text, _complete = run.output_text()
         if finished:
-            marker = f"[exit code: {run.returncode}]"
+            marker = f"[exit code: {run.returncode}]{flood_note(run)}"
             meta: dict[str, Any] = {"exit_code": run.returncode}
             if run.active:  # a process it started (`server &`) still writes to the output
                 job = ctx.jobs.register(run)
@@ -326,6 +336,11 @@ class ShellTool:
 
 
 def _description(shell: ShellInfo) -> str:
+    # Windows ends every process KaroX started when it exits (karox6.lifetime).
+    posix = shell.kind == "bash" and shell.flavor != "git-bash"
+    outlive = (
+        "; start a service that must go on after it with `nohup CMD > LOG 2>&1 &`" if posix else ""
+    )
     common = (
         " Each call runs in a fresh process with stdin closed, in the workspace root unless "
         "`workdir` is given (prefer `workdir` over `cd`). Output is stdout and stderr merged, "
@@ -333,6 +348,7 @@ def _description(shell: ShellInfo) -> str:
         f"moving on. Default timeout {DEFAULT_TIMEOUT_MS} ms (max {MAX_TIMEOUT_MS}); a command "
         "still running at its timeout keeps running as a background job instead of being "
         "killed. Use `run_in_background` for servers and watchers, then job_output/job_kill. "
+        f"Background jobs end with the KaroX session{outlive}. "
         "To wait for a long command, call job_output with wait: true on its job: it returns "
         "as soon as the command ends, while `sleep N` always waits N seconds and a command "
         "detached with nohup or `&` is not tracked as a job. "

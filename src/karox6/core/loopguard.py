@@ -23,8 +23,8 @@ from typing import Any
 
 from karox6.lifetime import Job
 from karox6.tools.files import (
-    STATUS,
     StatusItem,
+    git_status,
     is_ignored,
     norm_path,
     parse_status,
@@ -61,6 +61,15 @@ class LoopGuard:
     _key: tuple[str, str] | None = None
     _count: int = 0
     _pending: list[str] = field(default_factory=list)
+
+    def observe_step(self, calls: list[tuple[str, str]]) -> bool:
+        """Record the calls of one reply. Several different ones count as one call, so that
+        a reply repeated as a whole is noticed too."""
+        same = [(name, canonical_arguments(raw)) for name, raw in calls]
+        if len(set(same)) > 1:
+            names = " + ".join(name for name, _ in same)
+            return self.observe(names, " ".join(arguments for _, arguments in same))
+        return any([self.observe(name, raw) for name, raw in calls])
 
     def observe(self, tool: str, raw_arguments: str) -> bool:
         """Record one executed call. Returns True when the hard stop is reached."""
@@ -306,10 +315,15 @@ def _git_snapshot(
     prefix: str = "",
     depth: int = 0,
 ) -> tuple[dict[str, _EntryState], str | None] | None:
-    proc = _run_git(root, *STATUS)
-    if proc is None or proc.returncode != 0:
+
+    def run(args: tuple[str, ...], limit: float) -> bytes | None:
+        proc = _run_git(root, *args, timeout=limit)
+        return proc.stdout if proc is not None and proc.returncode == 0 else None
+
+    out = git_status(root, run)
+    if out is None:
         return None
-    items, head = parse_status(proc.stdout)
+    items, head = parse_status(out)
     untracked_count = sum(1 for it in items if not it.tracked)
     hash_untracked = untracked_count <= _MAX_UNTRACKED_CONTENT_HASH
     entries: dict[str, _EntryState] = {}

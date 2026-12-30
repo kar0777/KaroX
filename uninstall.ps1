@@ -60,9 +60,9 @@ foreach ($dir in @($localBin, $toolBin) | Where-Object { $_ } | Select-Object -U
     if ($uvTool -and $dir -eq $toolBin) { continue }
     foreach ($name in "karox.exe", "karox6.exe") {
         $exe = Join-Path $dir $name
-        if (-not (Test-Path $exe)) { continue }
+        if (-not (Test-Path -LiteralPath $exe)) { continue }
         $venv = Venv-Of $exe
-        if (-not $venv -or -not (Test-Path (Join-Path $venv "Lib\site-packages\karox6"))) { continue }
+        if (-not $venv -or -not (Test-Path -LiteralPath (Join-Path $venv "Lib\site-packages\karox6"))) { continue }
         $launchers += $exe
         if ($venvs -notcontains $venv) { $venvs += $venv }
     }
@@ -75,9 +75,28 @@ foreach ($venv in $venvs) {
     else { $plan += "the karox6 package inside $venv (the folder stays)" }
 }
 $data = if ($env:KAROX_HOME) { $env:KAROX_HOME } else { Join-Path $HOME ".karox6" }
-$dataThere = Test-Path $data
+$dataThere = Test-Path -LiteralPath $data
+if ($dataThere) {  # KAROX_HOME is the home folder or above it
+    $full = (Get-Item -LiteralPath $data -Force).FullName.TrimEnd("\") + "\"
+    # The names can differ (a junction): a file put into the home folder shows it too.
+    $mark = ".karox-check-$PID"
+    $inside = ($HOME.TrimEnd("\") + "\").StartsWith($full, [StringComparison]::OrdinalIgnoreCase)
+    try {
+        [IO.File]::WriteAllText((Join-Path $HOME $mark), "")
+        $below = $mark
+        foreach ($name in @($HOME.TrimEnd("\").Split("\"))[-1..-20]) {
+            if (Test-Path -LiteralPath (Join-Path $data $below)) { $inside = $true }
+            if ($name) { $below = Join-Path $name $below }
+        }
+        Remove-Item -LiteralPath (Join-Path $HOME $mark) -Force
+    } catch { }
+    if ($inside) {
+        Warn "KAROX_HOME ($data) holds more than KaroX: that folder stays"
+        $KeepData = $true
+    }
+}
 if ($dataThere -and -not $KeepData) {
-    $mb = [Math]::Round(((Get-ChildItem $data -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum / 1MB), 1)
+    $mb = [Math]::Round(((Get-ChildItem -LiteralPath $data -Recurse -Force -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum / 1MB), 1)
     $plan += "data $data ($mb MB: settings, saved API keys, sessions, logs)"
 }
 $running = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
@@ -121,19 +140,19 @@ if ($uvTool) {
 }
 foreach ($venv in $venvs) {
     if ((Split-Path $venv -Leaf) -match "karox") {
-        try { Remove-Item -Recurse -Force $venv -ErrorAction Stop; Done "removed $venv" } catch { $failed += "$venv ($($_.Exception.Message))" }
+        try { Remove-Item -Recurse -Force -LiteralPath $venv -ErrorAction Stop; Done "removed $venv" } catch { $failed += "$venv ($($_.Exception.Message))" }
     } else {
         & (Join-Path $venv "Scripts\python.exe") -m pip uninstall -y --quiet karox6 2>$null
         if ($LASTEXITCODE -eq 0) { Done "removed karox6 from $venv" } else { $failed += "karox6 in $venv" }
     }
 }
 foreach ($exe in $launchers) {
-    if (Test-Path $exe) {
-        try { Remove-Item -Force $exe -ErrorAction Stop; Done "removed $exe" } catch { $failed += "$exe ($($_.Exception.Message))" }
+    if (Test-Path -LiteralPath $exe) {
+        try { Remove-Item -Force -LiteralPath $exe -ErrorAction Stop; Done "removed $exe" } catch { $failed += "$exe ($($_.Exception.Message))" }
     }
 }
 if ($dataThere -and -not $KeepData) {
-    try { Remove-Item -Recurse -Force $data -ErrorAction Stop; Done "removed $data" } catch { $failed += "$data ($($_.Exception.Message))" }
+    try { Remove-Item -Recurse -Force -LiteralPath $data -ErrorAction Stop; Done "removed $data" } catch { $failed += "$data ($($_.Exception.Message))" }
 }
 
 Write-Host ""

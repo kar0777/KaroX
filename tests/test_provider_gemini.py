@@ -304,3 +304,8 @@ def test_arguments_that_are_no_object_are_sent_back_as_an_empty_one():
     turns = [Message("user", "a"), Message("assistant", "", [ToolCall("c", "read", "null")])]
     body = GeminiProvider("https://example.test").build_body(ModelRequest("m", "", turns))
     assert body["contents"][1]["parts"][0]["functionCall"]["args"] == {}
+
+
+def test_a_refused_prompt_is_not_a_broken_connection():
+    result, _ = run([{"promptFeedback": {"blockReason": "SAFETY"}}])
+    assert result.finish_reason == "content_filter"

@@ -293,11 +293,19 @@ def _flags(args: list[str]) -> tuple[bool, bool]:
     return recursive, force
 
 
+_SAYS = {"echo", "printf", "write-output"}
+
+
 class _Checker:
     def __init__(self, cwd: Path, workspace: Path, home: Path) -> None:
         self.cwd = str(cwd).replace("\\", "/")
         self.home = _path(str(home), self.cwd, str(home)) or str(home)
         self.workspace = _path(str(workspace), self.cwd, self.home) or str(workspace)
+
+    def foreign(self, path: str, cwd: str) -> bool:
+        """Neither in the workspace nor in a folder for temporary files."""
+        temps = ["/tmp", "/var/tmp", _path(tempfile.gettempdir(), cwd, self.home) or ""]
+        return not any(t and _within(path, t) for t in (self.workspace, *temps))
 
     def scan(self, text: str, shell: str, cwd: str, depth: int = 0) -> DangerMatch | None:
         if depth > 8:
@@ -421,21 +429,29 @@ class _Checker:
                 args = args[index:]
             return (
                 self.simple(
-                    args, shell, cwd, depth + 1, [], outputs=outputs, herestrings=herestrings
+                    args,
+                    shell,
+                    cwd,
+                    depth + 1,
+                    [] if name == "xargs" else producer,
+                    outputs=outputs,
+                    herestrings=herestrings,
                 )
                 if depth < 8
                 else None
             )
         if name in {"bash", "sh", "zsh", "dash", "ksh", "pwsh", "powershell", "cmd"}:
+            inner_shell = (
+                "pwsh" if name in {"pwsh", "powershell"} else "cmd" if name == "cmd" else "bash"
+            )
+            options = all(arg.startswith(("-", "/")) for arg in args[1:])
+            if options or re.match(r"-\w*s$", next(iter(args[1:]), "")):  # it reads its commands
+                said = producer[1:] if producer and _basename(producer[0]) in _SAYS else []
+                for text in (*said, " ".join(said), *herestrings):
+                    if found := self.scan(text, inner_shell, cwd, depth + 1):
+                        return found
             for i, arg in enumerate(args[1:], 1):
                 if arg.lower() in {"-c", "-lc", "-command", "/c"} and i + 1 < len(args):
-                    inner_shell = (
-                        "pwsh"
-                        if name in {"pwsh", "powershell"}
-                        else "cmd"
-                        if name == "cmd"
-                        else "bash"
-                    )
                     found = self.scan(" ".join(args[i + 1 :]), inner_shell, cwd, depth + 1)
                     if found:
                         return found
@@ -472,7 +488,7 @@ class _Checker:
                 path = _path(target, cwd, self.home)
                 if path is not None and (recursive or force) and _git(target):
                     return _match("rm.git-metadata", target)
-                if not (recursive and force):
+                if not recursive:
                     continue
                 if path is None:
                     # An unset variable expands to nothing: `rm -rf $DIR/` deletes `/`.
@@ -487,10 +503,7 @@ class _Checker:
                 if stripped in {".", "*", "./*", "..", "$PWD", "${PWD}"} or path == self.workspace:
                     return _match("rm.recursive-force-cwd-self", target)
                 # Judge the resolved path, however it was spelled (~/x, $HOME/x, ../x, /x).
-                temps = ["/tmp", "/var/tmp", _path(tempfile.gettempdir(), cwd, self.home) or ""]
-                if not _within(path, self.workspace) and not any(
-                    t and _within(path, t) for t in temps
-                ):
+                if self.foreign(path, cwd):
                     return _match("rm.recursive-force-outside-cwd", target)
         if shell == "pwsh" and name in {"remove-item", "rm", "del", "rd", "rmdir", "ri"}:
             recursive = any(a.lower() in {"-recurse", "-r"} for a in args)
@@ -514,6 +527,8 @@ class _Checker:
                     or path == self.workspace
                 ):
                     return _match("powershell.remove-item-cwd-self", target)
+                if recursive and path and self.foreign(path, cwd):
+                    return _match("powershell.remove-item-outside-cwd", target)
         if (
             shell == "cmd"
             and name in {"rmdir", "rd", "del"}
@@ -527,6 +542,8 @@ class _Checker:
                 path = _path(target, cwd, self.home, shell=shell)
                 if target.lower() == "%userprofile%" or (path and _root(path, self.home)):
                     return _match("cmd.recursive-delete-root-or-home", target)
+                if path and self.foreign(path, cwd):
+                    return _match("cmd.recursive-delete-outside-cwd", target)
         if name == "dd" and any(a.startswith("of=") and _DEVICE.match(a[3:]) for a in args):
             return _match("dd.device-write", "disk device")
         if (

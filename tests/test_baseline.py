@@ -82,3 +82,24 @@ def test_only_the_listing_of_files_is_ended_early(tmp_path):
     (tmp_path / "done").unlink()
     assert stopped_after("ls-files") < 25
     assert not (tmp_path / "done").exists()
+
+
+def test_a_folder_that_became_an_ignored_file_is_not_written_through(tmp_path):
+    outside = tmp_path / "outside.txt"
+    outside.write_text("mine")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    make_repo(repo)
+    (repo / "build").write_text("new")
+    (repo / "settings.py").write_text("NEW = 1")  # tracked at the start, ignored since
+    (repo / ".gitignore").write_text("build\nsettings.py\n")
+    tree = tmp_path / "tree"
+    (tree / "build").mkdir(parents=True)
+    (tree / "settings.py").write_text("OLD = 1")
+    try:
+        (tree / "build" / "build").symlink_to(outside)
+    except OSError:
+        pytest.skip("symlinks need privileges here")
+    Baseline(repo, repo, "", tmp_path / "home", None)._copy_ignored(tree)
+    assert outside.read_text() == "mine"
+    assert (tree / "settings.py").read_text() == "OLD = 1"

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import json
 import os
 import re
@@ -22,6 +23,7 @@ from collections.abc import Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any, Protocol
+from urllib.parse import urlsplit
 
 from karox6 import __version__
 from karox6.chat_features import (
@@ -137,7 +139,7 @@ LIVE_COMMANDS = frozenset(
 )
 DIFF_CAP = 40_000
 _EXIT_LINE = re.compile(r"^\[exit code:\s*-?\d+")
-_EXIT_CODE = re.compile(r"^\[exit code:\s*(-?\d+)", re.MULTILINE)
+_EXIT_CODE = re.compile(r"^\[exit code:\s*(-?\d{1,10})\b", re.MULTILINE)
 _CLEAR_SCREEN = "\x1b[2J\x1b[H"
 MENTION_MAX_BYTES = 64 * 1024
 REPLAY_TURNS = 10  # exchanges a resumed session shows
@@ -180,8 +182,8 @@ COMMANDS: tuple[CommandSpec, ...] = (
     ),
     CommandSpec(
         "/compact",
-        "/compact",
-        "compact conversation history to free context",
+        "/compact [KEEP]",
+        "compact conversation history to free context; add what it must keep",
         "Workspace & Context",
     ),
     CommandSpec(
@@ -251,7 +253,10 @@ COMMANDS: tuple[CommandSpec, ...] = (
         "Tools & Bridge",
     ),
     CommandSpec(
-        "/mcp", "/mcp [SERVER]", "MCP servers: state, tools, how to add one", "Tools & Bridge"
+        "/mcp",
+        "/mcp [SERVER | login SERVER | logout SERVER]",
+        "MCP servers: state, tools, how to add one, signing in",
+        "Tools & Bridge",
     ),
     CommandSpec(
         "/update",
@@ -660,6 +665,7 @@ class ChatApp:
         self._turn_running = False
         self._jobs: list[Job] = []
         self._job_tasks: set[asyncio.Task[None]] = set()
+        self._said_running = ""
         self._held: list[str] = []  # what background work said during a turn
         self.on_jobs: Callable[[], None] | None = None  # the full-screen UI: redraw while busy
         self.update_source: Any = None  # karox6.update.Source (None: the default)
@@ -705,13 +711,17 @@ class ChatApp:
     def _new_session(self, **kwargs: Any) -> Session:
         from karox6.core.session import Session
 
-        return Session(
+        fresh = Session(
             self.config,
             self.provider,
             approver=self._approve,
             extra_tools=self.extra_tools,
             **kwargs,
         )
+        before = getattr(self, "session", None)
+        if before is not None:  # /new, /resume, /fork: a server started before goes on
+            fresh.jobs = before.jobs
+        return fresh
 
     async def run(self, *, banner: bool = True) -> int:
         """The chat loop. ``banner=False``: the caller has already shown the welcome card
@@ -786,6 +796,10 @@ class ChatApp:
         if start is not None:  # its process is gone: the start ends at once now
             with contextlib.suppress(Exception):
                 await start
+        session = getattr(self, "session", None)  # none yet when the chat ends early
+        if session is not None:  # the servers its turns started
+            with contextlib.suppress(Exception):
+                await session.close()
         if self._checkpoints is not None:
             self._checkpoints.abort()  # a snapshot still being taken must not delay the exit
 
@@ -923,6 +937,17 @@ class ChatApp:
                 held, self._held = self._held, []
                 for text in held:  # background work that finished during the turn
                     self.write(text)
+                self._say_running()
+
+    def _say_running(self) -> None:
+        """What the turns left running (a dev server), said when it changed."""
+        session = getattr(self, "session", None)
+        note = session.jobs.running_note() if session is not None else ""
+        if note and note != self._said_running:
+            self.write(
+                self.paint("dim", f"still running in the background: {_plain_text(note)}") + "\n"
+            )
+        self._said_running = note
 
     # -- background work ------------------------------------------------------------
 
@@ -1380,7 +1405,12 @@ class ChatApp:
             return
         record, dropped = self._undone.pop()
         files = await self._move_files(record, back=False)
-        self.session.extend(dropped)
+        if dropped:
+            self.session.extend(dropped)
+        else:  # the undo left a note instead (_undo): it no longer holds
+            self.session.note_for_model(
+                "redo", "[The user put that turn back: the files hold its changes again.]"
+            )
         self._turns.append(record)
         title = clip(_plain_text(record.prompt), 70)
         self.write(f"redid: {self.paint('bold', title)}\n")
@@ -1664,9 +1694,17 @@ class ChatApp:
         if self.approval_mode == "allow":
             return True
         self._end_stream()
+        if self._read_answer is _plain_read and not sys.stdin.isatty():
+            # The next line of piped input is a message, not an answer to this.
+            self.write(
+                self.paint("yellow", f"  refused: {_plain_text(request.summary)[:160]}")
+                + self.paint("dim", " (nobody to ask; --approve-dangerous allow runs it)")
+                + "\n"
+            )
+            return False
         if self.approval_mode == "deny":
             self.write(
-                self.paint("yellow", f"  refused: {request.summary[:160]}")
+                self.paint("yellow", f"  refused: {_plain_text(request.summary)[:160]}")
                 + self.paint("dim", " (/approve ask to be asked)")
                 + "\n"
             )
@@ -1719,7 +1757,7 @@ class ChatApp:
         elif name == "/cost":
             self._show_cost()
         elif name == "/compact":
-            await self._compact()
+            await self._compact(arg)
         elif name == "/new":
             self.session = self._new_session()
             self._forget_turns()
@@ -1742,7 +1780,11 @@ class ChatApp:
         elif name == "/export":
             self._export(arg)
         elif name == "/mcp":
-            self.write(mcp_report(self.mcp, self.paint, self.glyph, arg))
+            verb, _, server = arg.partition(" ")
+            if verb in ("login", "logout") and server.strip():
+                self._mcp_sign_in(server.strip(), out=verb == "logout")
+            else:
+                self.write(mcp_report(self.mcp, self.paint, self.glyph, arg))
         elif name == "/sessions":
             from karox6.core.store import recent_sessions
 
@@ -1997,17 +2039,19 @@ class ChatApp:
                 + "\n"
             )
 
-    async def _compact(self) -> None:
+    async def _compact(self, keep: str = "") -> None:
         if len(self.session.messages) < 3:
             self.write("nothing to compact yet\n")
             return
-        await self._run_with_display(self._compact_history, "compacting context")
+        await self._run_with_display(
+            functools.partial(self._compact_history, keep), "compacting context"
+        )
 
-    async def _compact_history(self) -> str:
+    async def _compact_history(self, keep: str = "") -> str:
         from karox6.providers.base import ProviderError
 
         try:
-            events = await self.session.compact(emit=self.render)
+            events = await self.session.compact(emit=self.render, keep=keep)
         except ProviderError as exc:
             reason = _plain_text(str(exc))
             message = f"{self.glyph['fail']} compaction failed: {reason}"
@@ -2321,8 +2365,9 @@ class ChatApp:
                 self.write("the bridge is not running\n")
                 return
             with self.busy("stopping the bridge"):
-                await asyncio.to_thread(b.stop)
-            self.write("bridge stopped (its Tailscale route is removed)\n")
+                left = await asyncio.to_thread(b.stop)
+            route = left or "its Tailscale route is removed"
+            self.write(f"bridge stopped ({route})\n")
             return
         if arg in ("url", "log"):
             if not b.running():
@@ -2373,6 +2418,44 @@ class ChatApp:
             self._bridge_card()
 
         self.background("starting the bridge (Tailscale Funnel)", wait)
+
+    def _mcp_sign_in(self, name: str, *, out: bool) -> None:
+        """``/mcp login SERVER``: the browser signs in while the chat goes on."""
+        from karox6 import plugins
+        from karox6.mcp import signin
+        from karox6.mcp.client import McpClientError, configured_servers, expand_vars, server_url
+
+        home = self.config.home
+        path = self.mcp.path if self.mcp is not None else home / "mcp.json"
+        servers = {**plugins.mcp_servers(home, warn=lambda _text: None)}
+        servers |= configured_servers(path) if path is not None else {}
+        spec = servers.get(name) or {}
+        if not spec.get("url"):
+            known = ", ".join(n for n, s in servers.items() if s.get("url")) or "none"
+            self.write(f"no MCP server with a url named {_plain_text(name)}; there are: {known}\n")
+            return
+        try:
+            url = server_url(spec)
+            client = {
+                key: expand_vars(value) if isinstance(value, str) else value
+                for key, value in (spec.get("oauth") or {}).items()
+            }
+        except McpClientError as exc:
+            self.write(self.paint("red", str(exc)) + "\n")
+            return
+        if out:
+            gone = signin.forget_grant(home, url)
+            self.write(f"{name}: {'signed out' if gone else 'was not signed in'}\n")
+            return
+
+        async def work(_job: Job) -> None:
+            await signin.sign_in(
+                url, home, client_spec=client, say=lambda line: self.say(_plain_text(line) + "\n")
+            )
+            done = self.paint("green", f"{self.glyph['ok']} signed in to {name}")
+            self.say(f"{done}; its tools are there after a restart of the chat\n")
+
+        self.background(f"signing in to {name}", work)
 
     async def _tailscale_ready(self) -> bool:
         """Before the first /bridge: install Tailscale and sign in, with the user's yes."""
@@ -2502,7 +2585,9 @@ class ChatApp:
             lines.append(f"cost       ${s.cost_usd:.4f}")
         bridge = self._bridge_instance
         if bridge is not None and bridge.running():
-            lines.append(f"bridge     {bridge.mode} {bridge.url}")
+            # not the whole address: it ends with the key to this computer
+            host = urlsplit(bridge.url or "").hostname or "starting"
+            lines.append(f"bridge     {bridge.mode} {host} (/bridge url shows the address)")
         self.write("\n".join(lines) + "\n")
 
     def _show_cost(self) -> None:
@@ -2649,10 +2734,11 @@ class _WorkspaceFiles:
             from karox6.tools.search import _list_files
 
             try:
-                self._files = sorted(_list_files(self.workspace, include_ignored=False))
+                self._files = sorted(_list_files(self.workspace))
             except OSError:
                 self._files = []
-            self._expires = time.monotonic() + self.ttl_s
+            done = time.monotonic()  # a listing that takes long is kept longer
+            self._expires = done + max(self.ttl_s, 10 * (done - now))
         return self._files
 
 
@@ -3018,6 +3104,9 @@ def secret_reader() -> ReadLine:
             pass
 
     async def fallback(prompt: str) -> str:
+        if not sys.stdin.isatty():
+            # Input from a pipe: getpass on Windows waits for the keyboard all the same.
+            return await _plain_read(prompt)
         import getpass
 
         return await asyncio.to_thread(getpass.getpass, prompt)

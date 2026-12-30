@@ -114,8 +114,8 @@ def test_git_failure_keeps_previous_hash_and_timeout_disables_guard(
     cfg = SessionConfig(model="m", workspace=ws, home=tmp_path / "home_to")
     events = run(Session(cfg, provider))
     assert finished(events).status == "completed"
-    # Call 1 at initialize(), call 2 on step 1 raises TimeoutExpired -> disabled, 0 calls after!
-    assert timeout_calls == 2
+    # Call 1 at initialize(), calls 2 and 3 time out on step 1: disabled, no call after
+    assert timeout_calls == 3
     assert not [e for e in events if isinstance(e, ev.Notice) and e.kind == "progress_guard"]
 
 
@@ -689,3 +689,31 @@ def test_progress_guard_counts_new_page_checks_as_progress(tmp_path: Path, name:
     assert notices("h1", [{"action": "js", "code": f"check({i})"} for i in range(15)]) == 0
     same = [{"action": "js", "code": f"check({i % 2})"} for i in range(15)]
     assert notices("h2", same) == 1
+
+
+@needs_git
+def test_a_dirty_file_changed_by_a_command_is_reported(tmp_path: Path) -> None:
+    ws = make_repo(tmp_path)
+    for name in ("app.py", "notes.txt"):
+        (ws / name).write_text("dirty before\n", encoding="utf-8")
+    tracker = FileTracker(ws)
+    assert tracker.changed_files() == []
+    (ws / "app.py").write_text("and changed by a shell command\n", encoding="utf-8")
+    assert tracker.changed_files() == ["app.py"]
+
+
+def test_a_file_dirty_at_the_start_and_then_removed_or_restored_counts(tmp_path: Path) -> None:
+    ws = tmp_path
+    git(ws, "init", "-q")
+    for name in ("a.py", "b.py"):
+        (ws / name).write_text("1\n", encoding="utf-8")
+    git(ws, "add", ".")
+    git(ws, "-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "base")
+    (ws / "a.py").write_text("22\n", encoding="utf-8")
+    (ws / "b.py").write_text("33\n", encoding="utf-8")
+    (ws / "notes.txt").write_text("n", encoding="utf-8")
+    tracker = FileTracker(ws)
+    assert tracker.changed_files() == []
+    (ws / "notes.txt").unlink()
+    git(ws, "checkout", "--", "a.py")
+    assert tracker.changed_files() == ["a.py", "notes.txt"]

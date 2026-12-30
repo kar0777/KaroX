@@ -16,7 +16,10 @@ from karox6.providers.base import (
     ModelRequest,
     ModelResponse,
     ProviderError,
+    empty_reply,
     is_empty,
+    json_post,
+    portable_calls,
 )
 
 CACHE_MESSAGE_BREAKPOINTS = 2
@@ -83,12 +86,12 @@ class AnthropicProvider(StreamProvider):
 
     def build_body(self, request: ModelRequest) -> dict[str, Any]:
         messages: list[dict[str, Any]] = []
-        for m in request.messages:
+        for m in portable_calls(request.messages):
             role = "assistant" if m.role == "assistant" else "user"
             blocks: list[dict[str, Any]] = []
             if role == "assistant":
                 blocks.extend(m.extra.get("anthropic_thinking") or [])
-                if m.content:
+                if m.content.strip():  # the API refuses a text of spaces
                     blocks.append({"type": "text", "text": m.content})
                 for call in m.tool_calls:
                     use = {"type": "tool_use", "id": call.id, "name": call.name}
@@ -124,10 +127,11 @@ class AnthropicProvider(StreamProvider):
         # one makes the read exact: without it the API only looks 20 blocks back from
         # the new breakpoint, and a step with many parallel tool calls adds more blocks
         # than that, so the whole conversation was written to the cache again at 1.25x.
+        cache = {"type": "ephemeral", "ttl": "1h"} if request.pauses else {"type": "ephemeral"}
         marked = 0
         for msg in reversed(messages):
             if msg["role"] == "user" and msg["content"]:
-                msg["content"][-1]["cache_control"] = {"type": "ephemeral"}
+                msg["content"][-1]["cache_control"] = dict(cache)
                 marked += 1
                 if marked == CACHE_MESSAGE_BREAKPOINTS:
                     break
@@ -140,9 +144,7 @@ class AnthropicProvider(StreamProvider):
             "stream": True,
         }
         if request.system:
-            body["system"] = [
-                {"type": "text", "text": request.system, "cache_control": {"type": "ephemeral"}}
-            ]
+            body["system"] = [{"type": "text", "text": request.system, "cache_control": cache}]
         if request.tools:
             body["tools"] = [
                 {"name": t.name, "description": t.description, "input_schema": t.parameters}
@@ -183,6 +185,49 @@ class AnthropicProvider(StreamProvider):
         body.update(request.extra_body)
         return body
 
+    def _address(self) -> tuple[str, dict[str, str]]:
+        headers = {
+            "content-type": "application/json",
+            "anthropic-version": "2023-06-01",
+            **self.headers,
+        }
+        if self.api_key:
+            headers["x-api-key"] = self.api_key
+        return self.base_url.rstrip("/") + "/v1/messages", headers
+
+    async def keep_warm(self, request: ModelRequest) -> Usage | None:
+        """Read the cache entry of ``request`` once more so that it lives five minutes
+        longer: the same request with no output, billed as a cache read. None when it
+        cannot be done or the entry was not found (then there is nothing to keep)."""
+        import httpx
+
+        body = self.build_body(request)
+        thinking = body.get("thinking") or {}
+        if request.pauses or thinking.get("type") == "enabled":  # an hour already; refused
+            return None
+        body["max_tokens"] = 0
+        del body["stream"]
+        url, headers = self._address()
+        if "block_binding" in thinking:
+            betas = [headers.get("anthropic-beta"), BINDING_BETA]
+            headers["anthropic-beta"] = ",".join(b for b in betas if b)
+        try:
+            reply = await self._http().post(url, **json_post(body, headers), timeout=60)
+            said = reply.json().get("usage") if reply.status_code == 200 else None
+            read = int(said["cache_read_input_tokens"]) if said else 0
+            written = int(said.get("cache_creation_input_tokens") or 0) if said else 0
+            fresh = int(said.get("input_tokens") or 0) if said else 0
+        except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError):
+            return None
+        if not said:
+            return None
+        return Usage(
+            input_tokens=fresh + read + written,
+            cached_tokens=read,
+            written_tokens=written,
+            requests=1,
+        )
+
     async def complete(
         self, request: ModelRequest, on_delta: DeltaCallback | None = None
     ) -> ModelResponse:
@@ -206,6 +251,8 @@ class AnthropicProvider(StreamProvider):
                 u = msg.get("usage") or {}
                 usage.cached_tokens = int(u.get("cache_read_input_tokens") or 0)
                 usage.written_tokens = int(u.get("cache_creation_input_tokens") or 0)
+                hour = (u.get("cache_creation") or {}).get("ephemeral_1h_input_tokens")
+                usage.kept_tokens = int(hour or 0)
                 usage.input_tokens = (
                     int(u.get("input_tokens") or 0) + usage.cached_tokens + usage.written_tokens
                 )
@@ -253,14 +300,7 @@ class AnthropicProvider(StreamProvider):
                 done = True
             return done
 
-        headers = {
-            "content-type": "application/json",
-            "anthropic-version": "2023-06-01",
-            **self.headers,
-        }
-        if self.api_key:
-            headers["x-api-key"] = self.api_key
-        url = self.base_url.rstrip("/") + "/v1/messages"
+        url, headers = self._address()
 
         def flowing() -> bool:
             return bool(text) or any(fragments.values())
@@ -316,5 +356,5 @@ class AnthropicProvider(StreamProvider):
             extra={"anthropic_thinking": thinking} if thinking else {},
         )
         if is_empty(message) and finish not in ("length", "content_filter"):
-            raise ProviderError("empty_response", "the model returned no text and no tool calls")
+            raise empty_reply(usage)
         return ModelResponse(message, usage, finish, model)

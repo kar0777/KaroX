@@ -13,6 +13,7 @@ import subprocess
 import time
 from pathlib import Path
 
+from karox6.core.rules import project_instructions
 from karox6.tools.shell import ShellInfo
 
 BASE_PROMPT = """You are KaroX, an autonomous software engineering agent. You work in the user's project through tools: you run shell commands and read, search and edit files. Nobody is available to answer questions during the run, so carry the task through to a verified result on your own. When something is ambiguous, choose the most reasonable interpretation consistent with the codebase and continue.
@@ -91,18 +92,20 @@ def with_page_tests(base: str) -> str:
     return base.replace("\n\n# Efficiency", f"\n{PAGE_TESTS_RULE}\n\n# Efficiency", 1)
 
 
-INSTRUCTION_FILES = ("AGENTS.md", "CLAUDE.md", "KAROX.md")
-INSTRUCTIONS_MAX_CHARS = 16_000
-
-
 def build_system_prompt(
-    workspace: Path, shell: ShellInfo, *, base: str | None = None, append: str | None = None
+    workspace: Path,
+    shell: ShellInfo,
+    *,
+    base: str | None = None,
+    append: str | None = None,
+    git_root: Path | None = None,
+    home: Path | None = None,
 ) -> str:
     parts = [base or BASE_PROMPT]
     if append and append.strip():
         parts.append(append.strip())
     parts.append(environment_block(workspace, shell))
-    instructions = project_instructions(workspace)
+    instructions = project_instructions(workspace, git_root, home)
     if instructions:
         parts.append(instructions)
     return "\n\n".join(parts)
@@ -262,6 +265,14 @@ def _git(workspace: Path, *args: str) -> str | None:
     return proc.stdout.decode("utf-8", "replace").strip()
 
 
+_MOMENT = re.compile(r"^- (?:Date|Git): .*$", re.M)
+
+
+def without_moment(prompt: str) -> str:
+    """The system prompt without the lines that change by themselves."""
+    return _MOMENT.sub("", prompt)
+
+
 def git_summary(workspace: Path) -> str:
     if _git(workspace, "rev-parse", "--is-inside-work-tree") != "true":
         return "Git: not a git repository"
@@ -272,41 +283,6 @@ def git_summary(workspace: Path) -> str:
     return f"Git: repository on branch {branch}, {state}"
 
 
-def project_instructions(workspace: Path) -> str:
-    """AGENTS.md / CLAUDE.md / KAROX.md from the workspace (and its git root), bounded."""
-    roots = [workspace]
-    git_root = _git_root(workspace)
-    if git_root is not None and git_root != workspace:
-        roots.insert(0, git_root)
-    seen: set[str] = set()
-    chunks: list[str] = []
-    budget = INSTRUCTIONS_MAX_CHARS
-    for root in roots:
-        for name in INSTRUCTION_FILES:
-            if budget <= 0:  # spent: a negative slice below would keep almost everything
-                break
-            path = root / name
-            try:
-                if not path.is_file() or path.stat().st_size > 1_000_000:
-                    continue
-                text = path.read_text(encoding="utf-8", errors="replace").strip()
-            except OSError:
-                continue
-            if not text or text in seen:
-                continue
-            seen.add(text)
-            if len(text) > budget:
-                text = text[:budget] + "\n[... truncated ...]"
-            budget -= len(text)
-            chunks.append(f'<instructions file="{path}">\n{text}\n</instructions>')
-    if not chunks:
-        return ""
-    return (
-        "Project instructions from the repository (follow them unless they conflict with the "
-        "task):\n" + "\n".join(chunks)
-    )
-
-
 def _git_root(workspace: Path) -> Path | None:
     root = _git(workspace, "rev-parse", "--show-toplevel")
-    return Path(root) if root else None
+    return Path(root).resolve() if root else None

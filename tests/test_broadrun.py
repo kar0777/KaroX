@@ -356,6 +356,8 @@ def test_what_stands_before_the_broad_tests_runs(ctx, repo, gate):  # noqa: F811
     gate.insists = False
     gate.answered.clear()
     assert gate.stop("touch y; pytest tests; sed -i s/a/b/ lib.py", ctx, repo) is None
+    # and what the first part moved away has to come back
+    assert gate.stop("mv a a.bak; pytest tests; mv a.bak a", ctx, repo) is None
     # directories only: nothing is left to run
     gate.insists = False
     gate.answered.clear()
@@ -373,3 +375,10 @@ def test_a_background_command_is_not_cut(ctx, repo, gate):  # noqa: F811
         return said.content
 
     assert "Started background job" in asyncio.run(start())
+
+
+def test_a_command_that_puts_a_file_back_afterwards_is_not_cut():
+    from karox6.tools import broadrun
+
+    for rest in ("git restore app.ini", "git stash pop", "mv a b"):
+        assert broadrun._CLEANS.search(f"cp t.ini app.ini; pytest tests; {rest}", 20)

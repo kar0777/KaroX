@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-6.0.0b10_beta-e0a23f" alt="Version 6.0.0b10 beta"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-6.0.0b11_beta-e0a23f" alt="Version 6.0.0b11 beta"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4bdc9c" alt="License: MIT"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-%3E%3D3.12-6f8a80" alt="Python 3.12 or newer"></a>
   <a href="#supported-by"><img src="https://img.shields.io/badge/supporters-33-7C3AED" alt="33 supporters"></a>
@@ -160,7 +160,7 @@ Every run, table and caveat, plus how to reproduce them: [docs/benchmarks.md](do
 
 ## <img src="docs/assets/icons/flask.svg" width="24" height="24" alt=""> Beta
 
-KaroX 6.0.0b10 is a beta. The terminal agent is the most mature part; the bridge and the chat UI are still growing. The command is `karox`, and the Python package is `karox6`.
+KaroX 6.0.0b11 is a beta. The terminal agent is the most mature part; the bridge and the chat UI are still growing. The command is `karox`, and the Python package is `karox6`.
 
 Found a bug or have an idea? [Open an issue](https://github.com/kar0777/KaroX/issues). Pull requests are welcome; CI runs lint, types, tests and a speed check on all three systems.
 

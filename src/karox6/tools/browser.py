@@ -364,6 +364,8 @@ def _remove_stale_copies(folder: Path) -> None:
     cutoff = time.time() - 600
     with contextlib.suppress(OSError):
         for stale in folder.glob(f"{COPY_PREFIX}*.html"):
+            if not re.fullmatch(re.escape(COPY_PREFIX) + r"[0-9a-f]{8}\.html", stale.name):
+                continue  # not one of ours
             with contextlib.suppress(OSError):
                 if stale.stat().st_mtime < cutoff:
                     stale.unlink()

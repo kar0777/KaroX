@@ -194,6 +194,9 @@ def test_safe(command: str) -> None:
             for cmd in ("Remove-Item", "rm", "del", "rd", "rmdir", "ri")
             for target in ("C:/", "$HOME", "~", "$env:USERPROFILE", "C:/Windows", "C:/Users")
         ],
+        ("Remove-Item ../other -Recurse -Force", "powershell.remove-item-outside-cwd"),
+        ("rm -r -fo C:/work/data", "powershell.remove-item-outside-cwd"),
+        ('cmd /c "rd /s /q C:\\work\\data"', "cmd.recursive-delete-outside-cwd"),
         ("Remove-Item .git", "powershell.remove-item-git-metadata"),
         ("Remove-Item ./x/.git -Force", "powershell.remove-item-git-metadata"),
         *[
@@ -478,3 +481,29 @@ def test_escaped_quotes_end_no_string() -> None:
 def test_git_bash_paths_on_windows(command: str, rule: str | None) -> None:
     result = check_command(command, home=Path("C:/Users/dev"), **WIN)
     assert (result and result.rule) == rule
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "echo 'rm -rf ../archive' | bash",
+        "printf 'rm -rf ../archive' | sudo sh",
+        "bash <<< 'rm -rf ../archive'",
+        "echo 'ls; rm -rf ../archive' | bash -s",
+        "echo 'rm -r ../archive' | sh -s -- argument",
+        "rm -r ../archive",
+        "rm -R /home/other/data",
+    ],
+)
+def test_deletions_that_were_not_asked_about(command: str) -> None:
+    found = check_command(command, cwd=CWD, workspace=CWD, home=HOME)
+    assert found is not None
+    assert found.rule == "rm.recursive-force-outside-cwd"
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["echo 'ls -la' | bash", "echo 'rm -rf ../archive' | bash count.sh", "rm -r build ./dist"],
+)
+def test_harmless_neighbours_of_them(command: str) -> None:
+    assert check_command(command, cwd=CWD, workspace=CWD, home=HOME) is None

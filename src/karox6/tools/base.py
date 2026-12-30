@@ -141,7 +141,9 @@ def parse_arguments(raw: str, schema: dict[str, Any]) -> dict[str, Any]:
             out[key] = val  # unknown keys pass through unvalidated (tools may accept aliases)
             continue
         if val is None:
-            if key in required:
+            if _takes_null(spec):
+                out[key] = None  # "assignee": null clears it; leaving it out would not
+            elif key in required:
                 problems.append(f"'{key}' must not be null")
             continue
         coerced, ok = _coerce(val, spec)
@@ -158,6 +160,14 @@ def parse_arguments(raw: str, schema: dict[str, Any]) -> dict[str, Any]:
     if problems:
         raise ToolArgsError("invalid arguments: " + "; ".join(problems))
     return out
+
+
+def _takes_null(spec: dict[str, Any]) -> bool:
+    kind = spec.get("type")
+    if kind == "null" or (isinstance(kind, list) and "null" in kind) or spec.get("nullable"):
+        return True
+    choices = [*(spec.get("anyOf") or []), *(spec.get("oneOf") or [])]
+    return any(isinstance(choice, dict) and _takes_null(choice) for choice in choices)
 
 
 def _coerce(val: Any, spec: dict[str, Any]) -> tuple[Any, bool]:

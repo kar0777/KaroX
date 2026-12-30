@@ -5,6 +5,7 @@ import json
 
 import pytest
 
+from karox6.core.messages import image_payload
 from karox6.core.session import Session, SessionConfig
 from karox6.models import image_limit, model_info, rejects_images, remember
 from karox6.providers.base import ProviderError
@@ -81,6 +82,65 @@ def test_rejects_images():
     # "takes none" with an unrelated limit in the same message is still "takes none"
     assert rejects_images("bad_request", "image input is unsupported; max tokens is 4096")
     assert not rejects_images("bad_request", "image exceeds the maximum size of 5 MB")
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "messages.4.content.1.image.source.base64.data: Could not process image",
+        "messages.0.content.1.image.source.base64.data: At least one of the image dimensions "
+        "exceed max allowed size: 8000 pixels",
+        "You uploaded an unsupported image. Please make sure your image has of one the "
+        "following formats: ['png', 'jpeg', 'gif', 'webp'].",
+        "The image data you provided does not represent a valid image.",
+        "messages.0.content.1.image.source.base64: The image was specified using the image/png "
+        "media type, but the image appears to be a image/jpeg image",
+        "Unable to process input image. Please retry or report",
+    ],
+)
+def test_one_bad_picture_is_left_out_and_the_model_keeps_its_eyes(tmp_path, message):
+    refused = ProviderError("bad_request", message)
+    provider = ScriptedProvider(
+        [
+            Turn(calls=[("shot", {})]),
+            Turn(calls=[("shot", {})]),
+            Turn(error=refused),
+            Turn(text="done"),
+        ]
+    )
+    home = tmp_path / "h"
+    config = SessionConfig(model="claude-haiku-5-5", workspace=tmp_path, home=home)
+    session = Session(config, provider, tools=[_picture_tool(tmp_path)])
+    events = _run(session, "look", None)
+    assert events[-1].status == "completed"
+    assert not (home / "models.json").exists()  # nothing learned about the model
+    first, second = [m for m in session.messages if m.images]
+    sent = [i["path"] for m in provider.requests[-1].messages for i in m.images]
+    assert sent == [i["path"] for i in first.images]  # only the new one is the culprit
+    assert "provider refused it" in str(provider.requests[-1].messages)
+    assert second.images
+
+
+def test_a_request_too_large_for_its_pictures_keeps_the_newest(tmp_path, monkeypatch):
+    from karox6.core import session as session_mod
+
+    monkeypatch.setattr(session_mod, "BIG_PICTURES", 1)
+    refused = ProviderError("bad_request", "Request exceeds the maximum size", status=413)
+    provider = ScriptedProvider(
+        [Turn(calls=[("shot", {})] * 3), Turn(error=refused), Turn(text="done")]
+    )
+    config = SessionConfig(model="claude-haiku-5-5", workspace=tmp_path, home=tmp_path / "h")
+    events = _run(Session(config, provider, tools=[_picture_tool(tmp_path)]), "look", None)
+    assert events[-1].status == "completed"
+    assert sum(len(m.images) for m in provider.requests[-1].messages) == 1
+
+
+def test_the_type_of_a_picture_comes_from_its_bytes(tmp_path):
+    path = tmp_path / "photo.png"
+    path.write_bytes(b"\xff\xd8\xff\xe0rest")
+    payload = image_payload({"path": str(path), "media_type": "image/png"})
+    assert payload is not None
+    assert payload[0] == "image/jpeg"
 
 
 def test_a_picture_limit_resends_fewer_and_learns_nothing(tmp_path):
@@ -235,13 +295,19 @@ def test_a_conversation_is_shortened_below_the_models_price_step(tmp_path):
         assert model_info(name).price_step == 100_000
         assert threshold(name) == 90_000
     assert threshold("claude-sonnet-5-6") == 320_000
+    assert threshold("claude-sonnet-5-6", context_window=1_000_000) == 320_000
+    assert threshold("claude-sonnet-5-6", context_limit=500_000) == 400_000
+    assert (
+        model_info("gpt-6.2-sol").price_step == model_info("openai/gpt-5.4").price_step == 272_000
+    )
+    assert model_info("gpt-5.2").price_step is None
     assert threshold("claude-haiku-4-5") < 160_000  # no step: its window decides
     assert threshold("claude-haiku-5-5", context_window=64_000) < 60_000  # the smaller limit
     assert threshold("claude-haiku-5-5", compact_at_tokens=200_000) == 200_000  # asked for
 
     (tmp_path / "home").mkdir(exist_ok=True)
     (tmp_path / "home" / "models.json").write_text(
-        json.dumps({"models": {"my-model": {"price_step": 200_000}, "other": {"price_step": 0}}})
+        json.dumps({"models": {"my-model": {"price_step": 150_000}, "other": {"price_step": 0}}})
     )
-    assert threshold("my-model") == 180_000
+    assert threshold("my-model") == 135_000
     assert threshold("other") == 320_000

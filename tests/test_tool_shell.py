@@ -374,11 +374,13 @@ def test_finished_reported_jobs_are_forgotten_beyond_a_limit():
     from karox6.tools.jobs import KEEP_FINISHED, JobManager
 
     jobs = JobManager()
-    done = SimpleNamespace(active=False, returncode=0, killed=False, command="true")
+    done = SimpleNamespace(active=False, returncode=0, killed=False, flooded=False, command="true")
     for _ in range(KEEP_FINISHED + 10):
         jobs.register(done)  # type: ignore[arg-type]
         jobs.drain_finished()
-    running = jobs.register(SimpleNamespace(active=True, returncode=None, command="sleep"))
+    running = jobs.register(
+        SimpleNamespace(active=True, returncode=None, flooded=False, command="sleep")
+    )
     assert len(jobs._jobs) == KEEP_FINISHED + 1
     assert jobs.get("1") is None
     assert jobs.get(str(KEEP_FINISHED + 10)) is not None
@@ -421,19 +423,21 @@ def test_job_kill_stops_a_child_after_the_shell_exited(ctx):
     job = ctx.jobs.register(run)
     result = asyncio.run(JobKillTool().run({"job_id": job.id}, ctx))
     assert run.kills == 1
-    assert "stopped" in result.content
+    # Windows does not tell whose child it was, so it cannot be stopped there: said so
+    wanted = "may still run" if sys.platform == "win32" else "stopped"
+    assert wanted in result.content
     again = asyncio.run(JobKillTool().run({"job_id": job.id}, ctx))
     assert "already finished" in again.content
 
 
 def test_pwsh_argv_switches_output_to_utf8():
-    from karox6.tools.shell import PWSH_UTF8_PREFIX, ShellInfo
+    from karox6.tools.shell import PWSH_EXIT_CODE, PWSH_UTF8_PREFIX, ShellInfo
 
     info = ShellInfo("pwsh", "pwsh", "pwsh")
-    assert info.argv("Get-ChildItem")[-1] == PWSH_UTF8_PREFIX + "Get-ChildItem"
+    assert info.argv("Get-ChildItem")[-1] == PWSH_UTF8_PREFIX + "Get-ChildItem" + PWSH_EXIT_CODE
     assert "UTF8Encoding $false" in PWSH_UTF8_PREFIX  # no BOM on piped input
     for lead in ("param($x) $x", "  using namespace System", "#Requires -Version 5"):
-        assert info.argv(lead)[-1] == lead  # must stay the first statement
+        assert info.argv(lead)[-1].startswith(lead)  # must stay the first statement
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows PowerShell")
@@ -532,6 +536,7 @@ def test_a_look_at_a_job_whose_shell_left_does_not_hide_its_end(ctx):
 
     async def scenario():
         run = SimpleNamespace(
+            flooded=False,
             active=True,
             returncode=0,
             command="serve &",
@@ -551,3 +556,89 @@ def test_a_look_at_a_job_whose_shell_left_does_not_hide_its_end(ctx):
         assert "DONE" in "".join(ctx.jobs.drain_finished())
 
     asyncio.run(scenario())
+
+
+def test_a_command_that_prints_without_end_is_stopped(ctx, monkeypatch):
+    from karox6.tools import proc
+
+    monkeypatch.setattr(proc, "MAX_OUTPUT_BYTES", 3_000_000)
+    flood = {"command": python("while True: print('x' * 1000)")}
+
+    async def scenario():
+        result = await ShellTool(ctx.shell).run(flood, ctx)
+        assert "stopped after 3 MB of output" in result.content
+        assert "timed_out" not in result.meta
+        started = await ShellTool(ctx.shell).run({**flood, "run_in_background": True}, ctx)
+        job_id = started.meta["job_id"]
+        ended = await JobOutputTool().run({"job_id": job_id, "timeout": 30000}, ctx)
+        assert "stopped after 3 MB of output" in ended.content
+        job = ctx.jobs.get(job_id)
+        assert job is not None
+        assert job.run.log_path.stat().st_size < 4_000_000
+
+    asyncio.run(scenario())
+
+
+RUSSIAN = ("cp866", "cp1251")
+
+
+@pytest.mark.parametrize("page", RUSSIAN)
+def test_output_in_a_windows_code_page_is_readable(page):
+    from karox6.tools.proc import decode_output
+
+    said = "Ответ от 127.0.0.1: число байт=32\r\nФайл не найден: отчёт.txt\r\n"
+    assert decode_output(said.encode(page), RUSSIAN) == said
+    mixed = "сборка →\n".encode() + said.encode(page) + "готово ✓\n".encode()
+    assert decode_output(mixed, RUSSIAN) == f"сборка →\n{said}готово ✓\n"
+
+
+def test_western_pages_are_told_apart():
+    from karox6.tools.proc import decode_output
+
+    said = 'Der Befehl "zürück" wurde nicht gefunden, größere Änderung nötig\n'
+    for page in ("cp850", "cp1252"):
+        assert decode_output(said.encode(page), ("cp850", "cp1252")) == said
+
+
+def test_cut_utf8_and_binary_output_are_not_taken_for_a_code_page():
+    from karox6.tools.proc import decode_output
+
+    whole = "привет мир\nещё строка".encode()
+    assert decode_output(whole[1:-1], RUSSIAN) == "\ufffdривет мир\nещё строк\ufffd"
+    assert decode_output(b"\x00\x01\xff\xfe\n", RUSSIAN) == "\x00\x01\ufffd\ufffd\n"
+    assert decode_output("да\n".encode("cp866"), ()) == "\ufffd\ufffd\n"
+
+
+def test_git_never_waits_for_an_editor(ctx, monkeypatch):
+    monkeypatch.delenv("GIT_EDITOR", raising=False)  # the machine that tests may have one
+    who = "git -c user.name=a -c user.email=a@b.c -c core.editor='sleep 60;'"
+    shell(ctx, command="git init -q && echo 1 > a.txt && git add a.txt")
+    result = shell(ctx, command=f"{who} commit", timeout=20_000)
+    assert "empty commit message" in result.content
+    assert result.meta["exit_code"] == 1
+    result = shell(ctx, command=f"{who} commit -qm first && {who} commit --amend", timeout=20_000)
+    assert result.meta["exit_code"] == 0
+    assert "first" in result.content
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows PowerShell")
+@pytest.mark.parametrize(
+    ("command", "code"),
+    [
+        ("{py} -c 'exit(7)'", 7),
+        ("{py} -c 'exit(7)'  # a remark", 7),
+        ("{py} -c 'exit(7)'; Write-Output next", 0),
+        ("{py} -c 'exit(0)'; Get-Item no-such-file", 1),
+        ("Write-Output a", 0),
+        ("exit 3", 3),
+        ("throw 'x'", 1),
+        ("param($a) {py} -c 'exit(5)'", 5),
+        ("if (", 1),
+    ],
+)
+def test_powershell_hands_on_the_exit_code_of_a_program(ctx, command, code):
+    from karox6.tools.shell import ShellInfo
+
+    ctx.shell = ShellInfo("pwsh", "powershell", "powershell")
+    result = shell(ctx, command=command.format(py=f"& '{sys.executable}'"))
+    assert result.meta["exit_code"] == code, result.content

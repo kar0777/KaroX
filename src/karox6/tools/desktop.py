@@ -410,8 +410,7 @@ class DesktopTool:
             if not (left <= x < left + width and top <= y < top + height):
                 raise DesktopError("that point is outside the window")
             what = f"({args['x']}, {args['y']})"
-            if not target.nodes:  # nothing read yet (only a screenshot): read it now
-                await self._read(target)
+            await self._read(target)  # what is there now, not at the last look
             hits = _nodes_at(target.nodes, x, y)  # a label and its button
             for hit in hits:
                 if blocked := await self._payment(hit.name, ctx, target.title):

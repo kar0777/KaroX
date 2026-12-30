@@ -9,14 +9,19 @@ are thin: no prompt logic, no retries of their own — retries live in
 from __future__ import annotations
 
 import asyncio
+import json
+import math
 import random
 import re
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass, field
-from typing import Any, Literal, Protocol
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-from karox6.core.messages import Message, Usage
+from karox6.core.messages import Message, ToolCall, Usage
+
+if TYPE_CHECKING:
+    import httpx
 
 ErrorCode = Literal[
     "rate_limit",
@@ -44,15 +49,24 @@ class ProviderError(Exception):
         *,
         status: int | None = None,
         retry_after: float | None = None,
+        unreached: bool = False,
+        usage: Usage | None = None,
     ) -> None:
         super().__init__(message)
         self.code: ErrorCode = code
         self.status = status
         self.retry_after = retry_after
+        self.unreached = unreached  # no connection was made: the server got nothing
+        self.usage = usage  # what it cost all the same
 
     def __str__(self) -> str:
         status = f" (HTTP {self.status})" if self.status else ""
         return f"{self.code}{status}: {self.args[0]}"
+
+
+def empty_reply(usage: Usage) -> ProviderError:
+    text = "the model returned no text and no tool calls"
+    return ProviderError("empty_response", text, usage=usage)
 
 
 @dataclass(slots=True)
@@ -73,6 +87,10 @@ class ModelRequest:
     reasoning_effort: str | None = None
     extra_body: dict[str, Any] = field(default_factory=dict)
     effort_is_canonical: bool = False
+    # A person answers between the requests, often after minutes: ask for the longer cache
+    # lifetime where one can be had.
+    pauses: bool = False
+    cache_key: str = ""  # the conversation, for servers that route by such a key
 
 
 @dataclass(slots=True)
@@ -129,6 +147,11 @@ class RetryPolicy:
     few minutes does not end the run; other server errors and timeouts keep the short
     policy.
 
+    A lost connection to the network (no connection could be made, although the model has
+    answered in this conversation before) is waited out on that budget too, asking every
+    few seconds: a laptop that wakes up or changes its Wi-Fi goes on by itself. A server
+    that never answered is given up quickly, as its address is probably wrong.
+
     A server's ``Retry-After`` is a floor, never shortened: asking again earlier is
     refused again and can extend the ban. For rate limits and outages it is honoured
     whatever its length while the waiting budget lasts (a wait longer than the budget
@@ -179,9 +202,11 @@ async def complete_with_retry(
     attempt = 0  # all retries, for on_retry
     # Each kind of failure has its own count: a long 429 or 503 spell must not use up the
     # few quick retries a dropped connection or a plain 500 gets afterwards.
-    tries = {"rate_limit": 0, "unavailable": 0, "empty": 0, "other": 0}
-    waited = {"rate_limit": 0.0, "unavailable": 0.0}
+    tries = {"rate_limit": 0, "unavailable": 0, "offline": 0, "empty": 0, "other": 0}
+    waited = {"rate_limit": 0.0, "unavailable": 0.0, "offline": 0.0}
+    answered = any(message.role == "assistant" for message in request.messages)
     while True:
+        started = time.monotonic()
         try:
             response = await provider.complete(request, on_delta)
         except ProviderError as exc:
@@ -193,6 +218,8 @@ async def complete_with_retry(
                 if exc.code == "rate_limit"
                 else "unavailable"
                 if exc.status in UNAVAILABLE_STATUSES
+                else "offline"
+                if exc.unreached and answered
                 else "empty"
                 if exc.code == "empty_response"
                 else "other"
@@ -209,7 +236,9 @@ async def complete_with_retry(
                     if kind == "rate_limit"
                     else policy.unavailable_budget_s
                 )
-                delay = policy.delay(tries[kind], exc.retry_after, rate_limit=True)
+                delay = policy.delay(tries[kind], exc.retry_after, rate_limit=kind != "offline")
+                if kind == "offline":  # an attempt to connect can take half a minute itself
+                    waited[kind] += time.monotonic() - started
                 if waited[kind] + delay > budget:
                     raise
                 waited[kind] += delay
@@ -222,11 +251,85 @@ async def complete_with_retry(
         return response
 
 
+_ODD = re.compile(r"[^A-Za-z0-9_-]")
+
+
+def portable_calls(
+    messages: list[Message], *, own_ids: bool = False, longest_id: int = 64
+) -> list[Message]:
+    """The conversation with tool calls every server takes; the messages stay as they are.
+
+    One reply can hold what a server refuses in every later request, for good: arguments
+    that are not a JSON object (vLLM and SGLang parse them again), a tool name with a dot
+    or a space, or, after a change of model, ids of another provider: Claude takes neither
+    Kimi's ``functions.bash:0`` nor an id used twice. ``own_ids`` leaves the server its own
+    ids (Kimi wants them back); they are then only told apart within one reply.
+
+    Ids are given in the order of the calls, so a longer conversation begins with the same
+    ones and the provider's cache holds."""
+    out: list[Message] = []
+    used: set[str] = set()
+    waiting: list[tuple[str, str]] = []  # (id in the history, id sent) without a result yet
+    for message in messages:
+        sent = message
+        if message.role == "tool":
+            pair = next((p for p in waiting if p[0] == (message.tool_call_id or "")), None)
+            if pair is not None:
+                waiting.remove(pair)
+                if pair[1] != message.tool_call_id:
+                    sent = replace(message, tool_call_id=pair[1])
+        elif message.tool_calls:
+            if own_ids:
+                used = set()
+            calls = [_portable(call, used, own_ids, longest_id) for call in message.tool_calls]
+            waiting = [(a.id, b.id) for a, b in zip(message.tool_calls, calls, strict=True)]
+            if calls != message.tool_calls:
+                sent = replace(message, tool_calls=calls)
+        out.append(sent)
+    return out
+
+
+def _portable(call: ToolCall, used: set[str], own_id: bool, longest_id: int) -> ToolCall:
+    return replace(
+        call,
+        id=_free_id(call.id if own_id else _ODD.sub("_", call.id), used, longest_id),
+        name=_ODD.sub("_", call.name)[:128] or "unknown",
+        arguments=call.arguments if _is_object(call.arguments) else "{}",
+    )
+
+
+def _free_id(wanted: str, used: set[str], longest: int) -> str:
+    base = wanted or "call"
+    found, n = base[:longest], 1
+    while found in used:
+        n += 1
+        found = f"{base[: longest - len(str(n)) - 1]}_{n}"
+    used.add(found)
+    return found
+
+
+def _is_object(arguments: str) -> bool:
+    try:
+        return isinstance(json.loads(arguments), dict)
+    except (ValueError, TypeError, RecursionError):
+        return False
+
+
 def is_empty(message: Message) -> bool:
     return not message.content.strip() and not message.tool_calls
 
 
 STREAM_IDLE_S = 300.0
+
+
+def network_error(exc: httpx.TransportError) -> ProviderError:
+    import httpx
+
+    if isinstance(exc, httpx.ConnectError | httpx.ConnectTimeout):
+        return ProviderError("transport", f"connection failed: {exc!r}", unreached=True)
+    if isinstance(exc, httpx.TimeoutException):
+        return ProviderError("timeout", f"request timed out: {exc!r}")
+    return ProviderError("transport", f"connection failed: {exc!r}")
 
 
 class StreamStalled(ProviderError):
@@ -412,3 +515,35 @@ def _body_wait(text: str) -> float | None:
             key = "ms" if unit.startswith(("ms", "mil")) else unit[0]
             return float(match.group(1)) * _UNIT_SECONDS[key]
     return None
+
+
+def json_post(body: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
+    """``content`` and ``headers`` of a JSON request. What JSON or UTF-8 cannot carry
+    (half an emoji in a pasted text or a tool argument, NaN in arguments a model wrote)
+    is replaced: it sits in the conversation, so every later request failed on it too."""
+
+    def dump(value: Any) -> str:
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+    try:
+        text = dump(body)
+    except ValueError:
+        text = dump(_finite(body))
+    try:
+        content = text.encode("utf-8")
+    except UnicodeEncodeError:  # two halves next to each other are one character
+        whole = text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+        content = whole.encode("utf-8")
+    if not any(name.lower() == "content-type" for name in headers):
+        headers = {"Content-Type": "application/json", **headers}
+    return {"content": content, "headers": headers}
+
+
+def _finite(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {k: _finite(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_finite(v) for v in value]
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    return value

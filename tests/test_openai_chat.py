@@ -212,6 +212,12 @@ def test_http_errors(status, body, code):
         "prompt is too long: 213000 tokens > 200000 maximum",
         "input length and `max_tokens` exceed context limit: 196280 + 21333 > 200000",
         "The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).",
+        "Prompt exceeds max length",
+        "Invalid request: Your request exceeded model token limit: 262144",
+        "<400> InternalError.Algo.InvalidParameter: Range of input length should be [1, 129024]",
+        "Please reduce the length of the messages or completion.",
+        "prompt token count of 131072 exceeds the limit of 128000",
+        "litellm.BadRequestError: " + "wrapped " * 100 + "prompt is too long: 9 tokens > 8 maximum",
     ],
 )
 def test_a_context_overflow_in_other_servers_words(refusal):
@@ -591,3 +597,166 @@ def test_openrouter_receives_the_reasoning_object():
     body = OpenAIChatProvider("https://openrouter.ai/api/v1").build_body(req)
     assert body["reasoning"] == {"effort": "high"}
     assert "reasoning_effort" not in body
+
+
+def test_claude_is_cached_through_openrouter():
+    """There Claude is cached only on request: without it every step paid for everything."""
+
+    def body(url, model, **extra):
+        asked = ModelRequest(model, "system", [Message("user", "hello")], **extra)
+        return OpenAIChatProvider(url).build_body(asked)
+
+    router = "https://openrouter.ai/api/v1"
+    assert body(router, "anthropic/claude-sonnet-5.6")["cache_control"] == {"type": "ephemeral"}
+    chat = body(router, "anthropic/claude-sonnet-5.6", pauses=True)
+    assert chat["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+    assert "cache_control" not in body(router, "deepseek/deepseek-v4.1-flash")
+    assert "cache_control" not in body("https://gateway.test/v1", "claude-sonnet-5-6")
+
+
+def test_older_openai_models_get_a_cache_key():
+    def key(url, model):
+        asked = ModelRequest(model, "", [Message("user", "hello")], cache_key="s1")
+        return OpenAIChatProvider(url).build_body(asked).get("prompt_cache_key")
+
+    openai = "https://api.openai.com/v1"
+    assert [key(openai, m) for m in ("gpt-5", "gpt-5-mini", "gpt-5.5", "gpt-4.1")] == ["s1"] * 4
+    assert key(openai, "gpt-5.6-sol") is key(openai, "gpt-6.2-sol") is None
+    assert key("https://gateway.test/v1", "gpt-5") is None  # a server may refuse the field
+
+
+def test_glm_is_asked_to_keep_its_earlier_thinking():
+    def thinking(url, model="glm-5.3-flash", effort="high"):
+        asked = ModelRequest(model, "", [Message("user", "hello")], reasoning_effort=effort)
+        return OpenAIChatProvider(url).build_body(asked).get("thinking")
+
+    zhipu = "https://api.z.ai/api/paas/v4"
+    assert thinking(zhipu) == {"type": "enabled", "clear_thinking": False}
+    assert thinking(zhipu, "glm-5.2", "none") == {"type": "disabled"}
+    assert thinking("https://gateway.test/v1") is None
+
+
+def test_a_server_that_does_not_stream_is_read_all_the_same():
+    body = {"choices": [{"message": {"content": "hi"}, "finish_reason": "stop"}]}
+    json_type = {"content-type": "application/json; charset=utf-8"}
+    result, sent = run_response(json.dumps(body), headers=json_type)
+    assert (sent["stream"], result.message.content) == (True, "hi")
+    with pytest.raises(ProviderError, match="busy") as exc:
+        run_response('{"error": {"code": 429, "message": "busy"}}', headers=json_type)
+    assert exc.value.code == "rate_limit"
+
+
+def call(name=None, arguments=None, **more):
+    return chunk({"tool_calls": [{"function": {"name": name, "arguments": arguments}, **more}]})
+
+
+def test_several_calls_that_all_have_the_number_0():
+    whole = [call("read", '{"p": 1}', index=0, id="a"), call("read", '{"p": 2}', index=0, id="b")]
+    parts = [
+        call("grep", "", index=0, id="c"),
+        call(None, '{"q":', index=0),
+        call(None, " 3}", index=0),
+    ]
+    # the third call has the number of the second one's successor: its pieces stay together
+    result, _ = run_response(sse(*whole, *parts, chunk({}, "tool_calls")))
+    calls = [(c.id, c.name, c.arguments) for c in result.message.tool_calls]
+    assert calls == [
+        ("a", "read", '{"p": 1}'),
+        ("b", "read", '{"p": 2}'),
+        ("c", "grep", '{"q": 3}'),
+    ]
+
+
+def test_calls_without_a_number_and_arguments_that_are_an_object():
+    chunks = [call("read", {"p": 1}, index=None, id="a"), call("read", {"p": 2}, id="b")]
+    result, _ = run_response(sse(*chunks, chunk({}, "tool_calls")))
+    assert [json.loads(c.arguments) for c in result.message.tool_calls] == [{"p": 1}, {"p": 2}]
+
+
+def test_content_in_parts_and_a_refusal():
+    thinking = {"type": "thinking", "thinking": [{"type": "text", "text": "hm"}]}
+    parts = [chunk({"content": [thinking]}), chunk({"content": [{"type": "text", "text": "yes"}]})]
+    result, _ = run_response(sse(*parts, chunk({}, "stop")))
+    assert (result.message.reasoning, result.message.content) == ("hm", "yes")
+    declined = chunk({"content": None, "refusal": "I can't help with that."})
+    result, _ = run_response(sse(declined, chunk({}, "stop")))
+    assert result.message.content == "I can't help with that."
+
+
+def test_a_server_with_numbers_of_its_own_in_the_stream():
+    for code, message, expected in (
+        ("1261", "Prompt exceeds max length", "context_window"),
+        ("1302", "too many requests", "server"),
+        (429, "busy", "rate_limit"),
+    ):
+        with pytest.raises(ProviderError) as exc:
+            run_response(sse({"error": {"code": code, "message": message}}))
+        assert exc.value.code == expected
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_a_refusal_that_quotes_a_call_runs_nothing(stream):
+    tool = ToolSpec("bash", "", {"type": "object", "properties": {}})
+    said = 'I will not run <tool_call>{"name": "bash", "arguments": {}}</tool_call>'
+    message = {"content": None, "refusal": said}
+    body = {"choices": [{"message": message, "finish_reason": "stop"}]}
+    given = sse(chunk(message, "stop")) if stream else json.dumps(body)
+    request = ModelRequest(model="m", system="", messages=[], tools=[tool])
+    response = run_response(given, stream=stream, req=request)[0]
+    assert response.message.tool_calls == []
+    assert response.message.content == said
+
+
+def test_a_second_version_of_the_reply_is_left_out():
+    def said(index, name):
+        call = {"index": 0, "id": name, "function": {"name": name, "arguments": "{}"}}
+        return {"choices": [{"index": index, "delta": {"content": name, "tool_calls": [call]}}]}
+
+    body = sse(said(0, "one"), said(1, "two"), chunk({}, "tool_calls"))
+    message = run_response(body)[0].message
+    assert (message.content, [c.name for c in message.tool_calls]) == ("one", ["one"])
+
+
+def test_a_reply_the_server_broke_off_is_asked_for_again():
+    call = {"index": 0, "id": "c", "function": {"name": "write", "arguments": "{}"}}
+    with pytest.raises(ProviderError) as caught:
+        run_response(sse(chunk({"tool_calls": [call]}, "abort")))
+    assert caught.value.code in RETRYABLE
+
+
+def test_an_empty_reply_tells_what_it_cost():
+    usage = {"prompt_tokens": 5, "completion_tokens": 7}
+    body = sse(chunk({"reasoning_content": "hm"}, "stop"), {"choices": [], "usage": usage})
+    with pytest.raises(ProviderError) as caught:
+        run_response(body)
+    assert caught.value.usage.output_tokens == 7
+
+
+def test_a_refused_reasoning_text_is_not_sent_again():
+    def handler(http_request):
+        body = json.loads(http_request.content)
+        if any("reasoning_text" in m for m in body["messages"]):
+            return httpx.Response(400, text="Unknown parameter: messages[1].reasoning_text")
+        return httpx.Response(200, text=sse(chunk({"content": "ok"}, "stop")))
+
+    async def go():
+        provider = OpenAIChatProvider("https://example.test")
+        provider._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        thought = Message(
+            "assistant", "a", reasoning="t", extra={"reasoning_field": "reasoning_text"}
+        )
+        history = [Message("user", "1"), thought, Message("user", "2")]
+        try:
+            return await provider.complete(ModelRequest("m", "s", history))
+        finally:
+            await provider.aclose()
+
+    assert asyncio.run(go()).message.content == "ok"
+
+
+def test_a_filtered_reply_as_long_as_the_limit_is_still_filtered():
+    req = request()
+    req.max_output_tokens = 7
+    usage = {"prompt_tokens": 5, "completion_tokens": 7}
+    body = sse(chunk({"content": "x"}, "content_filter"), {"choices": [], "usage": usage})
+    assert run_response(body, req=req)[0].finish_reason == "content_filter"

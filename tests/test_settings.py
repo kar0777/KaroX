@@ -149,3 +149,21 @@ def test_model_effort_tables_survive_saving_a_provider(tmp_path):
     assert '[models."deepseek-*"]' in text
     assert 'efforts = ["low", "high"]' in text
     assert load_settings(path=path)["model_efforts"]["deepseek-*"] == ("low", "high")
+
+
+def test_files_written_with_a_byte_order_mark(tmp_path):
+    """Windows PowerShell 5 (`Out-File -Encoding utf8`) and older editors put one there."""
+    from karox6.hooks import load
+    from karox6.mcp.client import configured_servers
+    from karox6.settings import load_settings
+
+    def put(name, text):
+        path = tmp_path / name
+        path.write_text(text, encoding="utf-8-sig")
+        return path
+
+    assert load_settings(path=put("config.toml", 'model = "m"\n')) == {"model": "m"}
+    assert configured_servers(put("mcp.json", '{"mcpServers": {"a": {"url": "x"}}}'))
+    hook = '{"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "x"}]}]}}'
+    put("hooks.json", hook)
+    assert len(load(tmp_path)) == 1

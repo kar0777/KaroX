@@ -802,10 +802,14 @@ class BrowserTool:
                 await chrome.key(tab, "End")
         if text and not ref and len(text) <= KEYS_CHARS:
             # no field was named: the page itself may be listening (a grid, a game)
+            frames: set[str] = set()
             for char in text.replace("\r\n", "\n").replace("\r", "\n"):
                 # Enter or a space presses what has the focus by then (a Tab moves it)
                 act = {"\n": "press Enter", " ": "type a space"}.get(char)
-                if act and (blocked := await self._payment_gate(tab, "", act, ctx)):
+                if char == "\t":
+                    frames.clear()  # something else has the focus now
+                known = frames if char == " " else None
+                if act and (blocked := await self._payment_gate(tab, "", act, ctx, known)):
                     return blocked
                 await chrome.type_key(tab, char)
                 if tab.dialog is not None:
@@ -912,7 +916,9 @@ class BrowserTool:
                         await chrome.settle(tab, budget=1.0)
                         return await self._page(tab, f"{wanted!r} is on the page.")
                 await asyncio.sleep(0.2)
-            return await self._page(tab, f"{wanted!r} did not appear within {limit:g}s.")
+            page = await self._page(tab, f"{wanted!r} did not appear within {limit:g}s.")
+            page.is_error = True  # what was to follow it must not run
+            return page
         await asyncio.sleep(min(max(ms, 0), 30_000) / 1000)
         await chrome.settle(tab, budget=2.0)
         return await self._page(tab, f"Waited {ms} ms.")
@@ -990,9 +996,15 @@ class BrowserTool:
         )
 
     async def _payment_gate(
-        self, tab: Tab, what: str, action: str, ctx: ToolContext
+        self,
+        tab: Tab,
+        what: str,
+        action: str,
+        ctx: ToolContext,
+        frames: set[str] | None = None,
     ) -> ToolResult | None:
-        """A click that may spend money is the user's decision: ask first."""
+        """A click that may spend money is the user's decision: ask first. ``frames``: the
+        frames already allowed for this text, so that not every space in it asks."""
         if not what:
             with contextlib.suppress(BrowserError):
                 what = await self.chrome.call(tab, _FOCUSED) or ""
@@ -1004,7 +1016,12 @@ class BrowserTool:
                 submitter = await self.chrome.call(tab, _SUBMITTER) or ""
                 if _PAYMENT.search(submitter):
                     what = submitter
-        if not _PAYMENT.search(what):
+        closed = what.startswith("frame ") and not action.startswith("click ")
+        if closed and frames is not None:
+            if what in frames:
+                return None
+            frames.add(what)
+        if not _PAYMENT.search(what) and not closed:  # another site's frame: nobody can tell
             return None
         host = urlsplit(tab.url).hostname or tab.url
         hit = "" if what in action else f" ({what[:120]})"
@@ -1180,13 +1197,18 @@ def _int(args: dict[str, Any], key: str, default: int) -> int:
 
 # Nothing focused is the body: its text is the whole page, not what a key acts on.
 _FOCUSED = """(() => {
-  const el = document.activeElement;
+  let el = document.activeElement;
+  while (el && el.contentDocument) el = el.contentDocument.activeElement;
+  if (el && el.tagName === 'IFRAME') return 'frame ' + el.src;
+  if (el && el === el.ownerDocument.body) return '';
   return el && el !== document.body && el !== document.documentElement
     ? window.__karox.describe(el) : '';
 })()"""
 
 _SUBMITTER = """(() => {
-  const el = document.activeElement, form = el && el.form;
+  let el = document.activeElement;
+  while (el && el.contentDocument) el = el.contentDocument.activeElement;
+  const form = el && el.form;
   if (!form) return '';
   const button = form.querySelector(
     'button:not([type]), button[type=submit], input[type=submit], input[type=image]');

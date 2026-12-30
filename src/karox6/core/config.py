@@ -10,6 +10,10 @@ from karox6.core.messages import Price
 from karox6.providers.base import RetryPolicy
 from karox6.settings import default_home
 
+# The user's decision (2026-11-17, again 2026-12-30). A conversation is shortened at 80% of it;
+# doing so at 200k costs 10-16% less, but what that does to the work was never measured.
+CONTEXT_LIMIT = 400_000
+
 
 @dataclass(slots=True)
 class SessionConfig:
@@ -22,7 +26,7 @@ class SessionConfig:
     max_cost_usd: float | None = None
     max_output_tokens: int | None = None
     context_window: int | None = None  # what the served model accepts (None: unknown)
-    context_limit: int = 400_000  # the user's working budget; the smaller of the two counts
+    context_limit: int = CONTEXT_LIMIT  # the user's working budget; the smaller of the two counts
     compact_at_tokens: int | None = None  # default: derived from the effective window
     temperature: float | None = None
     reasoning_effort: str | None = None
@@ -30,7 +34,9 @@ class SessionConfig:
     model_efforts: dict[str, tuple[str, ...]] = field(default_factory=dict)
     price: Price | None = None
     apply_patch: bool = False
-    replay_reasoning: str = "turn"  # all | turn | none
+    # all | turn | none. DeepSeek, GLM and Kimi ask for the thinking of every earlier turn;
+    # taking it out also changes the history, so the cache of the last turn was lost.
+    replay_reasoning: str = "all"
     loop_hard_stop: int = 20
     snapshot_on_finish: bool = True  # copy changed files to submissions/NN (grading)
     max_parallel: int = 10
@@ -54,7 +60,7 @@ class SessionConfig:
         """Tokens the conversation may use: the user's limit, capped by the model's window
         when it is known and by what a context-window error taught the session."""
         known = [v for v in (self.context_window, self.context_limit, learned) if v]
-        return min(known) if known else 400_000
+        return min(known) if known else CONTEXT_LIMIT
 
     def compaction_threshold(self, learned: int | None = None) -> int:
         window = self.effective_window(learned)

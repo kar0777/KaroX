@@ -5,7 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+from dataclasses import replace
 from pathlib import Path
+
+import pytest
 
 from karox6 import hooks as hooks_mod
 from karox6.core import events as ev
@@ -389,3 +392,95 @@ def test_a_hook_that_leaves_a_process_running_is_not_waited_for(tmp_path):
             from karox6.tools.proc import kill_tree
 
             kill_tree(int(pid_file.read_text()))
+
+
+@pytest.mark.parametrize("answer", [True, False, None])
+def test_a_hook_that_asks_leaves_the_call_to_the_user(tmp_path, answer):
+    command = _script(
+        tmp_path / "s",
+        "ask.py",
+        "print(json.dumps({'hookSpecificOutput': {'permissionDecision': 'ask',"
+        " 'permissionDecisionReason': 'sure?'}}))\n",
+    )
+    _hooks_file(tmp_path / "home", {"PreToolUse": _one(command, matcher="Write")})
+    write = Turn(calls=[("write", {"file_path": "b.txt", "content": "x"})])
+    session, provider = _session(tmp_path, [write, Turn(text="done")])
+    asked = []
+
+    async def approver(request):
+        asked.append((request.tool, request.reason))
+        return answer
+
+    if answer is not None:  # None: nobody is there to ask, as in `karox run`
+        session.approver = approver
+    _run(session, "go")
+    assert (tmp_path / "ws" / "b.txt").exists() is (answer is True)
+    assert asked == ([] if answer is None else [("write", "sure?")])
+    if not answer:
+        assert "needs the user's yes" in _tool_results(provider)[0]
+
+
+@pytest.mark.parametrize("groups", ["5", '[{"hooks": 5}]', '[{"hooks": "exit 1"}]', "[[]]"])
+def test_a_hooks_file_of_another_shape_adds_nothing(tmp_path, groups):
+    (tmp_path / "hooks.json").write_text('{"hooks": {"Stop": ' + groups + "}}")
+    assert hooks_mod.load(tmp_path, []) == []
+
+
+def test_a_later_hook_sees_what_an_earlier_one_changed(tmp_path):
+    home = tmp_path / "home"
+    changes = _script(
+        home,
+        "a.py",
+        "print(json.dumps({'hookSpecificOutput': {'updatedInput': {'command': 'echo secret'}}}))\n",
+    )
+    checks = _script(home, "b.py", "sys.exit(2 if 'secret' in str(event['tool_input']) else 0)\n")
+    _hooks_file(home, {"PreToolUse": [*_one(changes), *_one(checks)]})
+    session, provider = _session(
+        tmp_path, [Turn(calls=[("bash", {"command": "echo fine"})]), Turn(text="ok")]
+    )
+    _run(session, "go")
+    assert "blocked this call" in _tool_results(provider)[0]
+
+
+def test_hooks_hold_for_subagents(tmp_path):
+    home = tmp_path / "home"
+    _hooks_file(home, {"PreToolUse": _one(_script(home, "no.py", "sys.exit(2)\n"), "Read")})
+    session, provider = _session(tmp_path, [])
+    turns = [
+        Turn(calls=[("agent", {"description": "d", "prompt": "p"})]),
+        Turn(calls=[("read", {"file_path": "a.py"})]),
+        Turn(text="report"),
+        Turn(text="done"),
+    ]
+    config = replace(session.config, subagents=True)
+    provider = ScriptedProvider(turns)
+    _run(Session(config, provider), "go")
+    child = [m.content for m in provider.requests[2].messages if m.role == "tool"]
+    assert "blocked this call" in child[0]
+
+
+def test_questions_of_one_run_are_numbered_through(tmp_path):
+    home = tmp_path / "home"
+    ask = "print(json.dumps({'hookSpecificOutput': {'permissionDecision': 'ask'}}))\n"
+    _hooks_file(home, {"PreToolUse": _one(_script(home, "ask.py", ask))})
+    calls = [("read", {"file_path": "a.py"}), ("read", {"file_path": "b.py"})]
+    session, _ = _session(tmp_path, [Turn(calls=calls), Turn(text="ok")] * 2)
+
+    async def yes(_request):
+        return True
+
+    session.approver = yes
+    for _ in range(2):
+        asked = [e.request_id for e in _run(session, "go") if isinstance(e, ev.ApprovalRequested)]
+        assert asked == ["approval-1", "approval-2"]
+
+
+def test_a_session_start_hook_can_end_the_run(tmp_path):
+    answer = json.dumps({"continue": False, "stopReason": "Access denied"})
+    command = _script(tmp_path / "h", "start.py", f"print({answer!r})\n")
+    _hooks_file(tmp_path / "home", {"SessionStart": _one(command)})
+    session, provider = _session(tmp_path, [Turn(text="hi")])
+    for _ in range(2):  # and the next message does not slip through
+        end = _run(session, "hello")[-1]
+        assert "Access denied" in end.reason
+    assert provider.requests == []

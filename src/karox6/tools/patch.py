@@ -173,11 +173,14 @@ def _seek(lines: list[str], wanted: list[str], start: int, eof: bool = False) ->
     return None
 
 
-def _resolve(root: Path, name: str) -> tuple[Path, str]:
+def _resolve(root: Path, name: str, *, itself: bool = False) -> tuple[Path, str]:
+    """``itself``: the entry of that name, not the file a link there points to."""
     path = Path(name)
     if ".." in path.parts:
         raise PatchError(f"Path escapes root: {name}")
     resolved = (root / path).resolve()
+    if itself and (root / path).is_symlink():
+        resolved = (root / path).parent.resolve() / path.name
     try:
         relative = resolved.relative_to(root)
     except ValueError as exc:
@@ -188,6 +191,8 @@ def _resolve(root: Path, name: str) -> tuple[Path, str]:
 
 
 def _read(path: Path, name: str) -> bytes:
+    if path.exists() and not path.is_file():
+        raise PatchError(f"Not a regular file: {name}")
     try:
         data = path.read_bytes()
         if b"\0" in data[:8000]:
@@ -203,9 +208,11 @@ def _update(data: bytes, op: _Operation, name: str) -> tuple[bytes, int, int]:
     # and put it back on write.
     bom = data.startswith(b"\xef\xbb\xbf")
     text = data[3 if bom else 0 :].decode("utf-8")
-    newline = "\r\n" if "\r\n" in text else "\n"
     ended = text.endswith("\n")
     lines = _split_lines(text)
+    # A line that stays keeps its own ending; an added one takes that of its place.
+    ends = re.findall(r"\r?\n", text)[: len(lines)] or ["\n"]
+    ends += ends[-1:] * (len(lines) - len(ends))
     position = 0
     added = removed = 0
     for hunk in op.hunks:
@@ -221,20 +228,26 @@ def _update(data: bytes, op: _Operation, name: str) -> tuple[bytes, int, int]:
         if found is None:
             raise PatchError(f"Cannot match hunk in {name}: {old[:3]!r}; re-read the file")
         replacement: list[str] = []
+        endings: list[str] = []
         cursor = found
         for line in hunk.lines:
             if line[0] == " ":
                 replacement.append(lines[cursor])
+                endings.append(ends[cursor])
                 cursor += 1
             elif line[0] == "-":
                 cursor += 1
             else:
                 replacement.append(line[1:])
+                endings.append(ends[min(max(cursor - 1, 0), len(ends) - 1)] if ends else "\n")
         lines[found : found + len(old)] = replacement
+        ends[found : found + len(old)] = endings
         position = found + len(new)
         added += sum(line.startswith("+") for line in hunk.lines)
         removed += sum(line.startswith("-") for line in hunk.lines)
-    result = newline.join(lines) + (newline if ended and lines else "")
+    result = "".join(line + end for line, end in zip(lines, ends, strict=False))
+    if lines and not ended:
+        result = result.removesuffix("\n").removesuffix("\r")
     return (b"\xef\xbb\xbf" if bom else b"") + result.encode("utf-8"), added, removed
 
 
@@ -250,12 +263,27 @@ def apply_patch(patch_text: str, root: Path) -> PatchResult:
             state[path] = _read(path, name) if path.exists() else None
         return state[path]
 
+    def free(path: Path, name: str) -> None:
+        """No file stands where a folder on the way to ``path`` has to be."""
+        for parent in path.parents:
+            if parent == root:
+                return
+            if state[parent] is not None if parent in state else parent.is_file():
+                raise PatchError(f"Not a folder: {parent.relative_to(root).as_posix()} ({name})")
+
+    def no_folder(path: Path, name: str) -> None:
+        if any(data is not None and path in other.parents for other, data in state.items()):
+            raise PatchError(f"A folder is there: {name}")
+
     for op in operations:
-        path, name = _resolve(root, op.path)
+        gone = op.kind == "delete" or op.destination is not None
+        path, name = _resolve(root, op.path, itself=gone)
         existing = get(path, name)
         if op.kind == "add":
             if existing is not None:
                 raise PatchError(f"Add target already exists: {name}")
+            free(path, name)
+            no_folder(path, name)
             data = ("\n".join(op.contents) + "\n").encode("utf-8") if op.contents else b""
             change = FileChange("add", name, added=len(op.contents))
             state[path] = data
@@ -273,6 +301,8 @@ def apply_patch(patch_text: str, root: Path) -> PatchResult:
                 destination, dest_name = _resolve(root, op.destination)
                 if get(destination, dest_name) is not None:
                     raise PatchError(f"Move target already exists: {dest_name}")
+                free(destination, dest_name)
+                no_folder(destination, dest_name)
             data, added, removed = _update(existing, op, name)
             change = FileChange(
                 "move" if destination else "update", name, dest_name, added, removed

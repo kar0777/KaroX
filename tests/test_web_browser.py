@@ -9,6 +9,7 @@ import json
 import struct
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -995,3 +996,58 @@ def test_scripts_run_the_way_models_write_them(monkeypatch, tmp_path):
         assert not bracketed.is_error, bracketed.content
 
     _call_browser(tmp_path, go)
+
+
+def test_a_failed_wait_ends_the_steps_and_a_frame_hides_no_payment(monkeypatch, tmp_path):
+    monkeypatch.delenv("KAROX_BROWSER", raising=False)
+    (tmp_path / "shop.html").write_text(
+        "<title>Shop</title><p id=out>-</p><button onclick=\"out.textContent='gone'\">Go</button>"
+        '<iframe srcdoc="<button id=b onclick=&quot;this.textContent=1&quot;>Buy now</button>">'
+        "</iframe>",
+        encoding="utf-8",
+    )
+
+    async def go(call: Any) -> None:
+        await call(action="open", url="shop.html")
+        steps = [{"action": "wait", "text": "Thanks", "ms": 200}, {"action": "click", "name": "Go"}]
+        waited = await call(action="steps", steps=steps)
+        assert waited.is_error
+        assert "not done" in waited.content
+        await call(action="js", code="document.querySelector('iframe').contentWindow.b.focus()")
+        pressed = await call(action="press", key="Enter")
+        assert not pressed.is_error
+        assert [a.rule for a in asked][-1] == "browser-payment"
+
+    ctx, asked = _context(tmp_path)
+    monkeypatch.setitem(globals(), "_context", lambda _workspace: (ctx, asked))
+    _call_browser(tmp_path, go)
+
+
+def test_every_way_to_press_a_button_in_a_foreign_frame_asks_once(tmp_path):
+    class Chrome:
+        async def call(self, _tab: Any, _script: str) -> str:
+            return "frame https://other.test/x"
+
+        async def nothing(self, *_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        type_key = send = key = settle = nothing
+
+    ctx, asked = _context(tmp_path)
+    tool = BrowserTool("chrome", tmp_path / "home")
+    tool.chrome = Chrome()  # type: ignore[assignment]
+    tab = SimpleNamespace(url="https://shop.test/", dialog=None)
+
+    async def page(_tab: Any, said: str) -> ToolResult:
+        return ToolResult(said)
+
+    tool._page = page  # type: ignore[method-assign]
+    for given, times in (
+        ({"text": " "}, 1),
+        ({"text": "a b c"}, 1),
+        ({"text": "", "submit": True}, 1),
+        ({"text": "John Smith\t\n"}, 2),  # the name, and then the button after it
+    ):
+        before = len(asked)
+        asyncio.run(tool._type(tab, given, ctx))  # type: ignore[arg-type]
+        assert len(asked) == before + times, given

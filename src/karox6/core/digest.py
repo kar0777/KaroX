@@ -38,6 +38,8 @@ def is_tool_failure(event: ev.ToolFinished) -> bool:
     """True when a tool call errored or a shell command exited non-zero."""
     if event.is_error:
         return True
+    if event.meta.get("page_tests") is False:
+        return True
     code = event.meta.get("exit_code")
     return isinstance(code, int) and code != 0
 

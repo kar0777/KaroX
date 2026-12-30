@@ -121,3 +121,35 @@ def test_calls_of_two_turns_have_different_ids():
     text = '<tool_call>{"name": "read", "arguments": {}}</tool_call>'
     first, second = (recover_leaked_calls(text, ["read"])[1][0].id for _ in range(2))
     assert first != second
+
+
+def test_an_example_in_code_is_no_call():
+    call = '<tool_call>{"name":"write","arguments":{"file_path":"a","content":"b"}}</tool_call>'
+    for text in (f"So:\n```xml\n{call}\n```\nThat is it.", f"Write `{call}` there."):
+        assert recover_leaked_calls(text, ["write"]) is None
+    assert recover_leaked_calls(f"```\nx\n```\n{call}", ["write"]) is not None
+    unknown = call.replace("write", "other")
+    assert recover_leaked_calls(f"{unknown}\n```\n{call}\n```", ["write"]) is None
+    tick = call.replace('"b"', '"`b"')  # a backtick in one call says nothing about the next
+    _, calls = recover_leaked_calls(tick + call, ["write"])
+    assert len(calls) == 2
+
+
+def test_a_dsml_example_after_a_call_is_no_call():
+    def call(name):
+        path = (
+            f'<{B}DSML{B} parameter name="file_path" string="true">`{name}</{B}DSML{B} parameter>'
+        )
+        return f'<{B}DSML{B} invoke name="read">\n{path}\n</{B}DSML{B} invoke>'
+
+    _, calls = recover_leaked_calls(f"{call('a')}\nSo:\n```\n{call('b')}\n```\n{call('c')}", TOOLS)
+    assert [args(c)["file_path"] for c in calls] == ["`a", "`c"]
+
+
+def test_parameters_after_the_end_of_a_call_are_not_its_own():
+    def param(value):
+        return f'<{B}DSML{B} parameter name="command">{value}</{B}DSML{B} parameter>'
+
+    call = f'<{B}DSML{B} invoke name="bash">\n{param("ls")}\n</{B}DSML{B} invoke>'
+    _, calls = recover_leaked_calls(f"{call}\nLike this:\n```\n{param('rm x')}\n```", TOOLS)
+    assert [args(c) for c in calls] == [{"command": "ls"}]

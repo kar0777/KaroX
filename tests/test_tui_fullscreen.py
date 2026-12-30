@@ -20,7 +20,7 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
 from prompt_toolkit.output import DummyOutput
 
-from karox6 import cli
+from karox6 import cli, tui_app
 from karox6.core import events as ev
 from karox6.core.messages import Usage
 from karox6.core.session import SessionConfig
@@ -1717,5 +1717,35 @@ def test_two_quick_enters_and_a_queued_paste_keep_pictures_with_the_right_messag
                 assert len(asked.images) == 1
                 keys.send_text("/quit\r")
                 assert await asyncio.wait_for(running, 3) == 0
+
+    run_timed(go())
+
+
+def test_a_question_waits_for_a_pause_in_typing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ "data" typed as the question came up: its last letter and Enter were "always"."""
+    monkeypatch.setattr(tui_app, "TYPING_PAUSE_S", 0.4)
+
+    async def go() -> None:
+        with create_pipe_input() as keys:
+            ui = FullScreenTui(
+                workspace=tmp_path,
+                home=tmp_path / "home",
+                input=keys,
+                output=ScreenOutput(),
+                complete_in_thread=False,
+            )
+            async with ui:
+                ui._set_mode("running")
+                ui._input_buffer.insert_text("dat")
+                asked = asyncio.create_task(ui.read_answer("Run it? "))
+                await asyncio.sleep(0.1)
+                assert ui._mode == "running"
+                ui._input_buffer.insert_text("a")
+                while ui._mode != "question":
+                    await asyncio.sleep(0.02)
+                assert ui._input_buffer.text == "data"
+                asked.cancel()
 
     run_timed(go())

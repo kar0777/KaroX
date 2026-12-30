@@ -70,6 +70,8 @@ _BUILTIN: tuple[tuple[str, dict[str, Any]], ...] = (
     # $0.10 / $0.50 per 1M up to 100k tokens of prompt, $0.50 / $2.50 beyond.
     (r"^claude-haiku-5[.-]5", {"price_step": 100_000}),
     (r"claude-", {"vision": True}),
+    # Every token of a request over 272k costs double (output 1.5 times).
+    (r"^gpt-(?:5\.[4-9]|6)", {"price_step": 272_000}),
     (r"(?:^|[-_/])(?:fable|mythos)", {"vision": True}),
     (r"^(?:gpt-4o|gpt-4\.1|gpt-4\.5|gpt-5|gpt-6|o3|o4|chatgpt-4o)", {"vision": True}),
     (r"^gpt-oss", {"vision": False}),
@@ -103,7 +105,7 @@ def _read(home: Path | None) -> dict[str, Any]:
     if home is None:
         return {}
     try:
-        data = json.loads((home / FILE_NAME).read_text(encoding="utf-8"))
+        data = json.loads((home / FILE_NAME).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
@@ -257,6 +259,24 @@ _IMAGE_COUNT = re.compile(
 )
 
 
+# About one picture (broken, of another type, too large): the model does take pictures.
+_BAD_PICTURE = re.compile(
+    r"process (?:the |this |input )*image|(?:in)?valid image|unsupported image\b(?! input)"
+    r"|media type|decode|corrupt|dimension|pixels|(?:exceed|too large|too big)",
+    re.IGNORECASE,
+)
+
+
+def bad_picture(code: str, message: str) -> bool:
+    """A provider error about a picture of the request, not about pictures as such."""
+    return (
+        code in ("bad_request", "unsupported", "invalid_request")
+        and "image" in message.lower()
+        and bool(_BAD_PICTURE.search(message))
+        and image_limit(code, message) is None
+    )
+
+
 def rejects_images(code: str, message: str) -> bool:
     """A provider error that says the model does not take pictures (not one about how
     many or how large: Mistral answers "Total number of images exceeds the maximum
@@ -265,6 +285,7 @@ def rejects_images(code: str, message: str) -> bool:
         code in ("bad_request", "unsupported", "invalid_request")
         and bool(_NO_IMAGES.search(message))
         and not _IMAGE_LIMIT.search(message)
+        and not bad_picture(code, message)
     )
 
 

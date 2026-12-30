@@ -3,14 +3,17 @@ import json
 import sys
 from pathlib import Path
 
+import httpx
 import pytest
 
 from karox6.core.session import Session, SessionConfig
+from karox6.mcp import client
 from karox6.mcp.client import close_all, load_mcp_tools, render_result, tool_name
 from karox6.mcp.protocol import McpServer
 from karox6.mcp.runs import RunManager
 from karox6.mcp.transport import HttpMcp
 from karox6.providers.scripted import ScriptedProvider, Turn
+from karox6.tools.base import ToolResult
 
 FAKE = str(Path(__file__).with_name("fake_mcp_server.py"))
 TOKEN = "k" * 24
@@ -71,6 +74,68 @@ def test_session_uses_mcp_tool(tmp_path):
         assert result.content == "echo: from model"
 
     asyncio.run(go())
+
+
+class Remote:
+    """A tool of a server with a definition of ordinary size."""
+
+    read_only = True
+
+    def __init__(self, server, name):
+        self.name, self.description = f"mcp__{server}__{name}", f"{name} of {server}. " * 20
+        self.parameters = {
+            "type": "object",
+            "properties": {"id": {"type": "integer"}},
+            "required": ["id"],
+        }
+
+    async def run(self, args, ctx):
+        return ToolResult(f"{self.name} got {args}")
+
+
+def test_many_mcp_tools_are_shown_by_name_only(tmp_path):
+    tools = [
+        Remote(s, f"{v}_{n}")
+        for s in ("hub", "desk")
+        for v in ("get", "list")
+        for n in "abcdefghijklmnop"
+    ]
+    asked = [
+        ("mcp_tools", {"query": "mcp__hub__get_a, mcp__desk__list_b"}),
+        ("mcp_tools", {"query": "get hub"}),
+        ("mcp_call", {"tool": "mcp__hub__get_a", "arguments": {"id": 7}}),
+        ("mcp_call", {"tool": "mcp__hub__get_a", "arguments": {}}),
+        ("mcp_call", {"tool": "get_a"}),
+        ("mcp__desk__list_b", {"id": "3"}),
+    ]
+
+    def session(tools, turns):
+        cfg = SessionConfig(model="t", workspace=tmp_path, home=tmp_path / "home")
+        return Session(cfg, ScriptedProvider(turns), extra_tools=tools)
+
+    async def go():
+        chat = session(tools, [Turn(calls=[call]) for call in asked] + [Turn(text="ok")])
+        events = [e async for e in chat.run("go")]
+        return chat, events
+
+    chat, events = asyncio.run(go())
+    sent = {t.name: t for t in chat.provider.requests[0].tools}
+    assert "mcp_call" in sent
+    assert not any(name.startswith("mcp__") for name in sent)
+    assert "mcp__hub__: get_a, get_b" in sent["mcp_call"].description
+    first, search, ran, wrong, short, direct = [m for m in chat.messages if m.role == "tool"]
+    assert first.content.count("arguments: {") == 2
+    assert "40 more match" in search.content
+    assert (ran.name, ran.content) == ("mcp_call", "mcp__hub__get_a got {'id': 7}")
+    assert "missing required 'id'" in wrong.content
+    assert '"properties"' in wrong.content
+    assert "Did you mean mcp__hub__get_a or mcp__desk__get_a?" in short.content
+    assert direct.content == "mcp__desk__list_b got {'id': 3}"
+    # the display and the hooks see the tool itself
+    assert [e.name for e in events if e.type == "tool_started"][2] == "mcp__hub__get_a"
+    # a few tools stay as they are
+    few = session(tools[:3], [])
+    assert "mcp__hub__get_a" in {t.name for t in few.tools}
 
 
 def test_http_server_with_bearer(tmp_path, monkeypatch):
@@ -388,11 +453,15 @@ def test_stdio_command_is_resolved_through_pathext_on_windows(monkeypatch):
 
 
 def test_sse_message_with_a_line_separator_in_a_string_is_kept():
-    from karox6.mcp.client import _sse_messages
+    from karox6.mcp.client import _events
 
     payload = {"jsonrpc": "2.0", "id": 1, "result": {"text": "x\N{LINE SEPARATOR}y"}}
     text = "event: message\r\ndata: " + json.dumps(payload, ensure_ascii=False) + "\r\n\r\n"
-    assert _sse_messages(text) == [payload]
+
+    async def read():
+        return [m async for m in _events(httpx.Response(200, text=text))]
+
+    assert asyncio.run(read()) == [payload]
 
 
 def test_a_resources_only_server_connects_with_no_tools(tmp_path):
@@ -582,3 +651,25 @@ def test_closing_does_not_wait_for_a_server_that_hangs(monkeypatch):
 
     monkeypatch.setattr(mcp_client, "CLOSE_TIMEOUT_S", 0.05)
     asyncio.run(go())
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        {"command": "tool", "args": ["-y", "a b", "C:/x"]},
+        {"command": "tool", "args": '-y "a b" C:/x'},
+        {"command": ["tool", "-y", "a b", "C:/x"]},
+    ],
+)
+def test_the_ways_configs_write_a_command(spec):
+    assert client._words(spec) == ["tool", "-y", "a b", "C:/x"]
+    assert client.describe_server(spec) == ("stdio", "tool -y a b C:/x")
+
+
+def test_a_command_with_an_open_quote_is_reported(tmp_path):
+    config = tmp_path / "mcp.json"
+    config.write_text('{"mcpServers": {"a": {"command": "tool", "args": "-y \\"b"}}}')
+    said = []
+    assert asyncio.run(client.load_mcp_tools(config, warn=said.append)) == ([], [])
+    assert "skipped: No closing quotation" in said[0]
+    assert client.describe_server({"command": "tool", "args": '-y "b'}) == ("stdio", 'tool -y "b')

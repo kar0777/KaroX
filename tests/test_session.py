@@ -23,6 +23,7 @@ from karox6.core.store import (
     UNKNOWN_RESULT,
     SessionStore,
     close_dangling_calls,
+    resume_kwargs,
 )
 from karox6.providers.base import ProviderError, RetryPolicy
 from karox6.providers.scripted import ScriptedProvider, Turn
@@ -912,6 +913,28 @@ def test_a_failed_summary_shrinks_without_the_model(tmp_path):
     assert session.messages[0].content == "original"
 
 
+def test_an_empty_reply_to_the_checkpoint_request_does_not_end_the_run(tmp_path):
+    """evo3, d6_w1: two of eight runs stopped at 200k tokens, one on code that did not build."""
+
+    def empty():
+        return Turn(error=ProviderError("empty_response", "the model returned nothing"))
+
+    def session_with(turns):
+        messages = [Message("user", "original")]
+        messages += [Message("assistant", "x" * 400) for _ in range(9)]
+        settings = config(tmp_path, compact_at_tokens=100, retry=RetryPolicy(max_retries=0))
+        return Session(settings, ScriptedProvider(turns), messages=messages)
+
+    second_try = session_with([empty(), Turn(text="checkpoint"), Turn(text="done")])
+    assert finish(run(second_try, "continue")).status == "completed"
+    assert second_try.provider.requests[1].tools == []
+    assert any("checkpoint" in m.content for m in second_try.messages)
+    never = session_with([empty(), empty(), Turn(text="done")])
+    assert finish(run(never, "continue")).status == "completed"
+    assert never.messages[0].content == "original"
+    assert any(m.meta.get("kind") == "compaction" for m in never.messages)
+
+
 def test_an_empty_refused_reply_ends_the_run_and_is_not_kept(tmp_path):
     session = Session(
         config(tmp_path), ScriptedProvider([Turn(text="", finish_reason="content_filter")])
@@ -1180,3 +1203,280 @@ def test_a_request_every_model_declines_ends_the_run(tmp_path):
     assert finish(events).status == "error"
     assert "content_filter" in finish(events).reason
     assert len(provider.requests) == 2
+
+
+def test_a_resumed_conversation_keeps_its_system_prompt(tmp_path):
+    """The number of changed files in it is another one after any work: the provider's cache
+    of the whole conversation was lost with every resume."""
+    work = tmp_path / "work"
+    work.mkdir()
+    for args in (["init", "-q"], ["config", "user.email", "a@b.c"], ["config", "user.name", "a"]):
+        subprocess.run(["git", *args], cwd=work, check=True)
+    cfg = SessionConfig(model="m", workspace=work, home=tmp_path / "home")
+
+    first = Session(cfg, ScriptedProvider([Turn(text="done")]))
+    run(first)
+    (work / "new.py").write_text("x = 1\n")
+    provider = ScriptedProvider([Turn(text="more")])
+    again = Session(cfg, provider, **resume_kwargs(cfg.home, first.session_id))
+    run(again, "go on")
+    assert provider.requests[0].system == first.system_prompt
+
+    assert Session(cfg, ScriptedProvider([])).system_prompt != first.system_prompt
+    fork = Session(cfg, ScriptedProvider([]))
+    fork.take_history(first.messages, first.usage, 0.0, first.session_id)
+    assert fork.system_prompt == first.system_prompt
+
+    (work / "AGENTS.md").write_text("Use tabs.\n")  # a real change is taken up
+    other = Session(cfg, ScriptedProvider([]), **resume_kwargs(cfg.home, first.session_id))
+    assert "Use tabs." in other.system_prompt
+
+
+def test_only_a_chat_asks_for_the_longer_cache(tmp_path):
+    for chat in (True, False):
+        provider = ScriptedProvider([Turn(text="done")])
+        session = Session(config(tmp_path, chat=chat), provider)
+        run(session)
+        assert provider.requests[0].pauses is chat
+        assert provider.requests[0].cache_key == session.session_id
+
+
+def test_a_new_message_only_adds_to_the_conversation(tmp_path):
+    """What was sent stays as it was: a changed start is no longer in the provider's cache,
+    and DeepSeek, GLM and Kimi want the thinking of every earlier turn back."""
+    turns = [Turn(calls=[("bash", {"command": "echo hi"})]), Turn(text="one"), Turn(text="two")]
+    provider = ScriptedProvider(turns)
+    session = Session(config(tmp_path, chat=True), provider)
+    run(session, "first")
+    for message in session.messages:
+        if message.role == "assistant":
+            message.reasoning = "because"
+    before = [m.to_dict() for m in session._request().messages]
+    run(session, "second")
+    after = [m.to_dict() for m in provider.requests[-1].messages]
+    assert after[: len(before)] == before
+    assert len(after) == len(before) + 1
+
+
+@pytest.mark.parametrize(("cached", "asked"), [(900, 2), (0, 1)])
+def test_a_long_command_keeps_the_prompt_cache_alive(tmp_path, monkeypatch, cached, asked):
+    from karox6.core import session as module
+
+    class Caching(ScriptedProvider):
+        kept: list = []
+
+        async def keep_warm(self, request):
+            self.kept.append(request)
+            return Usage(input_tokens=1000, cached_tokens=cached, requests=1)
+
+    class Slow(RecordingTool):
+        async def run(self, args, ctx):
+            await asyncio.sleep(0.5)
+            return ToolResult("done")
+
+    monkeypatch.setattr(module, "WARM_EVERY_S", 0.1)
+    monkeypatch.setattr(module, "MAX_WARM", 2)
+    Caching.kept = []
+    provider = Caching([Turn(calls=[("slow", {"value": "x"})]), Turn(text="done")])
+    session = Session(config(tmp_path), provider, tools=[Slow("slow", False, [])])
+    done = finish(run(session))
+    assert done.status == "completed"
+    assert len(provider.kept) == asked
+    assert provider.kept[0].messages == provider.requests[0].messages
+    assert session._warmer is None
+    assert done.usage["cached_tokens"] == cached * asked
+
+
+def test_a_change_of_provider_is_saved(tmp_path):
+    """The old provider's own data must not come back when the chat is resumed."""
+    session = Session(config(tmp_path), ScriptedProvider([Turn(text="done")]))
+    run(session)
+    session.messages[-1].extra = {"anthropic_thinking": [{"type": "thinking"}]}
+    session.store.reset(session.messages)
+    session.forget_model_state(provider_changed=True)
+    saved = resume_kwargs(tmp_path / "home", session.session_id)["messages"]
+    assert [m.extra for m in saved] == [{} for _ in saved]
+
+
+def test_a_checkpoint_after_an_overflow_is_asked_for_from_a_user_message(tmp_path):
+    """Claude and Gemini refuse a conversation whose first message is a reply."""
+    calls = [ToolCall(id="c", name="read", arguments="{}")]
+    history = [Message("user", "task")]
+    for _ in range(12):
+        history += [
+            Message("assistant", "x" * 4000, tool_calls=calls),
+            Message("tool", "ok", tool_call_id="c", name="read"),
+        ]
+    overflow = ProviderError("context_window", "too long", status=400)
+    provider = ScriptedProvider([Turn(error=overflow), Turn(text="checkpoint"), Turn(text="done")])
+    session = Session(config(tmp_path), provider, messages=history)
+    assert finish(run(session, "go on")).status == "completed"
+    asked = provider.requests[1].messages
+    assert COMPACTION_INSTRUCTION in asked[-1].content
+    assert len(asked) < len(history)
+    assert asked[0].role == "user"
+    assert not any("left out" in m.content for m in session.messages)
+
+
+def test_calls_of_a_filtered_reply_are_not_run(tmp_path):
+    turn = Turn(
+        calls=[("write", {"file_path": "a", "content": "b"})], finish_reason="content_filter"
+    )
+    session = Session(config(tmp_path), ScriptedProvider([turn]))
+    assert finish(run(session)).status == "error"
+    assert not (tmp_path / "a").exists()
+    assert len(results(session)) == 1  # the call has its answer: the chat can go on
+
+
+def test_an_empty_reply_is_counted(tmp_path):
+    class Empty:
+        name = "empty"
+
+        async def complete(self, request, on_delta=None):
+            raise ProviderError("empty_response", "nothing", usage=Usage(10, output_tokens=20))
+
+    cfg = config(tmp_path, retry=RetryPolicy(max_retries=1))
+    session = Session(cfg, Empty())
+    run(session)
+    assert session.usage.requests >= 2
+    assert session.usage.output_tokens == 20 * session.usage.requests
+
+
+def test_an_id_used_twice_gets_both_results(tmp_path):
+    session = Session(config(tmp_path), ScriptedProvider([]))
+    calls = [ToolCall(id="c", name="bash", arguments="{}") for _ in range(2)]
+    session._append(Message("assistant", "", tool_calls=calls))
+    session._append(Message("tool", "ran", tool_call_id="c", name="bash"))
+    session._close_dangling_calls()
+    session._close_dangling_calls()
+    assert len(results(session)) == 2
+
+
+def test_a_run_stopped_in_a_hook_keeps_what_the_tool_did(tmp_path):
+    session = Session(
+        config(tmp_path),
+        ScriptedProvider([Turn(calls=[("write", {"file_path": "a", "content": "b"})])]),
+    )
+    in_hook = asyncio.Event()
+
+    async def slow_hook(*_args):
+        in_hook.set()
+        await asyncio.sleep(60)
+
+    session._post_tool_hook = slow_hook
+
+    async def go():
+        async def collect():
+            async for _event in session.run("task"):
+                pass
+
+        task = asyncio.create_task(collect())
+        await asyncio.wait_for(in_hook.wait(), 20)
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+    asyncio.run(go())
+    assert (tmp_path / "a").read_text() == "b"
+    assert "Created" in results(session)[0].content or "Wrote" in results(session)[0].content
+
+
+def test_the_end_of_a_run_closes_what_its_tools_opened(tmp_path):
+    closed = []
+
+    class Holder(RecordingTool):
+        async def close(self):
+            closed.append(1)
+
+    tool = Holder.__new__(Holder)
+    tool.name, tool.read_only = "holder", True
+    tool.description, tool.parameters = "", {"type": "object", "properties": {}}
+    run(Session(config(tmp_path), ScriptedProvider([Turn(text="x")]), extra_tools=[tool]))
+    assert closed == [1]
+
+
+def test_a_repeated_reply_of_several_calls_is_stopped(tmp_path):
+    both = [("read", {"file_path": "a"}), ("read", {"file_path": "b"})]
+    session = Session(
+        config(tmp_path, loop_hard_stop=4), ScriptedProvider([Turn(calls=both) for _ in range(9)])
+    )
+    events = run(session)
+    assert finish(events).status == "loop"
+    assert finish(events).steps == 4
+    # the same call twice, written with and without a space by turns
+    turns = []
+    for _ in range(9):
+        turns.append(Turn(calls=[("read", '{"file_path":"a"}'), ("read", '{"file_path":"a"}')]))
+        turns.append(Turn(calls=[("read", '{"file_path":"a"}'), ("read", '{"file_path": "a"}')]))
+    session = Session(config(tmp_path, loop_hard_stop=4), ScriptedProvider(turns))
+    assert finish(run(session)).status == "loop"
+
+
+def test_no_second_try_for_a_checkpoint_after_the_budget(tmp_path):
+    messages = [Message("user", "original")] + [Message("assistant", "x" * 400) for _ in range(9)]
+    costly = Usage(input_tokens=1_000_000)
+    provider = ScriptedProvider([Turn(text="cut", finish_reason="length", usage=costly)] * 3)
+    session = Session(
+        config(tmp_path, compact_at_tokens=100, max_cost_usd=0.5, price=Price(1.0, 1.0, 1.0)),
+        provider,
+        messages=messages,
+    )
+    assert finish(run(session, "continue")).status == "limit"
+    assert len(provider.requests) == 1
+
+
+def test_a_task_over_the_threshold_is_not_summarized_at_every_step(tmp_path):
+    messages = [Message("user", "a very long task " * 400)]
+    messages += [Message("assistant", "x" * 400) for _ in range(9)]
+    steps = [Turn(calls=[("glob", {"pattern": f"*.{i}"})]) for i in range(6)]
+    provider = ScriptedProvider([Turn(text="checkpoint"), *steps, Turn(text="done")])
+    session = Session(config(tmp_path, compact_at_tokens=1_000), provider, messages=messages)
+    events = run(session, "continue")
+    assert finish(events).status == "completed"
+    asked = [r for r in provider.requests if r.messages[-1].content == COMPACTION_INSTRUCTION]
+    assert len(asked) == 1
+
+
+def test_a_cost_limit_reached_by_the_checkpoint_ends_the_run(tmp_path):
+    messages = [Message("user", "original")] + [Message("assistant", "x" * 400) for _ in range(9)]
+    costly = Usage(input_tokens=1_000_000)
+    provider = ScriptedProvider([Turn(text="checkpoint", usage=costly), Turn(text="done")])
+    session = Session(
+        config(tmp_path, compact_at_tokens=100, max_cost_usd=0.5, price=Price(1.0, 1.0, 1.0)),
+        provider,
+        messages=messages,
+    )
+    assert finish(run(session, "continue")).status == "limit"
+    assert len(provider.requests) == 1
+
+
+def test_a_checkpoint_refused_for_its_pictures_is_asked_without_them(tmp_path):
+    picture = tmp_path / "p.png"
+    picture.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 50)
+    shown = [{"path": str(picture), "media_type": "image/png"}]
+    messages = [Message("user", "original"), Message("user", "look", images=shown)]
+    messages += [Message("assistant", "x" * 400) for _ in range(9)]
+    refused = ProviderError("bad_request", "this model does not support image input", status=400)
+    provider = ScriptedProvider([Turn(error=refused), Turn(text="checkpoint"), Turn(text="done")])
+    session = Session(config(tmp_path, compact_at_tokens=100), provider, messages=messages)
+    assert finish(run(session, "continue")).status == "completed"
+    assert not any(m.images for m in provider.requests[1].messages)
+
+
+def test_an_empty_checkpoint_reply_is_counted(tmp_path):
+    messages = [Message("user", "original")] + [Message("assistant", "x" * 400) for _ in range(9)]
+    empty = ProviderError("empty_response", "nothing", usage=Usage(input_tokens=1_000_000))
+    provider = ScriptedProvider([Turn(error=empty)] * 9)
+    session = Session(
+        config(
+            tmp_path,
+            compact_at_tokens=100,
+            max_cost_usd=0.5,
+            price=Price(1.0, 1.0, 1.0),
+            retry=RetryPolicy(max_retries=0),
+        ),
+        provider,
+        messages=messages,
+    )
+    assert finish(run(session, "continue")).status == "limit"
+    assert len(provider.requests) == 1

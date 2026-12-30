@@ -25,6 +25,7 @@ _DSML_INVOKE = re.compile(rf'<{_BAR}DSML{_BAR}\s*invoke\s+name="([^"]+)"\s*>')
 _DSML_PARAM = re.compile(
     rf'<{_BAR}DSML{_BAR}\s*parameter\s+name="([^"]+)"(?:\s+string="(true|false)")?\s*>'
 )
+_DSML_END = re.compile(rf"</{_BAR}DSML{_BAR}\s*invoke\s*>")
 _DSML_ANY = re.compile(rf"</?{_BAR}DSML{_BAR}")
 
 _DS_CALL = re.compile(
@@ -60,6 +61,12 @@ def recover_leaked_calls(text: str, tool_names: Iterable[str]) -> tuple[str, lis
     return None
 
 
+def _in_code(before: str) -> bool:
+    """Does text after ``before`` stand in a fenced block or in backticks?"""
+    fences = sum(line.lstrip().startswith(("```", "~~~")) for line in before.split("\n"))
+    return fences % 2 == 1 or before.rpartition("\n")[2].count("`") % 2 == 1
+
+
 def _value(raw: str, is_string: bool) -> Any:
     if is_string:
         return raw
@@ -71,13 +78,21 @@ def _value(raw: str, is_string: bool) -> Any:
 
 def _dsml(text: str) -> tuple[int, list[tuple[str, dict[str, Any]]]] | None:
     first = _DSML_TAG.search(text)
-    if first is None:
-        return None
+    if first is None or _in_code(text[: first.start()]):
+        return None  # none, or an example the model shows
     calls: list[tuple[str, dict[str, Any]]] = []
     invokes = list(_DSML_INVOKE.finditer(text))
+    prose, read = "", 0  # the text around the calls, read up to here
     for i, inv in enumerate(invokes):
+        prose += text[read : inv.start()]
+        read = inv.start()
+        if _in_code(prose):
+            continue
         end = invokes[i + 1].start() if i + 1 < len(invokes) else len(text)
         body = text[inv.end() : end]
+        done = _DSML_END.search(body)
+        read = inv.end() + done.end() if done else end
+        body = body[: done.end()] if done else body
         args: dict[str, Any] = {}
         for param in _DSML_PARAM.finditer(body):
             rest = body[param.end() :]
@@ -92,7 +107,9 @@ def _dsml(text: str) -> tuple[int, list[tuple[str, dict[str, Any]]]] | None:
 
 
 def _deepseek_tokens(text: str) -> tuple[int, list[tuple[str, dict[str, Any]]]] | None:
-    matches = list(_DS_CALL.finditer(text))
+    matches = [
+        m for m in _DS_CALL.finditer(text) if not _in_code(_DS_CALL.sub("", text[: m.start()]))
+    ]
     if not matches:
         return None
     calls: list[tuple[str, dict[str, Any]]] = []
@@ -116,7 +133,9 @@ def _deepseek_tokens(text: str) -> tuple[int, list[tuple[str, dict[str, Any]]]] 
 
 
 def _xml_tool_call(text: str) -> tuple[int, list[tuple[str, dict[str, Any]]]] | None:
-    matches = list(_XML_CALL.finditer(text))
+    matches = [
+        m for m in _XML_CALL.finditer(text) if not _in_code(_XML_CALL.sub("", text[: m.start()]))
+    ]
     if not matches:
         return None
     calls: list[tuple[str, dict[str, Any]]] = []

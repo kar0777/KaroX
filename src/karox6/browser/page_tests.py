@@ -275,6 +275,7 @@ class _Hand:
                     "Target.disposeBrowserContext", {"browserContextId": self.context}
                 )
         self.context = ""
+        self.taken |= {file.name for file in self.downloads.glob("*")}  # not the next test's
 
     async def opens(self) -> None:
         """A page that breaks as it opens fails every test, slowly: say it once."""

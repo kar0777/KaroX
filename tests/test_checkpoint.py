@@ -120,3 +120,48 @@ def test_without_git_snapshots_switch_off_with_a_reason(project, monkeypatch):
     assert store.snapshot() is None
     assert store.disabled == "git is not installed"
     assert store.snapshot() is None  # stays off: no retry on every turn
+
+
+def test_a_name_with_brackets_is_no_pattern(project):
+    ws, store = project
+    (ws / "[id].ts").write_text("old\n")
+    (ws / "i.ts").write_text("old\n")
+    before = store.snapshot()
+    (ws / "[id].ts").write_text("turn\n")
+    (ws / "i.ts").write_text("turn\n")
+    after = store.snapshot()
+    (ws / "i.ts").write_text("mine\n")
+    assert store.move(after, before, store.snapshot()) == (["[id].ts"], ["i.ts"])
+    assert (ws / "[id].ts").read_text() == "old\n"
+    assert (ws / "i.ts").read_text() == "mine\n"
+
+
+def test_undo_does_not_follow_a_link_the_turn_had_replaced(project, tmp_path):
+    ws, store = project
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "data.txt").write_text("theirs", encoding="utf-8")
+    try:
+        (ws / "cache").symlink_to(shared, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks need privileges here")
+    before = store.snapshot()
+    (ws / "cache").unlink()
+    (ws / "cache").mkdir()
+    (ws / "cache" / "data.txt").write_text("mine", encoding="utf-8")
+    after = store.snapshot()
+    store.move(after, before, store.snapshot())
+    assert (shared / "data.txt").read_text(encoding="utf-8") == "theirs"
+
+
+def test_undo_keeps_a_newer_file_in_a_folder_that_was_a_file(project):
+    ws, store = project
+    before = store.snapshot()
+    (ws / "crlf.txt").unlink()
+    (ws / "crlf.txt").mkdir()
+    (ws / "crlf.txt" / "made.txt").write_text("the turn's", encoding="utf-8")
+    after = store.snapshot()
+    (ws / "crlf.txt" / "notes.txt").write_text("the user's", encoding="utf-8")
+    _, skipped = store.move(after, before, store.snapshot())
+    assert (ws / "crlf.txt" / "notes.txt").read_text(encoding="utf-8") == "the user's"
+    assert "crlf.txt" in skipped

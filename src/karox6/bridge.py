@@ -2,7 +2,7 @@
 chat, so ChatGPT (web), Claude and other hosted clients can use KaroX on this machine.
 
 The server runs as a child process (its own process group, so it can be stopped politely
-and remove its Tailscale route); its output goes to <home>/mcp/bridge.log, from which the
+and remove its Tailscale route); its output goes to <home>/mcp/bridge-<pid>.log, from which the
 connector URL is read. The bridge stops with the chat.
 """
 
@@ -34,7 +34,9 @@ class BridgeError(Exception):
 class Bridge:
     def __init__(self, home: Path) -> None:
         self.home = home
-        self.log_path = home / "mcp" / "bridge.log"
+        # One per KaroX: with a shared file a second chat showed the address and the approval
+        # code of the first one's bridge.
+        self.log_path = home / "mcp" / f"bridge-{os.getpid()}.log"
         self.process: subprocess.Popen[bytes] | None = None
         self.url: str | None = None
         self.where = ""
@@ -74,6 +76,9 @@ class Bridge:
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         child_env = {**os.environ, **(env or {})}
         joined = join_karox_job()
+        with contextlib.suppress(OSError):  # the log names the token and the approval code
+            self.log_path.touch(mode=0o600)
+            self.log_path.chmod(0o600)
         with self.log_path.open("wb") as log:
             windows = sys.platform == "win32"
             self.process = subprocess.Popen(
@@ -105,8 +110,17 @@ class Bridge:
             f"the bridge did not start:\n{tail}" if tail else "the bridge did not start"
         )
 
-    def stop(self) -> None:
-        """Ask the server to stop (it removes its Tailscale route); kill it if it hangs."""
+    def stop(self) -> str:
+        """Ask the server to stop (it removes its Tailscale route); kill it if it hangs.
+        Returns what it said about a route it could not remove, or ""."""
+        try:
+            self._stop()
+            return next((ln for ln in self.activity(5) if "may still be there" in ln), "")
+        finally:
+            with contextlib.suppress(OSError):  # it names the token
+                self.log_path.unlink(missing_ok=True)
+
+    def _stop(self) -> None:
         process, self.process, self.url = self.process, None, None
         if process is None or process.poll() is not None:
             return

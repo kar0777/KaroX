@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import codecs
 import contextlib
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -12,7 +13,7 @@ from typing import Any
 
 from karox6.context.spill import limit_output
 from karox6.tools.base import ToolContext, ToolResult
-from karox6.tools.proc import ProcessRun, clean_text, silence_note
+from karox6.tools.proc import ProcessRun, clean_text, flood_note, silence_note
 
 READ_CAP_CHARS = 30_000
 
@@ -70,6 +71,7 @@ class JobManager:
                 continue
             notes.append(
                 f"[background job {job.id} finished ({job.status}): {_short(job.run.command)}."
+                f"{flood_note(job.run)}"
                 f"{_unread_tail(job)}]"
             )
         return notes
@@ -100,6 +102,10 @@ class JobManager:
             full_path=job.run.log_path,
         )
         return inline
+
+    def running_note(self) -> str:
+        """The jobs still running, for the user; empty when there are none."""
+        return ", ".join(f"{job.id} ({_short(job.run.command)})" for job in self.running())
 
     async def shutdown(self) -> None:
         for job in self._jobs.values():
@@ -185,7 +191,7 @@ class JobOutputTool:
         body = text if text.strip() else "(no new output)"
         quiet = silence_note(job.run) if not text.strip() else ""
         return ToolResult(
-            f"{body}\n[job {job.id}: {job.status}{_timing(job, ctx)}]{quiet}",
+            f"{body}\n[job {job.id}: {job.status}{_timing(job, ctx)}]{quiet}{flood_note(job.run)}",
             meta={"job_id": job.id, "status": job.status},
         )
 
@@ -239,6 +245,12 @@ class JobKillTool:
             # runs and holds the output: that one is still stopped below.
             return ToolResult(f"Job {job.id} already finished ({job.status}).")
         job.killed_by_model = True
+        orphans = sys.platform == "win32" and job.run.returncode is not None
         await job.run.kill()
         await asyncio.sleep(0)
+        if orphans:  # Windows does not say whose children they were
+            return ToolResult(
+                f"Job {job.id}: its shell had ended before; a process it left behind may still "
+                "run. Find it (Get-Process, netstat -ano) and stop it by its id."
+            )
         return ToolResult(f"Job {job.id} stopped.")

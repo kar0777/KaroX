@@ -381,3 +381,40 @@ def test_headless_run_without_an_effort_asks_a_shallow_model_to_think(tmp_path):
         args = cli._parser().parse_args(["run", "--model", "glm-5.3-flash", *flags, "task"])
         config = cli._session_config(args, tmp_path, tmp_path, stream_deltas=False)
         assert (config.reasoning_effort, config.effort_chosen) == (level, chosen)
+
+
+def test_a_failing_output_ends_the_run_and_does_not_hang(tmp_path):
+    """``karox run ... | head``: the output broke while a command was starting."""
+    code = """
+import asyncio, sys
+from karox6 import cli
+from karox6.providers.scripted import ScriptedProvider, Turn
+
+class Provider(ScriptedProvider):
+    async def aclose(self): pass
+
+class Broken:
+    def __call__(self, event):
+        if event.type == "tool_started":
+            raise BrokenPipeError("nobody reads")
+
+async def no_mcp(args, home):
+    return [], []
+
+cli._provider = lambda args: Provider([Turn(calls=[("bash", {"command": "echo hi"})])])
+cli._mcp_tools = no_mcp
+cli._TextRenderer = Broken
+args = cli._parser().parse_args(["run", "--model", "m", "--home", sys.argv[1], "--cwd", sys.argv[1], "x"])
+try:
+    asyncio.run(cli._run_async(args, "x"))
+except BrokenPipeError:
+    print("ended")
+"""  # noqa: E501
+    out = subprocess.run(
+        [sys.executable, "-c", code, str(tmp_path)],
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert out.stdout.strip() == "ended", out.stderr

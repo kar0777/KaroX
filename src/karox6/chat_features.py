@@ -242,8 +242,8 @@ def mcp_report(
             return f"{server}: not connected ({_plain_text(reason or 'unknown reason')})\n"
         lines = [paint("bold", f"{server}") + f"  {len(handle.tools)} tools"]
         for spec in handle.tools:
-            about = " ".join(str(spec.get("description") or "").split())
-            name = tool_name(server, str(spec.get("name")))
+            about = _plain_text(" ".join(str(spec.get("description") or "").split()))
+            name = _plain_text(tool_name(server, str(spec.get("name"))))
             lines.append(f"  {paint('cyan', name)}  {paint('dim', clip_cells(about, 100))}")
         return "\n".join(lines) + "\n"
     lines = [paint("bold", "MCP servers") + paint("dim", f"  ({state.path})")]
@@ -261,7 +261,10 @@ def mcp_report(
             status = "failed: " + clip_cells(_plain_text(state.failures.get(name, "unknown")), 120)
         lines.append(f"  {mark} {paint('bold', name)}  {status}")
         lines.append(paint("dim", f"      {kind}: {clip_cells(_plain_text(where), 110)}"))
-    hint = "  /mcp NAME lists a server's tools; changes to the config apply on restart"
+    hint = (
+        "  /mcp NAME lists a server's tools, /mcp login NAME signs in to a remote one; "
+        "changes apply on restart"
+    )
     lines.append(paint("dim", hint))
     return "\n".join(lines) + "\n"
 

@@ -9,6 +9,7 @@ on tool calls (Gemini ``thought_signature``).
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
@@ -24,7 +25,11 @@ from karox6.providers.base import (
     ModelResponse,
     ProviderError,
     StreamStalled,
+    empty_reply,
     is_empty,
+    json_post,
+    network_error,
+    portable_calls,
     retry_after_seconds,
     stream_lines,
 )
@@ -36,34 +41,38 @@ if TYPE_CHECKING:
     import httpx
 
 _REASONING_FIELDS = ("reasoning_content", "reasoning", "reasoning_text")
-_CONTEXT_HINTS = (
-    "context length",
-    "context_length",
-    "maximum context",
-    "too many tokens",
-    "context window",
-    # the same refusal in other servers' words
+_TOO_LONG = (  # overflow in the words of one provider each; clear in any answer
     "prompt is too long",  # Anthropic: prompt is too long: N tokens > M maximum
     "exceed context limit",  # Anthropic: input length and `max_tokens` exceed context limit
     "exceeds the maximum number of tokens",  # Gemini: The input token count (N) exceeds ...
     "maximum prompt length",  # xAI: This model's maximum prompt length is N but ...
     "exceeds the available context size",  # llama.cpp server
+    "prompt exceeds max length",  # Z.ai (code 1261)
+    "exceeded model token limit",  # Moonshot
+    "range of input length should be",  # Alibaba: ... should be [1, N]
+    "reduce the length of the messages",  # Groq
+    "tokens exceed the configured limit",  # OpenAI: Input tokens exceed the configured ...
+)
+_TOO_LONG_RX = re.compile(r"prompt token count of \d+ exceeds the limit")  # GitHub Copilot
+_CONTEXT_HINTS = (
+    *_TOO_LONG,
+    "context length",
+    "context_length",
+    "maximum context",
+    "too many tokens",
+    "context window",
     "input is too long",  # Bedrock: Input is too long for requested model.
 )
 # In a 5xx body only explicit overflow wording counts ("failed to load context window
 # configuration" is a gateway fault to retry, not an overflow).
 _OVERFLOW_HINTS = (
+    *_TOO_LONG,
     "context_length_exceeded",
     "maximum context",
     "too many tokens",
     "exceeds the context",
     "exceed the context",
     "context length exceeded",
-    "prompt is too long",
-    "exceed context limit",
-    "maximum prompt length",
-    "exceeds the available context size",
-    "exceeds the maximum number of tokens",
 )
 
 
@@ -74,9 +83,12 @@ _QUIRKS = (
     ("no_stream_options", "stream_options"),
     ("no_reasoning_effort", "reasoning_effort"),
     ("no_reasoning_content", "reasoning_content"),  # on the messages of the history
+    ("no_reasoning_text", "reasoning_text"),
     ("no_thinking", "thinking"),
     ("no_reasoning", "reasoning"),
 )
+# The server gave up in the middle (vLLM, SGLang, OpenRouter, DeepSeek): a call may be cut.
+_BROKEN_OFF = ("abort", "error", "insufficient_system_resource")
 _REFUSAL_WORDS = (
     "unsupported",
     "not supported",
@@ -99,11 +111,23 @@ def _openrouter_api(base_url: str) -> bool:
     return _host_is(base_url, "openrouter.ai")
 
 
+# OpenAI's models before GPT-5.6 find their cache by this key; later ones need none.
+_CACHE_BY_KEY = re.compile(r"^(?:gpt-4\.1|gpt-4o|gpt-5(?![.\d])|gpt-5\.[1-5](?!\d)|o[134](?!\d))")
+
+
+def cache_key_helps(model: str, base_url: str) -> bool:
+    return _host_is(base_url, "api.openai.com") and bool(_CACHE_BY_KEY.match(model.lower()))
+
+
+def _zhipu_api(base_url: str) -> bool:
+    return _host_is(base_url, "api.z.ai") or _host_is(base_url, "open.bigmodel.cn")
+
+
 def _thinking_toggle_api(family_key: str, base_url: str) -> bool:
     if family_key == "deepseek":
         return _host_is(base_url, "api.deepseek.com")
     if family_key == "glm-5-2":
-        return _host_is(base_url, "api.z.ai") or _host_is(base_url, "open.bigmodel.cn")
+        return _zhipu_api(base_url)
     return False
 
 
@@ -155,9 +179,13 @@ class OpenAIChatProvider:
         if request.system:
             messages.append({"role": "system", "content": request.system})
         refused = {"reasoning_content"} if "no_reasoning_content" in self.quirks else set()
+        if "no_reasoning_text" in self.quirks:
+            refused.add("reasoning_text")
         if "no_reasoning" in self.quirks and not _openrouter_api(self.base_url):
             refused.add("reasoning")  # (on OpenRouter that is the effort parameter)
-        messages.extend(to_wire(m, refused) for m in request.messages)
+        limit = 40 if _host_is(self.base_url, "openai.com") else 1000
+        history = portable_calls(request.messages, own_ids=True, longest_id=limit)
+        messages.extend(to_wire(m, refused) for m in history)
         body: dict[str, Any] = {"model": request.model, "messages": messages}
         if request.tools:
             body["tools"] = [
@@ -197,6 +225,24 @@ class OpenAIChatProvider:
                     body["thinking"] = {"type": "disabled" if effort == "none" else "enabled"}
                 if (effort != "none" or not toggle) and "no_reasoning_effort" not in quirks:
                     body["reasoning_effort"] = effort
+        if _openrouter_api(self.base_url) and "claude" in request.model.lower():
+            # Claude is cached only on request; without this every step paid for the whole
+            # conversation. OpenRouter moves the mark along as the conversation grows.
+            body["cache_control"] = {
+                "type": "ephemeral",
+                **({"ttl": "1h"} if request.pauses else {}),
+            }
+        if request.cache_key and cache_key_helps(request.model, self.base_url):
+            body["prompt_cache_key"] = request.cache_key
+        if (
+            _zhipu_api(self.base_url)
+            and "no_thinking" not in quirks
+            and "glm-" in body["model"].lower()
+        ):
+            # Before GLM-5.4 the server forgets the thinking of earlier turns unless asked not to.
+            thinking = body.setdefault("thinking", {"type": "enabled"})
+            if thinking["type"] == "enabled":
+                thinking["clear_thinking"] = False
         if self.stream:
             body["stream"] = True
             if "no_stream_options" not in quirks:
@@ -229,10 +275,14 @@ class OpenAIChatProvider:
         acc = _Accumulator()
         try:
             if body.get("stream"):
-                async with self._http().stream("POST", url, json=body, headers=headers) as resp:
+                async with self._http().stream("POST", url, **json_post(body, headers)) as resp:
                     if resp.status_code >= 400:
                         await resp.aread()
                         raise _http_error(resp.status_code, resp.text, resp.headers)
+                    if "application/json" in resp.headers.get("content-type", ""):
+                        # a server that does not stream sends the whole reply at once
+                        acc.feed_complete(json.loads(await resp.aread()))
+                        return self._finished(acc, body, request)
                     try:
                         async for line in stream_lines(
                             resp, self.stream_idle_s, lambda: acc.flowing
@@ -255,18 +305,23 @@ class OpenAIChatProvider:
                             "transport", "stream ended before the response finished"
                         )
             else:
-                resp = await self._http().post(url, json=body, headers=headers)
+                resp = await self._http().post(url, **json_post(body, headers))
                 if resp.status_code >= 400:
                     raise _http_error(resp.status_code, resp.text, resp.headers)
                 acc.feed_complete(resp.json())
-        except httpx.TimeoutException as exc:
-            raise ProviderError("timeout", f"request timed out: {exc!r}") from exc
         except httpx.TransportError as exc:
-            raise ProviderError("transport", f"connection failed: {exc!r}") from exc
+            raise network_error(exc) from exc
         except json.JSONDecodeError as exc:
             raise ProviderError("server", f"invalid JSON from server: {exc}") from exc
+        return self._finished(acc, body, request)
+
+    @staticmethod
+    def _finished(acc: _Accumulator, body: dict[str, Any], request: ModelRequest) -> ModelResponse:
         response = acc.result()
-        if request.tools and not response.message.tool_calls and response.finish_reason == "stop":
+        if acc.finish_reason in _BROKEN_OFF:
+            raise ProviderError("server", f"the server broke the reply off ({acc.finish_reason})")
+        stopped = response.finish_reason == "stop" and not response.message.tool_calls
+        if request.tools and stopped and not acc.refused:
             # A host that did not parse the model's call markup sends it as text; taken as
             # the final answer it would end the run after one step.
             leaked = recover_leaked_calls(
@@ -276,7 +331,8 @@ class OpenAIChatProvider:
                 response.message.content, response.message.tool_calls = leaked
                 response.finish_reason = "tool_calls"
         cap = body.get("max_tokens") or body.get("max_completion_tokens")  # as sent
-        if cap and response.finish_reason != "length" and response.usage.output_tokens == cap:
+        cut = response.finish_reason in ("length", "content_filter")
+        if cap and not cut and response.usage.output_tokens == cap:
             # Some routers report tool_calls (or stop) for a reply cut at max_tokens; its
             # last call's arguments are then incomplete, so treat it as the cut it is.
             response.finish_reason = "length"
@@ -284,7 +340,7 @@ class OpenAIChatProvider:
             "length",
             "content_filter",
         ):
-            raise ProviderError("empty_response", "the model returned no text and no tool calls")
+            raise empty_reply(response.usage)
         return response
 
 
@@ -340,6 +396,12 @@ class _PartialCall:
     arguments: list[str] = field(default_factory=list)
     extra: dict[str, Any] = field(default_factory=dict)
 
+    def whole(self) -> bool:
+        try:
+            return isinstance(json.loads("".join(self.arguments)), dict)
+        except ValueError:
+            return False
+
 
 # Fields some servers add to a choice about how the reply ended: ReformBoss's own
 # check of the reply, vLLM/SGLang's stop token, OpenRouter's upstream reason. A reply
@@ -386,11 +448,13 @@ class _Accumulator:
         self.reasoning: list[str] = []
         self.reasoning_field: str | None = None
         self.calls: dict[int, _PartialCall] = {}
+        self.latest: dict[int, int] = {}  # index a server used twice -> its newest call
         self.finish_reason: str | None = None
         self.usage = Usage(requests=1)
         self.usage_seen = False
         self.model: str | None = None
         self.done = False
+        self.refused = False  # the text is the model's refusal
         self.flowing = False  # answer tokens (text or tool calls) have started to arrive
 
     def feed_sse_line(self, line: str, on_delta: DeltaCallback | None) -> None:
@@ -403,13 +467,7 @@ class _Accumulator:
             return
         chunk = json.loads(data)
         if isinstance(chunk, dict) and chunk.get("error"):
-            err = chunk["error"]
-            message = err.get("message") if isinstance(err, dict) else str(err)
-            code = err.get("code") if isinstance(err, dict) else None
-            kind = err.get("type") if isinstance(err, dict) else None
-            labels = [str(x) for x in (code, kind) if x is not None and not str(x).isdigit()]
-            text = ": ".join([*labels, str(message)])
-            raise _http_error(_sse_error_status(code, kind), text, {})
+            raise _body_error(chunk["error"])
         self._chunk(chunk, on_delta)
 
     def _chunk(self, chunk: dict[str, Any], on_delta: DeltaCallback | None) -> None:
@@ -418,9 +476,16 @@ class _Accumulator:
             self.usage_seen = True
             self._usage(chunk["usage"])
         for choice in chunk.get("choices") or []:
+            if choice.get("index"):
+                continue  # another version of the reply (n=2), not more of it
             delta = choice.get("delta") or {}
-            text = delta.get("content")
-            if isinstance(text, str) and text:
+            text, thoughts = _texts(delta)
+            self.refused = self.refused or bool(delta.get("refusal"))
+            if thoughts:
+                self.reasoning.append(thoughts)
+                if on_delta:
+                    on_delta(Delta("reasoning", thoughts))
+            if text:
                 self.flowing = True
                 self.text.append(text)
                 if on_delta:
@@ -441,21 +506,30 @@ class _Accumulator:
             _notes(choice, self.notes)
 
     def _call_delta(self, part: dict[str, Any]) -> None:
-        index = int(part.get("index", len(self.calls)))
+        fn = part.get("function") or {}
+        given = part.get("index")
+        if not isinstance(given, int):
+            given = len(self.calls)
+        index = self.latest.get(given, given)
+        old = self.calls.get(index)
+        if old and part.get("id") and fn.get("name") and part["id"] != old.id and old.whole():
+            # Some servers number every one of several calls 0.
+            index = self.latest[given] = max(self.calls) + 1
         call = self.calls.setdefault(index, _PartialCall())
         if part.get("id"):
             call.id = part["id"]
-        fn = part.get("function") or {}
         name = fn.get("name")
         if name and name != call.name:
             # Most servers send the name once; a few repeat it in every chunk.
             call.name = name if not call.name else call.name + name
         if fn.get("arguments"):
-            call.arguments.append(fn["arguments"])
+            call.arguments.append(_as_text(fn["arguments"]))
         if part.get("extra_content"):
             call.extra["extra_content"] = part["extra_content"]
 
     def feed_complete(self, payload: dict[str, Any]) -> None:
+        if payload.get("error"):  # some gateways say 200 to it
+            raise _body_error(payload["error"])
         self.model = payload.get("model")
         if payload.get("usage"):
             self._usage(payload["usage"])
@@ -464,8 +538,11 @@ class _Accumulator:
             raise ProviderError("empty_response", "response has no choices")
         choice = choices[0]
         msg = choice.get("message") or {}
-        if isinstance(msg.get("content"), str):
-            self.text.append(msg["content"])
+        text, thoughts = _texts(msg)
+        self.refused = bool(msg.get("refusal"))
+        self.text.append(text)
+        if thoughts:
+            self.reasoning.append(thoughts)
         for name in _REASONING_FIELDS:
             if isinstance(msg.get(name), str) and msg[name]:
                 self.reasoning.append(msg[name])
@@ -476,7 +553,7 @@ class _Accumulator:
             call = _PartialCall(
                 id=raw.get("id") or "",
                 name=fn.get("name") or "",
-                arguments=[fn.get("arguments") or ""],
+                arguments=[_as_text(fn.get("arguments") or "")],
             )
             if raw.get("extra_content"):
                 call.extra["extra_content"] = raw["extra_content"]
@@ -565,11 +642,46 @@ class _Accumulator:
         )
 
 
+def _body_error(err: Any) -> ProviderError:
+    """An error sent where the reply should be."""
+    message = err.get("message") if isinstance(err, dict) else str(err)
+    code = err.get("code") if isinstance(err, dict) else None
+    kind = err.get("type") if isinstance(err, dict) else None
+    labels = [str(x) for x in (code, kind) if x is not None and not str(x).isdigit()]
+    return _http_error(_sse_error_status(code, kind), ": ".join([*labels, str(message)]), {})
+
+
+def _texts(message: dict[str, Any]) -> tuple[str, str]:
+    """Text and thinking in ``content``. Mistral sends a list of parts when its model
+    thinks; a model that declines says so in ``refusal`` and leaves ``content`` empty."""
+    content = message.get("content") or message.get("refusal")
+    if isinstance(content, str):
+        return content, ""
+    text, thoughts = "", ""
+    for part in content if isinstance(content, list) else []:
+        if not isinstance(part, dict):
+            continue
+        if isinstance(part.get("text"), str):
+            text += part["text"]
+        elif isinstance(part.get("thinking"), list):
+            thoughts += "".join(
+                str(p.get("text") or "") for p in part["thinking"] if isinstance(p, dict)
+            )
+        elif isinstance(part.get("thinking"), str):
+            thoughts += part["thinking"]
+    return text, thoughts
+
+
+def _as_text(arguments: Any) -> str:
+    """Arguments are JSON in a string; a few servers send the object itself."""
+    return arguments if isinstance(arguments, str) else json.dumps(arguments, ensure_ascii=False)
+
+
 def _sse_error_status(code: Any, kind: Any) -> int:
     """HTTP-like status for an error sent inside the stream; its code is often a string
     ("rate_limit_exceeded", "context_length_exceeded") rather than a number."""
-    if str(code).isdigit():
-        return int(str(code))
+    if str(code).isdigit() and 400 <= int(str(code)) < 600:
+        return int(str(code))  # (Z.ai's own numbers, 1261 or 1302, are no HTTP status)
     label = f"{code} {kind}".lower()
     if "rate" in label or "quota" in label:
         return 429
@@ -620,6 +732,10 @@ def _http_error(status: int, text: str, headers: Any) -> ProviderError:
     retry_after = retry_after_seconds(headers, text)
     code: ErrorCode
     lowered = snippet.lower()
+    # A gateway may wrap the reason deep in its own text. (Only the clear words are looked
+    # for there: a server may also echo the request, which can speak of anything.)
+    deep = " ".join(text[:5_000].lower().split())
+    too_long = _TOO_LONG_RX.search(deep) is not None or any(hint in deep for hint in _TOO_LONG)
     if status in (402, 429) and any(hint in lowered for hint in _QUOTA_HINTS):
         short = retry_after is not None and retry_after <= QUOTA_SHORT_WAIT_S
         code = "rate_limit" if status == 429 and short else "quota"
@@ -629,13 +745,13 @@ def _http_error(status: int, text: str, headers: Any) -> ProviderError:
         code = "auth"
     elif status in (408, 504):
         code = "timeout"
-    elif status >= 500 and any(hint in lowered for hint in _OVERFLOW_HINTS):
+    elif status >= 500 and (too_long or any(hint in lowered for hint in _OVERFLOW_HINTS)):
         # Gateways wrap an upstream context overflow in a 500/502; retrying the same
         # oversized request cannot succeed.
         code = "context_window"
     elif status >= 500 or status == 409:
         code = "server"
-    elif any(hint in lowered for hint in _CONTEXT_HINTS):
+    elif too_long or any(hint in lowered for hint in _CONTEXT_HINTS):
         code = "context_window"
     else:
         code = "bad_request"

@@ -188,13 +188,15 @@ def test_room_needs_cores_and_free_memory(monkeypatch):
 @pytest.mark.parametrize(
     ("new", "related", "want"),
     [
-        (["tests/a.py::t"], ["tests"], ["tests"]),
+        (["tests/test_a.py::t"], ["tests"], ["tests"]),
+        # pytest finds this file only when it is named
+        (["tests/a.py::t"], ["tests"], ["tests/a.py::t", "tests"]),
         (["tests/a.py::t"], ["tests/a.py"], ["tests/a.py"]),
         (["tests/a.py"], ["tests/a.py::t", "tests/b.py"], ["tests/a.py", "tests/b.py"]),
         (["tests/a.py::t"], ["tests/a.py::tt"], ["tests/a.py::t", "tests/a.py::tt"]),
         (["a.py::T::t"], ["./a.py::T"], ["./a.py::T"]),
         (["a.py"], ["a.py", "./a.py"], ["a.py"]),
-        (["t/a.py"], ["."], ["."]),
+        (["t/test_a.py"], ["."], ["."]),
         (["x/a.py"], ["y"], ["x/a.py", "y"]),
     ],
 )

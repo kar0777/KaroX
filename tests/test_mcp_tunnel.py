@@ -13,6 +13,10 @@ from karox6.mcp.tunnel import TIMED_OUT, TunnelError, free_port, open_tailscale
 
 HOST = "box.tail1234.ts.net"
 TARGET = "http://127.0.0.1:8765"
+SIGN_IN = {
+    f"/.well-known/{name}/karox6": {"Proxy": f"{TARGET}/.well-known/{name}"}
+    for name in ("oauth-authorization-server", "oauth-protected-resource", "openid-configuration")
+}
 
 
 class FakeTailscale:
@@ -98,16 +102,10 @@ def test_a_site_on_443_gets_a_karox_path_beside_it() -> None:
     fake = FakeTailscale(serve=merged(busy(443, "http://127.0.0.1:3001"), busy(8443, TARGET[:-1])))
     tunnel = open_tailscale(8765, exe="ts", run=fake)
     assert tunnel.url == f"https://{HOST}/karox6"
-    assert fake.calls[-1] == [
-        "funnel",
-        "--bg",
-        "--yes",
-        "--https=443",
-        "--set-path=/karox6",
-        TARGET,
-    ]
+    added = ["funnel", "--bg", "--yes", "--https=443", "--set-path=/karox6", TARGET]
+    assert added in fake.calls
     routes = fake.serve["Web"][f"{HOST}:443"]["Handlers"]
-    assert routes == {**site, "/karox6": {"Proxy": TARGET}}
+    assert routes == {**site, "/karox6": {"Proxy": TARGET}, **SIGN_IN}
     before = len(fake.calls)
     assert tunnel.keep() is None  # intact: nothing re-published
     assert len(fake.calls) == before + 1
@@ -116,8 +114,30 @@ def test_a_site_on_443_gets_a_karox_path_beside_it() -> None:
     assert routes["/karox6"] == {"Proxy": TARGET}
     tunnel.stop()
     offs = [c for c in fake.calls if c[-1] == "off"]
-    assert offs == [["funnel", "--https=443", "--set-path=/karox6", TARGET, "off"]]
+    assert offs[-1] == ["funnel", "--https=443", "--set-path=/karox6", TARGET, "off"]
+    assert len(offs) == 1 + len(SIGN_IN)
     assert routes == site  # the site's own route untouched
+
+
+def test_the_sign_in_of_a_karox_path_is_found_at_the_root_of_the_host() -> None:
+    """Claude read https://host/karox6 as the sign-in server, asked the root of the host for
+    its metadata (RFC 8414), got the 502 of the other site and could not register."""
+    fake = FakeTailscale(serve=busy(443, "http://127.0.0.1:3001"))
+    routes = fake.serve["Web"][f"{HOST}:443"]["Handlers"]
+    theirs = "/.well-known/openid-configuration/karox6"
+    routes[theirs] = {"Proxy": "http://127.0.0.1:3001/x"}
+    stale = "/.well-known/oauth-protected-resource/karox6"
+    routes[stale] = {"Proxy": "http://127.0.0.1:6306/.well-known/oauth-protected-resource"}
+    tunnel = open_tailscale(8765, exe="ts", run=fake, alive=lambda t: ":3001" in t)
+    first = "/.well-known/oauth-authorization-server/karox6"
+    assert routes[first] == SIGN_IN[first]
+    assert routes[stale] == SIGN_IN[stale]  # left by a KaroX that died
+    assert routes[theirs] == {"Proxy": "http://127.0.0.1:3001/x"}  # someone's: left alone
+    del routes[first]
+    assert tunnel.keep() is None
+    assert routes[first] == SIGN_IN[first]
+    tunnel.stop()
+    assert set(routes) == {"/", theirs}
 
 
 def test_443_that_is_no_web_listener_is_left_alone() -> None:
@@ -268,7 +288,7 @@ def test_the_target_follows_the_bound_address() -> None:
     open_tailscale(8765, local_host="100.64.0.7", exe="ts", run=fake)
     assert fake.calls[-1][-1] == "http://100.64.0.7:8765"
     open_tailscale(8766, local_host="0.0.0.0", exe="ts", run=fake)
-    assert fake.calls[-1][-1] == "http://127.0.0.1:8766"
+    assert "http://127.0.0.1:8766" in [call[-1] for call in fake.calls]
 
 
 def test_keep_leaves_an_intact_route_alone() -> None:
@@ -438,3 +458,24 @@ def test_the_karox_path_comes_back_after_serve_reset() -> None:
     tunnel = open_tailscale(8765, exe="ts", run=fake)
     fake.serve = {}
     assert "put it back" in (tunnel.keep() or "")
+
+
+def test_a_route_that_could_not_be_removed_is_told() -> None:
+    fake = FakeTailscale()
+    broken: list[str] = []
+
+    def run(argv: list[str], timeout_s: float) -> tuple[int, str]:
+        return (1, "no") if broken and argv[-1] == broken[0] else fake(argv, timeout_s)
+
+    for failing in ("--json", "off"):  # its routes cannot be read; it refuses to remove one
+        broken.clear()
+        tunnel = open_tailscale(8765, exe="ts", run=run)
+        broken.append(failing)
+        assert "may still be there" in str(tunnel.stop())
+    broken.clear()
+    tunnel = open_tailscale(8765, exe="ts", run=fake)
+    assert tunnel.stop() is None
+    tunnel = open_tailscale(8765, exe="ts", run=fake)
+    port = next(iter(fake.serve["TCP"]))
+    fake.serve["Web"][f"{HOST}:{port}"]["Handlers"]["/mine"] = {"Proxy": "http://127.0.0.1:1"}
+    assert "may still be there" in str(tunnel.stop())  # `off` would remove /mine as well

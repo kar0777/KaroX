@@ -148,3 +148,10 @@ def test_the_flag_is_off_by_default(tmp_path):
     session = Session(config(tmp_path), ScriptedProvider([WRITE, Turn(text="built")]))
     assert finish(run(session)).final_text == "built"
     assert isinstance(session.messages[-1], Message)
+
+
+def test_a_cut_report_says_so():
+    from karox6.core import freshread
+
+    assert "left out" in freshread.claims("fault " * 3000)
+    assert "left out" not in freshread.claims("one fault")

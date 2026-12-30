@@ -1,5 +1,7 @@
 import asyncio
 import subprocess
+import sys
+from pathlib import Path
 
 from prompt_toolkit.completion import CompleteEvent
 from prompt_toolkit.document import Document
@@ -124,9 +126,9 @@ def test_at_file_mention_completion(tmp_path, monkeypatch):
     scans = []
     original_list_files = search._list_files
 
-    def list_files(root, *, include_ignored):
+    def list_files(root):
         scans.append(root)
-        return original_list_files(root, include_ignored=include_ignored)
+        return original_list_files(root)
 
     monkeypatch.setattr(search, "_list_files", list_files)
     completer = build_completer(workspace=ws)
@@ -393,8 +395,8 @@ def test_compact_command_wires_core_compaction_and_handles_errors(tmp_path):
         Message("user", "task two"),
         Message("assistant", "step two " * 40),
     ]
-    term = FakeTerm(["/compact", "/quit"])
-    app, _ = make_app(
+    term = FakeTerm(["/compact the API of parse()", "/quit"])
+    app, provider = make_app(
         tmp_path,
         [Turn(text="## Primary Request and Intent\n- summary")],
         term,
@@ -404,6 +406,8 @@ def test_compact_command_wires_core_compaction_and_handles_errors(tmp_path):
     assert "compacting context..." in term.text
     assert "context compacted (summary):" in term.text
     assert any(m.meta.get("kind") == "compaction" for m in app.session.messages)
+    asked = provider.requests[-1].messages[-1].content
+    assert asked.endswith("the API of parse()")  # what the user wants kept
 
     # Provider errors during /compact are displayed cleanly.
     term_err = FakeTerm(["/compact", "/quit"])
@@ -661,3 +665,65 @@ def test_skill_completion_follows_the_chat_setting(tmp_path, monkeypatch):
     assert on == ["/deploy"]
     off = build_completer(workspace=ws, home=home, skills=False)
     assert [c.text for c in _complete(off, "/dep")] == []
+
+
+def test_a_server_started_in_a_chat_goes_on_until_the_chat_ends(tmp_path):
+    serve = f'"{Path(sys.executable).as_posix()}" -c "import time; time.sleep(60)"'
+    term = FakeTerm(["start the server", "/new", "is it up?", "/quit"])
+    app, _ = make_app(
+        tmp_path,
+        [
+            Turn(calls=[("bash", {"command": serve, "run_in_background": True})]),
+            Turn(text="started"),
+            Turn(text="yes"),
+        ],
+        term,
+        config_kwargs={"chat": True},
+    )
+    alive = []
+    turn = app.turn
+
+    async def watched(text):
+        out = await turn(text)
+        alive.append(len(app.session.jobs.running()))
+        return out
+
+    app.turn = watched
+    assert asyncio.run(app.run()) == 0
+    assert alive == [1, 1]  # after the turn that started it, and in the next session
+    assert app.session.jobs.running() == []  # the chat has ended
+    assert term.text.count("still running in the background: 1 (") == 1
+
+
+def test_mcp_login_signs_in_beside_the_chat(tmp_path, monkeypatch):
+    from karox6.mcp import signin
+
+    home = tmp_path / "home"
+    home.mkdir()
+    servers = '"web": {"url": "https://${HOST_X}/mcp"}, "here": {"command": "x"}'
+    (home / "mcp.json").write_text(f'{{"mcpServers": {{{servers}}}}}')
+    monkeypatch.setenv("HOST_X", "tools.test")
+    asked = []
+
+    async def sign_in(url, home, *, client_spec, say):
+        asked.append((url, client_spec))
+        say("sign in here: https://x")
+        if len(asked) > 1:
+            raise signin.SignInError("nobody signed in")
+
+    monkeypatch.setattr(signin, "sign_in", sign_in)
+    lines = ["/mcp login here", "/mcp login web", "/mcp logout web", "/mcp login web"]
+    term = FakeTerm(lines)
+    app, _ = make_app(tmp_path, [], term)
+
+    async def go():
+        for line in lines:
+            await app.command(line)
+            await asyncio.gather(*app._job_tasks)
+
+    asyncio.run(go())
+    assert "no MCP server with a url named here; there are: web" in term.text
+    assert asked == [("https://tools.test/mcp", {})] * 2
+    assert "signed in to web; its tools are there after a restart" in term.text
+    assert "web: was not signed in" in term.text
+    assert "signing in to web: nobody signed in" in term.text

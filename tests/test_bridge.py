@@ -129,3 +129,58 @@ def test_a_quit_stops_a_bridge_that_never_comes_up(tmp_path):
     assert time.monotonic() - began < 30
     assert not app.bridge.running()
     assert "stopping the bridge" in "".join(out)
+
+
+def test_two_chats_do_not_read_each_others_bridge_log(tmp_path, monkeypatch):
+    import karox6.bridge as module
+
+    first = Bridge(tmp_path / "home")
+    monkeypatch.setattr(module.os, "getpid", lambda: 4242)
+    second = Bridge(tmp_path / "home")
+    assert first.log_path != second.log_path
+
+
+def test_status_does_not_show_the_bridge_token(tmp_path):
+    said: list[str] = []
+
+    class Running:
+        mode, url = "agent", URL
+
+        def running(self):
+            return True
+
+        def stop(self):
+            pass
+
+    async def read_line(_prompt):
+        if not hasattr(app, "asked"):
+            app.asked = True
+            app._bridge_instance = Running()
+            return "/status"
+        return "/quit"
+
+    app = ChatApp(
+        config=SessionConfig(model="m", workspace=tmp_path, home=tmp_path / "home"),
+        provider=ScriptedProvider([]),
+        read_line=read_line,
+        write=said.append,
+    )
+    asyncio.run(app.run())
+    text = "".join(said)
+    assert "box.tailnet.ts.net" in text
+    assert "tok123" not in text
+
+
+def test_a_route_that_stays_is_told_when_the_bridge_stops(tmp_path):
+    bridge = Bridge(tmp_path / "home")
+    bridge.launcher = stand_in(
+        tmp_path,
+        f"""
+        print("karox mcp: the Tailscale route x may still be there", file=sys.stderr)
+        print("  Connector URL (public internet, Tailscale): {URL}", file=sys.stderr, flush=True)
+        time.sleep(60)
+        """,
+    )
+    bridge.start(mode="direct", root=tmp_path)
+    assert "may still be there" in bridge.stop()
+    assert not bridge.log_path.exists()

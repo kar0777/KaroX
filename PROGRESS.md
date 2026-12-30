@@ -2920,3 +2920,60 @@ By the rule of D-021 (no measurable gain: removed), with what decided it:
   gap is not work left undone. Read in the code: real are the blocking `register` in an async batch (langchain), an empty file against a non-empty one merged without a conflict (go-git), taint lost over `break`
   (bandit), a public package that mirrors the new API forgotten (opa); not faults are the vitest and dateutil ones, which the task orders. On Haiku the same review rated both level where both add tests.
 - CI failure on f1d2ab5: a race in `final_check`, reproduced and fixed (24e34ca, not pushed).
+
+## A night of free ideas on the same model (2026-12-28/29, local commits after e63633d, not pushed)
+Asked for: a leap that costs nothing. Looked at first: what KaroX loses in long conversations, then what others publish.
+- Built, each with tests: the thinking of earlier turns stays in a chat; an hour-long prompt cache in a chat; Claude cached through OpenRouter; a resumed chat keeps its prompt; `/compact KEEP`;
+  servers started in one turn live on; a lost network is waited out for 10 minutes; deeper project rules are read; `grep` and `glob` on huge inputs (42 MB log: 19 s and 2.5 GB before, 1.3 s and 87 MB now);
+  UTF-16 files; output in Windows code pages; a run whose output breaks ends (it hung for good).
+- Many MCP tools are shown by name only (`mcp/shelf.py`, from MiniMax Code, arXiv 2612.13801). 78 made-up tools, 5 tasks on Haiku 5.5: 5 of 5 solved before and after, 605k against 203k input tokens,
+  price ratio 0.37. A small sample; the rest runs on the free lane (bench `data/prereg/mcpshelf.md`).
+- Conversations of many requests (EvoCode-Bench on GLM-5.3-Flash, three of four): 17 of 23 rounds, 1109 of 1116 checks. Two requirements missed when they were new, none broken by a later request. So "regression
+  checks between rounds" would repair nothing here. Without a rival on the same tasks this says nothing about KaroX against others.
+- Against Claude Code 2.1.358 on the same four conversations and model (bench `data/prereg/evo2.md`): equally right (17 against 18 of 31 rounds, 3103 against 3104 of 3118 checks), but KaroX wrote 2.6 times
+  as much and took 2.3 times as long. The KaroX runs had been sent without the effort level the product sends (a fault of our bench). On the two tasks run again as the product runs, KaroX wrote 1.45 and 1.48
+  times as much. The cause: it checks everything three times (own test suite, end-to-end script, probes) and goes on reworking after everything passes.
+- A shorter "Verify" text (branch `lean-tests`, NOT in the product). By the rules written beforehand it is not proven, so nothing was released:
+  * four conversations (`evo3.md`): output 0.935, time 0.78, 21 against 13 of 31 rounds whole; the bar was output 0.85. It left finished projects without tests.
+  * with one small test file (`evo4.md`): 981 of 981 checks, output 0.859 against the bar of 0.85.
+  * single tasks, b10 against the candidate (`lean1.md`, 22 pairs, GLM): output 1.06 [0.87, 1.31], time 0.89 [0.67, 1.18], solves 10 against 11. No gain there.
+  * `evo5.md` runs: b10 against the candidate on four conversations not seen before, DeepSeek V4 Flash (GLM was down).
+- An empty reply to the checkpoint request ended the whole run (also in b10); fixed. The sign-in pages of a KaroX published below a path were not where Claude looks; fixed, not yet tried with claude.ai itself.
+- b10 against the local commits in 66 situations of daily work (bench `robust/robust.py`, `data/prereg/robust.md`): the installed `karox`, a scripted model that keeps the documented rules of the APIs, no model asked, $0.
+  Linux, Windows, macOS, Alpine and slim images with Python 3.12 to 3.14, as root and as a user without a home. b10 fails 16 on Linux and 21 on Windows, b11.dev19 none (without git `/undo` moves the messages only, and says so).
+  Most of the failures are in situations written because the fault was known, so the counts are no estimate for daily work. New faults the runs brought up, all in both versions, all repaired: `grep` without ripgrep left out files
+  over 4 MB in silence, `git commit` opened vim on Windows, PowerShell turned every exit code into 1, a key asked for in a piped chat waited for the keyboard on Windows. The other 40 situations written without a known fault passed in both.
+- The connector of claude.ai beside a dead site on 443: reproduced with the official MCP client and a Tailscale look-alike (bench `robust/connect`): b10 "Registration failed: 502", b11.dev19 signs in and runs a command.
+- A cap on one reply's thinking (1 % of the steps write a quarter to a third of all thinking; `eff6` had named it as the next candidate): NO-GO from the records, $0. With a follow-up of 1,500 tokens it saves 5 to 9 % of the output in
+  conversations and 1 to 2 % in single tasks.
+- Commands that hang until their time limit: 13 of 3,000 steps in conversations, each the model's own waiting script, 1 of 2,063 in single tasks. Nothing to win in the harness.
+- Random input ($0, bench `robust/fuzz`, `robust/chatfuzz.py`): conversations for four APIs, edits, streamed replies, rendered texts, searches, whole chats with `/undo`, `/fork`, `/resume` and server errors. Three faults came out of
+  it and are repaired: tool calls an API refuses to take back, line endings outside an edit, hidden files and brackets in searches. No fault left in the last runs (dev20).
+- MCP servers: an argument schema went to the API as the server wrote it, and one the API refuses failed EVERY request of the conversation (`mcp/schema.py`; the refusals are from bug reports and a survey of 21,812 public tool
+  lists). The session also repairs a refusal it does not know (`_tool_refused`). In the situations b10 ends with HTTP 400, dev21 goes on. Not tried with real public servers.
+- `/mcp login SERVER` (`mcp/signin.py`): sign-in to remote MCP servers. The descriptions of 13 of 14 public servers were read correctly (the 14th asks for no sign-in); a whole sign-in at a public server was not tried.
+- Damaged session files (cut lines, lost lines, zero bytes): 4,000 random ones load, and what loads is a history an API takes.
+- Five independent reviews by another model (Codex, read-only, four to six minutes each): the night's changes, remote access and the daily chat, the model APIs, the browser and the interface, and at last the repairs themselves
+  (14 remarks, most of them right: repairs need a review too). About 50 real faults, repaired with tests that fail on the old code (17a4db1, 6a06d7c, 8b77361, 7944653). Worth doing before every release.
+  Left as they are, all rare: `/undo` also takes back edits the user made during the turn (the files are listed, `/redo` returns them); an OAuth grant holds for every folder served from the same home; two conversations of one
+  connector share the record of what was read; an unknown helper file missing from the baseline can count as "shows the change"; subagents started at once each get the whole rest of `--max-cost`; a dangerous command of a subagent
+  is refused, never asked about; `--replay-reasoning none` keeps the signed thinking of Claude and Responses; without ripgrep a line is searched in its first 5,000 characters; a file served by an untrusted local page can read
+  other local files while a screenshot is taken; a desktop button that changes its label between look and click by ref is judged by the old label; on Windows a process left by a shell that has ended cannot be stopped by `job_kill`.
+- Reviews six (install, update, uninstall, setup, long conversations: 15 remarks, 14 repaired in d22bd95) and seven (those repairs: 12 remarks, 10 repaired in the commit after it). The worst: an uninstall that could delete another
+  folder, and a saved key sent to a second server of the same name. Left: `--base-url` or `KAROX_BASE_URL` with another address still uses the saved key, as an own proxy needs it; a file changed before the run and again by a
+  shell command is not listed when more than 2,000 files were changed before the run; an install stopped half-way can leave KaroX missing until the installer is run again.
+- Review eight (the tools, undo, hooks as a whole: 14 remarks, 10 repaired). The worst: `/undo` deleted a file outside the project through a link that it had just put back (seen on Linux in the old code). Left: a related test
+  that fails only after another one is named as "passed on its own" and does not stop the verdict; a background process that outlives its shell is reported with the shell's exit code; without ripgrep a search pattern
+  that backtracks badly holds the tool up; a git filter that hangs holds up the snapshot at the start.
+- Review nine (the repairs of seven and eight: 10 remarks, 9 repaired, most of them rare). Kept: a `SessionStart` hook that ends with code 2 adds nothing and does not stop the chat; only `"continue": false` does.
+- State at 51cf432 (2026-12-30, 04:50): 2,603 tests, 0 failures on Windows, the same suite without a failure on Linux; start 156 to 193 ms and 31 MiB idle, as b10. Nothing is pushed: a release of the repairs alone waits for the
+  user's word, as `lean1` showed no gain on single tasks.
+- `evo5` is complete (07:00, four conversations, DeepSeek V4 Flash) and its condition is not met: output 0.99 of b10 (0.90 needed), requirements missed or broken 18 against 10, rounds passed whole 19 and 19 of 31, input 0.65,
+  seconds 0.95. So the candidate with the short checking text is not better than b10 and is not released; that text stays on `lean-tests`.
+- The limit of a conversation is 400k tokens again (shortened at 320k), as in b10. It was the user's decision of 2026-11-17; d014ad0 had lowered it to 250k without asking, from recorded cost alone. In `evo5` the arm with the lower
+  limit shortened 17 times against 4 and missed more; the cause cannot be told apart there. The user decided again on 2026-12-30: 400k stays. The comparison `ctx1` was stopped before a run ended. Do not lower it without asking.
+  Haiku 5.5 (at 90k, as in b10) and GPT-5.4 and later (at about 245k, new) are still shortened earlier, because their price steps up at 100k and 272k.
+- Situations (71 now) with dev27 and dev29: none failed on Linux, Windows and macOS, `/undo` without git in containers; b10 fails 21, 24 and 20.
+- Random games with the interface found a click on suggestions that had just closed: prompt_toolkit raised, and the chat stopped at "Press ENTER to continue". Repaired; 960 games afterwards are clean.
+- Corrected: the Linux suite noted as passed on 17a4db1 had one failing test (a wrong import in the test itself, which only runs where named pipes exist). "ok" in that log only says that the packages are there.
+- Looked at and not built: see D-032.

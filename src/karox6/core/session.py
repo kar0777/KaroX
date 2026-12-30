@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import re
 import shutil
 import time
 import uuid
@@ -52,10 +53,13 @@ from karox6.core.messages import (
 from karox6.core.prompt import (
     BASE_PROMPT,
     FINAL_CHECK_PROMPT,
+    _git_root,
     build_system_prompt,
     with_chat,
     with_page_tests,
+    without_moment,
 )
+from karox6.core.rules import nested_instructions, touched
 from karox6.core.snapshot import write_snapshot
 from karox6.core.store import (
     CANCELLED_RESULT,
@@ -69,7 +73,7 @@ from karox6.effort import (
     default_effort,
     family_for_model,
 )
-from karox6.models import ModelInfo, image_limit, model_info, rejects_images, remember
+from karox6.models import ModelInfo, bad_picture, image_limit, model_info, rejects_images, remember
 from karox6.providers.base import (
     UNAVAILABLE_STATUSES,
     Delta,
@@ -82,6 +86,7 @@ from karox6.providers.base import (
     is_empty,
 )
 from karox6.tools.base import (
+    ApprovalRequest,
     Approver,
     Tool,
     ToolArgsError,
@@ -101,6 +106,8 @@ if TYPE_CHECKING:
     from karox6.tools.browser import PageScreenshotTool, Shot
 
 GENERIC_TOOL_CAP = 60_000
+WARM_EVERY_S = 270.0  # a cache entry of Claude lives 300 s
+MAX_WARM = 12  # about an hour
 SUBAGENT_MAX_STEPS = 40
 SUBAGENT_MAX_SECONDS = 900.0
 TRUNCATION_NOTICE = (
@@ -140,6 +147,15 @@ EMPTY_REPLY_NOTICE = (
 )
 MAX_EMPTY_REPLIES = 3  # per run; after that the run ends with the provider's error
 MAX_STOP_BLOCKS = 3  # a Stop hook may send the model back this many times per run
+# A request refused for a tool in it: Anthropic "tools.12.custom.input_schema: ...", OpenAI
+# "Invalid schema for function 'x'", Gemini "...function_declarations[3]...", or nothing but
+# "Request contains an invalid argument."
+_TOOL_REFUSED = re.compile(
+    r"input_schema|function_declarations|functionDeclarations|schema for function"
+    r"|\btools?\b[^a-z]{0,20}(?:\d|function|custom|param)|contains an invalid argument",
+    re.IGNORECASE,
+)
+_TOOL_NUMBER = re.compile(r"(?:tools\.|(?:function_declarations|functionDeclarations)\[)(\d+)")
 MAX_RECOVERIES = 3  # refusals the session fixes and resends, per step
 MAX_SERVER_SHRINKS = 2  # per run: requests cut down after a server error on every retry
 
@@ -191,11 +207,11 @@ class Session:
             if has_pytest(self.workspace):
                 self.tools.append(FinalCheckTool())
         self.skills: list[Any] = []
+        self._git_root = _git_root(self.workspace)
         if config.skills and tools is None:
-            from karox6.core.prompt import _git_root
             from karox6.skills import SkillTool, discover
 
-            self.skills = discover(self.workspace, config.home, git_root=_git_root(self.workspace))
+            self.skills = discover(self.workspace, config.home, git_root=self._git_root)
             if any(s.kind == "skill" for s in self.skills):
                 self.tools.append(SkillTool(self.skills))
         self.hooks: Any = None  # karox6.hooks.Hooks when the user or a plugin has some
@@ -207,12 +223,25 @@ class Session:
             if found:
                 self.hooks = Hooks(found, session_id="", workspace=self.workspace, shell=self.shell)
         self._session_started = False
-        self._retired_pictures: set[str] = set()  # pictures no longer resent (_recent_pictures)
+        # pictures no longer resent, and why (_recent_pictures, _picture_refused)
+        self._retired_pictures: dict[str, str] = {}
+        self._taken_pictures: set[str] = set()  # were in a request the provider answered
         self._picture_cap = MAX_LIVE_PICTURES  # lowered when a provider says fewer
         self._start_context: list[str] = []  # SessionStart's, until a prompt is accepted
         self._hook_halt = ""  # a hook said {"continue": false}: why
+        self._approvals = 0  # questions to the user in this run
         self._subagents = 0
+        self._ran: dict[int, str] = {}  # id(call) -> result of a tool whose hook was stopped
         self._tool_map = {t.name: t for t in self.tools}
+        self._shelved: set[str] = set()  # tools the model sees by name only (mcp.shelf)
+        self._loose: set[str] = set()  # their schema is told in words (_tool_refused)
+        if mcp := [t for t in self.tools if t.name.startswith("mcp__")]:
+            from karox6.mcp.shelf import shelve
+
+            if shelf := shelve(mcp):
+                self._shelved = {t.name for t in mcp}
+                self.tools = [t for t in self.tools if t.name not in self._shelved] + shelf
+                self._tool_map.update((t.name, t) for t in shelf)
         self._looked: _Looked | None = None  # the fresh look, until the second one
         self._read_size = 0  # of the files at the early read
         self._broken: list[dict[str, str]] = []  # files whose page opened with an error
@@ -244,14 +273,23 @@ class Session:
         if config.chat and config.system_prompt is None:
             base = with_chat(base or BASE_PROMPT)
         self.system_prompt = build_system_prompt(
-            self.workspace, self.shell, base=base, append=append
+            self.workspace,
+            self.shell,
+            base=base,
+            append=append,
+            git_root=self._git_root,
+            home=config.home,
         )
+        if self.resumed:
+            self._keep_prompt(self.session_id)
         self._last_input_tokens = 0
         self._last_cached_tokens = 0  # of the last request that measured the context
         self._chars_since_measure = 0
+        self._warmer: asyncio.Task[None] | None = None  # keeps the prompt cache (_keep_warm)
         self._effort: str | None = None  # eased reasoning effort after an all-thinking cut
         self._deadline: float | None = None  # monotonic end of the current run
         self._learned_window: int | None = None  # from a context-window error
+        self._still_big = 0  # tokens left by a compaction that could not get under the threshold
         self._stand_in: tuple[str, str] | None = None  # (configured model, the one asked instead)
         self._model_facts: tuple[str, ModelInfo] | None = None  # (model, what is known)
         if not self.resumed:
@@ -263,7 +301,17 @@ class Session:
                 provider=config.provider_name,
                 workspace=str(self.workspace),
                 shell=self.shell.flavor,
+                system_prompt=self.system_prompt,
             )
+
+    def _keep_prompt(self, session_id: str) -> None:
+        """Go on with the system prompt a conversation began with when only its snapshot of
+        the moment (date, git state) is another now: one changed character there and the
+        provider reads the whole conversation again at the full price, and Claude drops
+        the thinking of every earlier step."""
+        old = SessionStore.first_prompt(self.config.home, session_id)
+        if old and without_moment(old) == without_moment(self.system_prompt):
+            self.system_prompt = old
 
     # -- public -------------------------------------------------------------------
 
@@ -306,6 +354,7 @@ class Session:
         self._deadline = (
             started + self.config.max_seconds if self.config.max_seconds is not None else None
         )
+        self._approvals = 0
         ctx = ToolContext(
             workspace=self.workspace,
             session_dir=self.store.dir,
@@ -405,6 +454,10 @@ class Session:
                     status, reason = "limit", limit
                     break
                 await self._maybe_compact(emit)
+                limit = self._limit_reached(steps, started)  # a checkpoint costs time and money
+                if limit:
+                    status, reason = "limit", limit
+                    break
                 steps += 1
                 empty_again = overflowed = False
                 for recovery in range(MAX_RECOVERIES + 1):
@@ -423,7 +476,12 @@ class Session:
                         # (too many pictures, pictures at all, the conversation outgrew
                         # what the provider accepts): change it and send again; a
                         # recovery may meet the next refusal (pictures, then the window).
-                        if self._too_many_pictures(exc, emit) or self._images_refused(exc, emit):
+                        if (
+                            self._too_many_pictures(exc, emit)
+                            or self._picture_refused(exc, emit)
+                            or self._images_refused(exc, emit)
+                            or self._tool_refused(exc, emit)
+                        ):
                             recovered = True  # the same request, (fewer) pictures as notes
                         elif exc.code == "context_window":  # once: twice ends the run
                             recovered = not overflowed and await self._recover_overflow(emit)
@@ -440,6 +498,7 @@ class Session:
                 if response is None:
                     status, reason = "limit", f"time limit {self.config.max_seconds:.0f}s"
                     break
+                self._taken_pictures.update(self._live_pictures(self.messages))
                 message = response.message
                 if (
                     response.finish_reason == "content_filter"
@@ -486,12 +545,14 @@ class Session:
                     continue
                 truncations = 0  # the limit is on consecutive cut-off replies
                 self._effort = None  # a reply came through: back to the configured effort
+                if response.finish_reason == "content_filter":
+                    # The provider cut the reply: neither the final answer nor calls to run.
+                    final_text = message.content
+                    self._close_dangling_calls()
+                    status, reason = "error", "the provider stopped the reply (content_filter)"
+                    break
                 if not message.tool_calls:
                     final_text = message.content
-                    if response.finish_reason == "content_filter":
-                        # The provider cut the reply; it is not the model's final answer.
-                        status, reason = "error", "the provider stopped the reply (content_filter)"
-                        break
                     if eyes is not None:  # the claims are worth the wait
                         told, seen = await eyes
                         eyes = None
@@ -602,11 +663,13 @@ class Session:
             status, reason = "error", f"internal error: {type(exc).__name__}: {exc}"
             emit(ev.ErrorEvent(code="internal", message=reason))
         finally:
+            self._cool_down()
             if eyes is not None:
                 eyes.cancel()
                 await asyncio.gather(eyes, return_exceptions=True)
-            with contextlib.suppress(Exception):
-                await self.jobs.shutdown()
+            if not self.config.chat:  # in a chat a dev server goes on between the turns
+                with contextlib.suppress(Exception):
+                    await self.close()
             if self._snapshotting is not None:  # nothing was changed: the next turn takes it
                 await self._snapshotting.cancel()
                 self._snapshotting = self._broad_runs = None
@@ -651,6 +714,14 @@ class Session:
                 self.store.append("event", event=finished.to_dict())
             emit(finished)
 
+    async def close(self) -> None:
+        """Stop what the tools started: background jobs, the browser."""
+        await self.jobs.shutdown()
+        for tool in self.tools:
+            if close := getattr(tool, "close", None):
+                with contextlib.suppress(Exception):
+                    await close()
+
     def _file_stamps(self, paths: list[str] | None) -> dict[str, tuple[int, int] | None]:
         """(mtime, size) of each changed file (``None``: gone), to tell which of them
         this run changed: the session's list grows over every run."""
@@ -686,6 +757,7 @@ class Session:
         emit: Callable[[ev.Event], None],
     ) -> ModelResponse | None:
         request = self._request()
+        self._keep_warm(step, request, emit)
         timing = _CallTiming()
 
         def on_delta(delta: Delta) -> None:
@@ -699,21 +771,63 @@ class Session:
 
         def on_retry(attempt: int, delay: float, exc: ProviderError) -> None:
             timing.retry(delay)
+            self._account_failed(step, exc, emit)
             emit(ev.Retry(attempt=attempt, delay_s=round(delay, 2), error=str(exc)))
 
         call = complete_with_retry(
             self.provider, request, on_delta, self.config.retry, on_retry=on_retry
         )
-        if self.config.max_seconds is None:
-            response = await call
-        else:
-            remaining = self.config.max_seconds - (time.monotonic() - started)
-            try:
+        try:
+            if self.config.max_seconds is None:
+                response = await call
+            else:
+                remaining = self.config.max_seconds - (time.monotonic() - started)
                 response = await asyncio.wait_for(call, max(remaining, 1.0))
-            except TimeoutError:
-                return None
+        except TimeoutError:
+            return None
+        except ProviderError as exc:
+            self._account_failed(step, exc, emit)
+            raise
         self._account(step, response, emit, timing=timing)
         return response
+
+    def _account_failed(
+        self, step: int, exc: ProviderError, emit: Callable[[ev.Event], None]
+    ) -> None:
+        """An empty reply is paid for like any other (its thinking may be long)."""
+        if exc.usage is not None:
+            nothing = ModelResponse(Message("assistant", ""), exc.usage, "empty")
+            self._account(step, nothing, emit, measures_context=False)
+
+    def _keep_warm(
+        self, step: int, request: ModelRequest, emit: Callable[[ev.Event], None]
+    ) -> None:
+        """Until the next request, keep the provider's cache of this one alive: Claude's
+        lives five minutes from the start of a request, and after a longer reply or
+        command the whole conversation was written to it again (3.4 % of the price of 81
+        recorded Sonnet sessions; the reads that prevent it cost 0.2 %)."""
+        self._cool_down()
+        ask = getattr(self.provider, "keep_warm", None)
+        if ask is None or request.pauses:
+            return
+
+        async def warm() -> None:
+            for _ in range(MAX_WARM):
+                await asyncio.sleep(WARM_EVERY_S)
+                usage = await ask(request)
+                if usage is None:
+                    return
+                kept = ModelResponse(Message("assistant", ""), usage, "keep_warm")
+                self._account(step, kept, emit, measures_context=False)
+                if usage.cached_tokens < usage.input_tokens // 2:
+                    return  # it was not in the cache: this server keeps none, or not as long
+
+        self._warmer = asyncio.create_task(warm())
+
+    def _cool_down(self) -> None:
+        if self._warmer is not None:
+            self._warmer.cancel()
+            self._warmer = None
 
     def _account(
         self,
@@ -796,13 +910,22 @@ class Session:
             model=model,
             system=self.system_prompt,
             messages=messages,
-            tools=[ToolSpec(t.name, t.description, t.parameters) for t in tools],
+            tools=[self._tool_spec(t) for t in tools],
             max_output_tokens=self.config.max_output_tokens,
             temperature=self.config.temperature,
             reasoning_effort=effort,
             extra_body=dict(self.config.extra_body),
             effort_is_canonical=self._effort_is_canonical(effort) if effort else True,
+            pauses=self.config.chat,
+            cache_key=self.session_id,
         )
+
+    def _tool_spec(self, tool: Tool) -> ToolSpec:
+        if tool.name not in self._loose:
+            return ToolSpec(tool.name, tool.description, tool.parameters)
+        schema = json.dumps(tool.parameters, ensure_ascii=False, separators=(",", ":"))[:4_000]
+        about = f"{tool.description[:2_000]}\nIts arguments, as JSON Schema: {schema}"
+        return ToolSpec(tool.name, about, {"type": "object", "properties": {}})
 
     def _asked_model(self) -> str:
         """The configured model, or its stand-in once it declined this conversation."""
@@ -829,22 +952,21 @@ class Session:
         )
         return True
 
+    def _live_pictures(self, messages: list[Message]) -> list[str]:
+        paths = [str(image.get("path")) for m in messages for image in m.images]
+        return [path for path in paths if path not in self._retired_pictures]
+
     def _recent_pictures(self, messages: list[Message]) -> list[Message]:
         """Only the newest pictures go out again: every picture in the history was sent
         with every request (50 screenshots made each request tens of MB and thousands of
         tokens). Past MAX_LIVE_PICTURES the oldest are retired down to KEEP_PICTURES at
         once, so the request prefix (and a provider's prompt cache) stays the same between
         trims. The stored conversation keeps them all."""
-        live = [
-            str(image.get("path"))
-            for m in messages
-            for image in m.images
-            if str(image.get("path")) not in self._retired_pictures
-        ]
+        live = self._live_pictures(messages)
         cap = self._picture_cap
         if len(live) > cap:
             keep = min(KEEP_PICTURES, max(1, cap // 2))
-            self._retired_pictures.update(live[: len(live) - keep])
+            self._retired_pictures.update(dict.fromkeys(live[: len(live) - keep], OLDER_PICTURE))
         if not self._retired_pictures:
             return messages
         out: list[Message] = []
@@ -855,7 +977,7 @@ class Session:
                 continue
             notes = " ".join(
                 image_note(i).replace(
-                    "is no longer available", "not resent (older picture; take a new one)"
+                    "is no longer available", self._retired_pictures[str(i.get("path"))]
                 )
                 for i in gone
             )
@@ -899,7 +1021,7 @@ class Session:
         """Drop reasoning the provider should not see again (``replay_reasoning`` policy)."""
         mode = self.config.replay_reasoning
         if mode == "all":
-            return messages
+            return list(messages)
         boundary = len(messages) if mode == "none" else 0
         if mode == "turn":
             for i in range(len(messages) - 1, -1, -1):
@@ -924,13 +1046,20 @@ class Session:
         self, calls: list[ToolCall], ctx: ToolContext, emit: Callable[[ev.Event], None]
     ) -> str | None:
         """Execute one assistant message's calls; append results. Returns a stop reason or None."""
+        asked = calls
+        if self._shelved:
+            from karox6.mcp.shelf import unwrap
+
+            calls = [self._known(unwrap(call), call) for call in asked]
         results: list[Message | None] = [None] * len(calls)
         index = 0
         sem = asyncio.Semaphore(max(self.config.max_parallel, 1))
 
         async def one(i: int) -> None:
             async with sem:
-                results[i] = await self._run_one(calls[i], ctx, emit)
+                result = await self._run_one(calls[i], ctx, emit)
+                # The history pairs a result with the call the model made (mcp_call).
+                results[i] = result if asked[i] is calls[i] else replace(result, name=asked[i].name)
 
         try:
             while index < len(calls):
@@ -960,29 +1089,69 @@ class Session:
         except BaseException:
             # Cancelled (or a bug) mid-batch: keep the results of the calls that finished,
             # so the history - and a resumed session - shows what was already done.
-            for result in results:
+            for call, own, result in zip(asked, calls, results, strict=True):
+                ran = self._ran.pop(id(own), None)
                 if result is not None:
                     self._append(result)
+                elif ran is not None:
+                    self._append(Message("tool", ran, tool_call_id=call.id, name=call.name))
             raise
 
         stop: str | None = None
-        for call, result in zip(calls, results, strict=True):
-            assert result is not None
-            if self.guard.observe(call.name, call.arguments) and stop is None:
-                stop = (
-                    f"the same {call.name} call was repeated {self.config.loop_hard_stop} times "
-                    "in a row"
-                )
+        if self.guard.observe_step([(call.name, call.arguments) for call in calls]):
+            what = " + ".join(dict.fromkeys(call.name for call in calls))
+            stop = f"the same {what} call was repeated {self.config.loop_hard_stop} times in a row"
         notes = self.jobs.drain_finished()
         last = results[-1]
         if notes and last is not None:
             results[-1] = replace(last, content=last.content + "\n\n" + "\n".join(notes))
-        for result in results:
-            assert result is not None
-            self._append(result)
+        try:
+            await self._add_rules(calls, results, ctx, emit)
+        finally:  # stopped here, the calls have run all the same
+            for result in results:
+                assert result is not None
+                self._append(result)
         for text in self.guard.take_reminders():
             self._notice("loop_guard", text, emit)
         return stop
+
+    async def _add_rules(
+        self,
+        calls: list[ToolCall],
+        results: list[Message | None],
+        ctx: ToolContext,
+        emit: Callable[[ev.Event], None],
+    ) -> None:
+        """Show the instruction files of a folder with the first result about it. What was
+        shown is read off the conversation, so after a compaction they come again."""
+        shown = {path for m in self.messages for path in m.meta.get("rules", ())}
+        paths: list[Path] = []
+        for call in calls:
+            try:
+                args = json.loads(call.arguments or "{}")
+                named = touched(call.name, args) if isinstance(args, dict) else []
+                found = [ctx.resolve(p) for p in named]
+            except (ValueError, OSError, RuntimeError):
+                continue
+            paths += found
+            if call.name == "read":
+                shown.update(str(p) for p in found)
+        if not paths:
+            return
+        text, files = await asyncio.to_thread(
+            nested_instructions, paths, self.workspace, self._git_root, shown
+        )
+        last = results[-1]
+        if text and last is not None:
+            results[-1] = replace(
+                last, content=f"{last.content}\n\n{text}", meta={**last.meta, "rules": files}
+            )
+            root = self._git_root or self.workspace
+            names = ", ".join(
+                Path(f).relative_to(root).as_posix() if Path(f).is_relative_to(root) else f
+                for f in files
+            )
+            emit(ev.Notice(kind="rules", text=f"instructions read: {names}"))
 
     def _lookup(self, name: str) -> Tool | None:
         tool = self._tool_map.get(name)
@@ -993,6 +1162,9 @@ class Session:
             if key.lower() == norm:
                 return value
         return None
+
+    def _known(self, inner: ToolCall, asked: ToolCall) -> ToolCall:
+        return inner if self._lookup(inner.name) is not None else asked
 
     async def _run_one(
         self, call: ToolCall, ctx: ToolContext, emit: Callable[[ev.Event], None]
@@ -1016,6 +1188,9 @@ class Session:
                     f"Error: {exc}. Send the call again with corrected arguments.",
                     True,
                 )
+                if tool.name in self._shelved:
+                    schema = json.dumps(tool.parameters, ensure_ascii=False)
+                    content += f" {tool.name} takes: {schema}"
             else:
                 notes: list[str] = []
                 if self._hook_halt:  # by an earlier call of this step
@@ -1033,7 +1208,11 @@ class Session:
                             await self.before_change()
                             self.before_change = None
                         result = await tool.run(args, ctx)
-                        result = await self._post_tool_hook(tool.name, args, result, emit)
+                        try:
+                            result = await self._post_tool_hook(tool.name, args, result, emit)
+                        except asyncio.CancelledError:  # stopped in the hook: the tool has run
+                            self._ran[id(call)] = result.content[:GENERIC_TOOL_CAP]
+                            raise
                     if notes:
                         result.content = _with_hook_notes(result.content, notes)
                     content, is_error, meta = result.content, result.is_error, result.meta
@@ -1090,6 +1269,11 @@ class Session:
                 source = "resume" if self.resumed else "startup"
                 outcome = await self.hooks.run("SessionStart", {"source": source}, match=source)
                 self._hook_warnings(outcome, emit)
+                if outcome.halt:
+                    self._session_started = False  # it is asked again with the next message
+                    reason = outcome.reason or "(no reason given)"
+                    emit(ev.Notice(kind="hook", text=f"a SessionStart hook blocked it: {reason}"))
+                    return f"blocked by a hook: {reason}", prompt
                 self._start_context = list(outcome.context)
         context = list(self._start_context)  # kept until a prompt gets through
         if self.hooks.has("UserPromptSubmit"):
@@ -1126,6 +1310,14 @@ class Session:
                 why = f"its updatedInput is not valid ({exc})"
                 return f"Error: a PreToolUse hook blocked this call: {why}", args, []
             emit(ev.Notice(kind="hook", text=f"a PreToolUse hook changed the {tool.name} call"))
+        if outcome.ask is not None:
+            call = json.dumps(args, ensure_ascii=False)
+            request = ApprovalRequest(
+                tool=tool.name, summary=f"{tool.name} {call}", rule="hook", reason=outcome.ask
+            )
+            if not await self._make_approver(emit)(request):
+                why = f"it needs the user's yes, which was not given ({outcome.ask})"
+                return f"Error: a PreToolUse hook held this call: {why}", args, []
         return None, args, list(outcome.context)
 
     async def _post_tool_hook(
@@ -1177,12 +1369,9 @@ class Session:
         return kept
 
     def _make_approver(self, emit: Callable[[ev.Event], None]) -> Approver:
-        counter = 0
-
         async def approve(request: Any) -> bool:
-            nonlocal counter
-            counter += 1
-            request_id = f"approval-{counter}"
+            self._approvals += 1  # one count per run: the MCP bridge counts along
+            request_id = f"approval-{self._approvals}"
             emit(
                 ev.ApprovalRequested(
                     request_id=request_id,
@@ -1221,7 +1410,7 @@ class Session:
             stream_deltas=False,
             max_steps=min(cfg.max_steps or SUBAGENT_MAX_STEPS, SUBAGENT_MAX_STEPS),
             max_seconds=self._subagent_seconds(),
-            max_cost_usd=None,
+            max_cost_usd=cfg.max_cost_usd and max(cfg.max_cost_usd - self.cost_usd, 1e-9),
             system_append="\n\n".join(p for p in (cfg.system_append, SUBAGENT_APPEND) if p),
         )
         child = Session(
@@ -1231,28 +1420,39 @@ class Session:
             tools=[ShellTool(self.shell), ReadTool(), GrepTool(), GlobTool()],
             session_id=f"{self.session_id}.agent-{number}",
         )
+        if self.hooks:
+            child.hooks = self.hooks.for_tools(child.session_id)
         tag = f"agent-{number}"
         final, status, reason, steps = "", "error", "", 0
-        async for event in child.run(prompt):
-            if isinstance(event, ev.ToolStarted | ev.ToolFinished):
-                ctx.emit(
-                    replace(event, call_id=f"{tag}:{event.call_id}", name=f"{tag}/{event.name}")
+        try:
+            async with contextlib.aclosing(child.run(prompt)) as events:
+                async for event in events:
+                    if isinstance(event, ev.ToolStarted | ev.ToolFinished):
+                        ctx.emit(
+                            replace(
+                                event, call_id=f"{tag}:{event.call_id}", name=f"{tag}/{event.name}"
+                            )
+                        )
+                    elif isinstance(event, ev.Retry):
+                        ctx.emit(event)
+                    elif isinstance(event, ev.RunFinished):
+                        final, status, reason, steps = (
+                            event.final_text,
+                            event.status,
+                            event.reason,
+                            event.steps,
+                        )
+        finally:  # stopped, it has cost what it has
+            self.usage.add(child.usage)
+            self.cost_usd += child.cost_usd
+            with contextlib.suppress(Exception):
+                self.store.append(
+                    "usage",
+                    step=0,
+                    usage=child.usage.to_dict(),
+                    cost_usd=child.cost_usd,
+                    source=tag,
                 )
-            elif isinstance(event, ev.Retry):
-                ctx.emit(event)
-            elif isinstance(event, ev.RunFinished):
-                final, status, reason, steps = (
-                    event.final_text,
-                    event.status,
-                    event.reason,
-                    event.steps,
-                )
-        self.usage.add(child.usage)
-        self.cost_usd += child.cost_usd
-        with contextlib.suppress(Exception):
-            self.store.append(
-                "usage", step=0, usage=child.usage.to_dict(), cost_usd=child.cost_usd, source=tag
-            )
         if not final:
             final = next(
                 (
@@ -1506,6 +1706,7 @@ class Session:
         self.resumed = bool(self.messages)
         self.usage = Usage.from_dict(usage.to_dict())
         self.cost_usd = cost_usd
+        self._keep_prompt(source)
         self.store.append("fork", source=source)
         self.store.reset(self.messages)
         self.store.append(
@@ -1555,6 +1756,26 @@ class Session:
         )
         return True
 
+    def _picture_refused(self, exc: ProviderError, emit: Callable[[ev.Event], None]) -> bool:
+        """The provider refused the request for a picture in it (broken, too many pixels) or
+        for its size with the pictures: go on without those that were not in a request it
+        answered, or without all but the newest. They would fail every later request too."""
+        live = self._live_pictures(self.messages)
+        if not live:
+            return False
+        if bad_picture(exc.code, str(exc.args[0])):
+            gone = [path for path in live if path not in self._taken_pictures] or live
+        elif exc.status == 413 and _bytes_of(live) > BIG_PICTURES:
+            gone = live[:-1] or live
+        else:
+            return False
+        self._retired_pictures.update(dict.fromkeys(gone, REFUSED_PICTURE))
+        self._last_input_tokens = self._last_cached_tokens = 0
+        names = ", ".join(sorted({Path(path).name for path in gone}))
+        reason = str(exc.args[0]).strip()[:200]
+        emit(ev.Notice(kind="no_images", text=f"left out {names}: {reason}"))
+        return True
+
     def _images_refused(self, exc: ProviderError, emit: Callable[[ev.Event], None]) -> bool:
         """The provider said the model takes no pictures: remember it (for this model,
         in the KaroX home) and send without them. Once: a second refusal is an error."""
@@ -1578,6 +1799,32 @@ class Session:
         )
         return True
 
+    def _tool_refused(self, exc: ProviderError, emit: Callable[[ev.Event], None]) -> bool:
+        """The provider refused the arguments' schema of an MCP tool. It would refuse every
+        request with it, so that schema goes into the description instead: of the tools the
+        error names, or of all when it names none (or did before)."""
+        mcp = [t.name for t in self.tools if t.name.startswith("mcp__")]
+        left = [name for name in mcp if name not in self._loose]
+        said = str(exc.args[0])
+        if exc.code != "bad_request" or not left or not _TOOL_REFUSED.search(said):
+            return False
+        numbers = [int(n) for n in _TOOL_NUMBER.findall(said)]
+        named = {self.tools[n].name for n in numbers if n < len(self.tools)}
+        named |= {name for name in left if re.search(rf"\b{re.escape(name)}\b", said)}
+        chosen = [name for name in left if name in named] or left
+        if self._loose:
+            chosen = left
+        self._loose.update(chosen)
+        which = ", ".join(chosen[:5]) + (f" and {len(chosen) - 5} more" if chosen[5:] else "")
+        emit(
+            ev.Notice(
+                kind="tool_schema",
+                text=f"the provider refused the argument schema of {which} ({said[:200]}): "
+                "sent as text",
+            )
+        )
+        return True
+
     def reread_model_facts(self) -> None:
         """models.json changed (a provider's model list was read): look the model up again."""
         self._model_facts = None
@@ -1589,6 +1836,7 @@ class Session:
         signatures, encrypted reasoning items, the reasoning field's name) is dropped,
         since another API rejects or misreads it. The conversation itself stays."""
         self._learned_window = None
+        self._still_big = 0
         self._model_facts = None
         self._last_input_tokens = 0
         self._last_cached_tokens = 0
@@ -1598,6 +1846,8 @@ class Session:
                 message.extra = {}
                 for call in message.tool_calls:
                     call.extra = {}
+            if self.messages:  # a resumed session must not bring it back
+                self.store.reset(self.messages)
 
     def _subagent_seconds(self) -> float:
         """A subagent's time limit: its own cap, and never past the parent's deadline."""
@@ -1614,12 +1864,14 @@ class Session:
         end = last + 1
         while end < len(self.messages) and self.messages[end].role == "tool":
             end += 1
-        answered = {m.tool_call_id for m in self.messages[last + 1 : end]}
+        answered = [m.tool_call_id for m in self.messages[last + 1 : end]]
         # An API takes results only right after their calls: a note (/undo) stays behind.
         later = self.messages[end:]
         del self.messages[end:]
         for call in self.messages[last].tool_calls:
-            if call.id not in answered:
+            if call.id in answered:
+                answered.remove(call.id)  # (a server may use one id twice)
+            else:
                 self._append(
                     Message(
                         "tool",
@@ -1653,9 +1905,12 @@ class Session:
         self._append(Message("user", text, meta={"kind": kind}, images=list(images or [])))
         emit(ev.Notice(kind=kind, text=text))
 
-    async def compact(self, emit: Callable[[ev.Event], None] | None = None) -> list[ev.Event]:
+    async def compact(
+        self, emit: Callable[[ev.Event], None] | None = None, *, keep: str = ""
+    ) -> list[ev.Event]:
         """Compact the conversation history on demand (the same steps as the automatic
-        compaction: a model-written checkpoint, old tool output cut, the head dropped)."""
+        compaction: a model-written checkpoint, old tool output cut, the head dropped).
+        ``keep``: what the user wants the checkpoint to hold in any case."""
         events: list[ev.Event] = []
 
         def record(event: ev.Event) -> None:
@@ -1681,7 +1936,7 @@ class Session:
             else None
         )
         try:
-            summarized = await self._summarize(before, record, retain_tokens=retain)
+            summarized = await self._summarize(before, record, retain_tokens=retain, keep=keep)
             out_of_time = self._deadline is not None and time.monotonic() >= self._deadline
             if not summarized and cached:
                 pruned = self._prune_for_compaction(before, record) < before
@@ -1705,8 +1960,17 @@ class Session:
     async def _maybe_compact(self, emit: Callable[[ev.Event], None]) -> None:
         threshold = self._threshold()
         before = self.context_tokens()
-        if before < threshold:
+        if before < max(threshold, self._still_big * 1.2):
             return
+        self._still_big = 0
+        await self._compact(before, threshold, emit)
+        after = self.context_tokens()
+        if after >= threshold:
+            # What must stay (a very long task message) is over the threshold by itself:
+            # the next checkpoint waits until there is something new to shorten.
+            self._still_big = after
+
+    async def _compact(self, before: int, threshold: int, emit: Callable[[ev.Event], None]) -> None:
         # Cutting the middle out of old tool results costs no model call, but it rewrites
         # early messages, so a provider with a prompt cache reads the whole conversation
         # again at the full price (measured: 0-6k of 250-300k tokens cached on the call
@@ -1844,23 +2108,32 @@ class Session:
     ) -> str | None:
         """The checkpoint text ("" when the model gave none); None when out of time."""
         timing = _CallTiming()
+
+        def on_retry(_attempt: int, delay: float, exc: ProviderError) -> None:
+            timing.retry(delay)
+            self._account_failed(0, exc, emit)
+
         call = complete_with_retry(
             self.provider,
             request,
             lambda _delta: timing.delta(),
             self.config.retry,
-            on_retry=lambda _attempt, delay, _exc: timing.retry(delay),
+            on_retry=on_retry,
         )
-        if self._deadline is None:
-            response = await call
-        else:
-            # The run's time limit bounds compaction too (its retries included); on
-            # timeout the history stays as it is and the main loop reports the limit.
-            try:
-                remaining = max(self._deadline - time.monotonic(), 1.0)
-                response = await asyncio.wait_for(call, remaining)
-            except TimeoutError:
-                return None
+        # The run's time limit bounds compaction too (its retries included); on timeout
+        # the history stays as it is and the main loop reports the limit.
+        remaining = None
+        if self._deadline is not None:
+            remaining = max(self._deadline - time.monotonic(), 1.0)
+        try:
+            response = await asyncio.wait_for(call, remaining)
+        except TimeoutError:
+            return None
+        except ProviderError as exc:
+            self._account_failed(0, exc, emit)
+            if exc.code != "empty_response":
+                raise
+            return ""  # no checkpoint, but no reason to end the run: the caller goes on without
         self._account(0, response, emit, measures_context=False, timing=timing)
         if response.message.tool_calls or response.finish_reason in ("length", "content_filter"):
             # A preamble before a tool call ("let me check the file") or a summary cut at
@@ -1875,6 +2148,7 @@ class Session:
         emit: Callable[[ev.Event], None],
         head_budget: int | None = None,
         retain_tokens: int | None = None,
+        keep: str = "",
     ) -> bool:
         """Replace the older history with a model-written checkpoint; True on success."""
         began = time.monotonic()
@@ -1896,19 +2170,41 @@ class Session:
                     head = head[1:]
             if not head:
                 return False
+            if head[0].role != "user":  # Claude and Gemini take no conversation begun by a reply
+                left_out = "[The beginning of the conversation was left out: it did not fit.]"
+                head = [Message("user", left_out, meta={"kind": "left_out"}), *head]
         request = self._request()
         # The instruction is marked as a harness message, not a new user turn: reasoning
         # is then replayed exactly as in the step before, so the request is the cached
         # conversation plus one message (as a "turn" it dropped all reasoning, the prefix
         # changed and the whole head was billed at the full price).
-        ask = Message("user", COMPACTION_INSTRUCTION, meta={"kind": "compaction_request"})
-        request.messages = self._wire([*head, ask])  # the same pictures rule as every step
+        wanted = COMPACTION_INSTRUCTION
+        if keep.strip():
+            wanted += (
+                "\n\nThe user asks that the checkpoint keeps this in full detail, whatever else is "
+                f"shortened: {keep.strip()}"
+            )
+        ask = Message("user", wanted, meta={"kind": "compaction_request"})
         # Tool schemas stay in the first try so the cached prefix is reused; a model that
         # answers with a tool call instead of text gets one retry without tools.
-        summary = await self._summary_call(request, emit)
+        for recovery in range(MAX_RECOVERIES + 1):
+            request.messages = self._wire([*head, ask])  # the same pictures rule as every step
+            try:
+                summary = await self._summary_call(request, emit)
+                break
+            except ProviderError as exc:
+                if recovery == MAX_RECOVERIES or not (
+                    self._too_many_pictures(exc, emit)
+                    or self._picture_refused(exc, emit)
+                    or self._images_refused(exc, emit)
+                ):
+                    raise
         if summary is None:
             return False
         if not summary:
+            most = self.config.max_cost_usd
+            if most is not None and self.config.price and self.cost_usd >= most:
+                return False  # the first try used up the budget
             summary = await self._summary_call(replace(request, tools=[]), emit)
             if not summary:
                 return False
@@ -2027,6 +2323,22 @@ def _without_images(messages: list[Message]) -> list[Message]:
 
 
 MAX_TOOL_PICTURES = 4  # per tool result
+OLDER_PICTURE = "not resent (older picture; take a new one)"
+REFUSED_PICTURE = (
+    "not sent: the provider refused it (broken, or too large in pixels or bytes; "
+    "scale it down or convert it to see it)"
+)
+BIG_PICTURES = 3_000_000  # bytes of pictures that can be why a request is too large
+
+
+def _bytes_of(paths: list[str]) -> int:
+    total = 0
+    for path in paths:
+        with contextlib.suppress(OSError):
+            total += Path(path).stat().st_size
+    return total
+
+
 MAX_LIVE_PICTURES = 8  # pictures resent with each request before the oldest are retired
 KEEP_PICTURES = 4  # how many stay after a trim
 

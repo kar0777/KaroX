@@ -15,8 +15,11 @@ from __future__ import annotations
 
 import os
 import subprocess
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
+
+MAX_DIRTY = 2_000  # files changed before the run that are watched: 60,000 took a second
 
 
 @dataclass(slots=True)
@@ -27,6 +30,7 @@ class FileTracker:
     _read: set[str] = field(default_factory=set)
     _written: set[str] = field(default_factory=set)
     _git_baseline: set[str] | None = None
+    _dirty: dict[str, tuple[int, int] | None] = field(default_factory=dict)
     _in_git: bool = False
     start_head: str | None = None
     _repo: Path = field(init=False)
@@ -37,6 +41,8 @@ class FileTracker:
         if status is not None:
             self._in_git = True
             self._git_baseline, self.start_head = status
+            if len(self._git_baseline) <= MAX_DIRTY:
+                self._dirty = {rel: self._state(rel) for rel in self._git_baseline}
 
     @property
     def git_base(self) -> str | None:
@@ -50,9 +56,11 @@ class FileTracker:
     def _key(path: Path) -> str:
         return os.path.normcase(str(path))
 
-    def observe(self, path: Path) -> None:
+    def observe(self, path: Path, st: os.stat_result | None = None) -> None:
+        """``path`` is known as it is now, or as it was at ``st`` (taken before a read:
+        a change during the read is then noticed)."""
         try:
-            st = path.stat()
+            st = st or path.stat()
         except OSError:
             self._seen.pop(self._key(path), None)
             return
@@ -106,8 +114,14 @@ class FileTracker:
             now, head = status
             baseline = self._git_baseline or set()
             out |= now - baseline
-            # A file that was already dirty and was written by a tool also counts.
-            out |= {p for p in now & baseline if self._was_written(p)}
+            # A file that was already dirty and was changed again also counts.
+            out |= {
+                p
+                for p in now & baseline
+                if self._was_written(p) or (p in self._dirty and self._state(p) != self._dirty[p])
+            }
+            # One that is clean or gone now, but not as the session found it.
+            out |= {p for p in self._dirty.keys() - now if self._state(p) != self._dirty[p]}
             if self._in_git and head != self.start_head:
                 out |= self._ours(_git_committed(self.workspace, self.start_head, head))
         for raw in self._written:
@@ -118,10 +132,20 @@ class FileTracker:
                 out.add(path.as_posix())
         return sorted(p for p in out if not is_ignored(p, self.ignore))
 
+    def _state(self, rel: str) -> tuple[int, int] | None:
+        try:
+            st = (self.workspace / rel).stat()
+        except (OSError, ValueError):
+            return None
+        return st.st_mtime_ns, st.st_size
+
     def _git_status(self) -> tuple[set[str], str | None] | None:
         """``(dirty paths, HEAD)`` (None before the first commit), or None outside a git
         repository or on error."""
-        out = _git(self.workspace, *STATUS)
+        try:
+            out = git_status(self._repo, lambda args, limit: _git_once(self._repo, args, limit))
+        except subprocess.TimeoutExpired:
+            return None
         if out is None:
             return None
         items, head = parse_status(out)
@@ -172,6 +196,69 @@ def repo_root(workspace: Path) -> Path:
 
 
 STATUS = ("status", "--porcelain=v2", "--branch", "-z", "--untracked-files=all")
+STATUS_TIMEOUT_S = 20.0
+QUICK_STATUS_S = 2.0  # a first status slower than this is looked into (heavy_folders)
+FOLDER_FILES = 1_000  # an untracked folder with more entries is heavy
+UNTRACKED_FILES = 3_000  # and the largest ones are while all have more than this together
+_heavy: dict[str, tuple[str, ...]] = {}  # by repository: its heavy untracked folders
+
+
+def git_status(repo: Path, run: Callable[[tuple[str, ...], float], bytes | None]) -> bytes | None:
+    """The output of STATUS in ``repo``; ``run`` is given git's arguments and a time limit
+    (TimeoutExpired past it). It names every untracked file, so data, logs or packages that
+    nobody put into .gitignore made it slow (292,000 files: 26 s, several times a turn).
+    Such folders are found once and left out from then on: what a shell command changes in
+    them is not reported (what KaroX's own tools write there is)."""
+    key = os.path.normcase(str(repo))
+    if key not in _heavy:
+        try:
+            return run(STATUS, QUICK_STATUS_S)
+        except subprocess.TimeoutExpired:
+            _heavy[key] = _heavy_folders(repo, run)
+    return run((*STATUS, *without_heavy(repo)), STATUS_TIMEOUT_S)
+
+
+def heavy_folders(repo: Path) -> tuple[str, ...]:
+    """The untracked folders of ``repo`` found to be too large to list."""
+    return _heavy.get(os.path.normcase(str(repo)), ())
+
+
+def without_heavy(repo: Path) -> list[str]:
+    """Arguments that keep them out of a git listing made at the root of ``repo``."""
+    return leaving_out(heavy_folders(repo))
+
+
+def leaving_out(folders: Iterable[str]) -> list[str]:
+    """Arguments that keep ``folders`` (relative to where git runs) out of its listing."""
+    exclude = [f":(exclude,literal){folder}" for folder in folders]
+    return ["--", ".", *exclude] if exclude else []
+
+
+def _heavy_folders(
+    repo: Path, run: Callable[[tuple[str, ...], float], bytes | None]
+) -> tuple[str, ...]:
+    out = run(("status", "--porcelain", "-z", "--untracked-files=normal"), STATUS_TIMEOUT_S)
+    if out is None:
+        return ()
+    entries = out.decode("utf-8", "replace").split("\0")
+    folders = [e[3:-1] for e in entries if e.startswith("?? ") and e.endswith("/")]
+    sizes = sorted((_entries(repo / folder), folder) for folder in folders)
+    heavy, total = [], 0
+    for size, folder in sizes:
+        total += size
+        if size > FOLDER_FILES or total > UNTRACKED_FILES:
+            heavy.append(folder)
+    return tuple(heavy)
+
+
+def _entries(folder: Path) -> int:
+    """How many files and folders are below ``folder``, counted to just over the limit."""
+    count = 0
+    for _, dirs, files in os.walk(folder):
+        count += len(dirs) + len(files)
+        if count > FOLDER_FILES:
+            break
+    return count
 
 
 @dataclass(frozen=True, slots=True)
@@ -223,15 +310,24 @@ def _git_committed(workspace: Path, start_head: str | None, current_head: str | 
 
 def _git(workspace: Path, *args: str) -> bytes | None:
     try:
+        return _git_once(workspace, args, 20)
+    except subprocess.TimeoutExpired:
+        return None
+
+
+def _git_once(workspace: Path, args: tuple[str, ...], limit: float) -> bytes | None:
+    try:
         proc = subprocess.run(
             ["git", "-c", "core.fsmonitor=false", *args],
             cwd=workspace,
             env={**os.environ, "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0"},
             stdin=subprocess.DEVNULL,
             capture_output=True,
-            timeout=20,
+            timeout=limit,
             check=False,
         )
+    except subprocess.TimeoutExpired:
+        raise
     except (OSError, subprocess.SubprocessError):
         return None
     return proc.stdout if proc.returncode == 0 else None

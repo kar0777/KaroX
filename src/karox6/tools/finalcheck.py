@@ -28,6 +28,7 @@ from typing import Any
 from karox6.context.spill import limit_output
 from karox6.tools.base import ToolContext, ToolResult
 from karox6.tools.baseline import DROP_OPTIONS, TAKES_VALUE, Baseline, _git, _inside
+from karox6.tools.files import without_heavy
 from karox6.tools.memuse import available_mb, tree_rss_mb
 from karox6.tools.proc import ProcessRun
 from karox6.tools.shell import shell_env
@@ -1109,6 +1110,11 @@ async def _finish(work: Any) -> None:
         raise cancelled
 
 
+def _usual(file: Path) -> bool:
+    """Would pytest find ``file`` by itself when it is given the directory?"""
+    return file.suffix != ".py" or _TEST_FILE.fullmatch(file.name) is not None
+
+
 def _merged(new: list[str], related: list[str], cwd: Path) -> list[str]:
     """All targets once: a test named twice (its id and its directory) would run twice."""
 
@@ -1127,7 +1133,7 @@ def _merged(new: list[str], related: list[str], cwd: Path) -> list[str]:
             if file == wide:
                 if not inner or rest == inner or rest.startswith((f"{inner}::", f"{inner}[")):
                     break
-            elif not inner and wide in file.parents:
+            elif not inner and wide in file.parents and _usual(file):
                 break
         else:
             out.append(target)
@@ -1174,7 +1180,7 @@ def changed_paths(base: Baseline) -> list[str]:
     out: list[str] = []
     for args in (
         ("diff", "--name-only", "-z", base.rev),
-        ("ls-files", "-z", "-o", "--exclude-standard"),
+        ("ls-files", "-z", "-o", "--exclude-standard", *without_heavy(base.root)),
     ):
         done = _git(base.root, *args)
         if done is not None and done.returncode == 0:

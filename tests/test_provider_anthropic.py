@@ -525,3 +525,83 @@ def test_newer_claude_models_have_a_stand_in():
     assert stand_in("claude-opus-5-6") == "claude-opus-4-8"
     assert stand_in("claude-haiku-5-5") is None
     assert stand_in("some-other-model") is None
+
+
+def test_a_chat_keeps_its_cache_for_an_hour():
+    """A person often answers after more than five minutes; then the whole conversation was
+    written to the cache again, at 25 times the price of reading it."""
+
+    def marks(**extra):
+        request = ModelRequest(
+            "claude-sonnet-5-6",
+            "system",
+            [Message("user", "a"), Message("assistant", "b"), Message("user", "c")],
+            **extra,
+        )
+        body = AnthropicProvider("https://example.test", "key").build_body(request)
+        blocks = [*body["system"], *(b for m in body["messages"] for b in m["content"])]
+        return [b["cache_control"] for b in blocks if "cache_control" in b]
+
+    assert marks() == [{"type": "ephemeral"}] * 3
+    assert marks(pauses=True) == [{"type": "ephemeral", "ttl": "1h"}] * 3
+
+
+def test_an_hour_in_the_cache_costs_double():
+    start = {
+        "input_tokens": 10,
+        "cache_creation_input_tokens": 400,
+        "cache_creation": {"ephemeral_5m_input_tokens": 100, "ephemeral_1h_input_tokens": 300},
+    }
+    result, _ = run([{"type": "message_start", "message": {"usage": start}}, *TEXT, *END])
+    usage = result.usage
+    assert (usage.written_tokens, usage.kept_tokens) == (400, 300)
+    usage.output_tokens = 0
+    dollars = (10 * 2 + 100 * 2.5 + 300 * 4) / 1e6
+    assert Price(2, 10, 0.1).cost(usage) == pytest.approx(dollars)
+
+
+@pytest.mark.parametrize("status", [200, 400])
+def test_the_cache_is_read_once_more_without_output(status):
+    sent = []
+
+    def handler(req):
+        sent.append((json.loads(req.content), req.headers.get("anthropic-beta")))
+        usage = {"input_tokens": 3, "cache_read_input_tokens": 900, "output_tokens": 0}
+        return httpx.Response(status, json={"content": [], "usage": usage})
+
+    async def invoke(request):
+        provider = AnthropicProvider("https://example.test", "key")
+        provider._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        body = provider.build_body(request)
+        try:
+            return body, await provider.keep_warm(request)
+        finally:
+            await provider.aclose()
+
+    request = ModelRequest("claude-sonnet-5-6", "system", [Message("user", "hello")])
+    body, usage = asyncio.run(invoke(request))
+    assert len(sent) == 1
+    assert sent[0][0] == {**{k: v for k, v in body.items() if k != "stream"}, "max_tokens": 0}
+    assert "thinking-binding" in sent[0][1]
+    assert usage == (
+        Usage(input_tokens=903, cached_tokens=900, requests=1) if status == 200 else None
+    )
+    request.pauses = True  # a chat: its entry lives an hour
+    assert asyncio.run(invoke(request))[1] is None
+    assert len(sent) == 1
+
+
+def test_what_json_cannot_carry_is_replaced_not_a_dead_chat():
+    messages = [
+        Message("user", "half \ud83d and whole \ud83d\ude00"),
+        Message(
+            "assistant", "\n\n", tool_calls=[ToolCall("t1", "sum", '{"x": NaN, "s": "\\ud83d"}')]
+        ),
+        Message("tool", "ok", tool_call_id="t1", name="sum"),
+    ]
+    _, sent = run([*TEXT, *END], request=ModelRequest("model", "system", messages))
+    first, second, _ = sent["body"]["messages"]
+    assert first["content"][0]["text"] == "half \ufffd and whole \U0001f600"
+    (use,) = second["content"]  # no text block of spaces
+    assert use["input"] == {"x": "nan", "s": "\ufffd"}
+    assert sent["headers"]["content-type"] == "application/json"

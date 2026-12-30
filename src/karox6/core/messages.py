@@ -112,6 +112,19 @@ IMAGE_MAX_BYTES = 5 * 1024 * 1024  # what the vision APIs accept per picture
 IMAGE_TOKENS = 1_500  # a rough cost of one picture, for context estimates
 
 
+def image_type(data: bytes) -> str | None:
+    """The media type the bytes themselves show; None when they are no known picture."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
 def image_payload(image: dict[str, str]) -> tuple[str, str] | None:
     """(media type, base64 data) of an attached picture; None when its file is gone or
     too large. The bytes are read as they are, so every request encodes the picture the
@@ -125,7 +138,9 @@ def image_payload(image: dict[str, str]) -> tuple[str, str] | None:
         return None
     if not data or len(data) > IMAGE_MAX_BYTES:
         return None
-    return image.get("media_type") or "image/png", base64.b64encode(data).decode("ascii")
+    # A JPEG saved as .png is common, and the APIs refuse a type that does not match.
+    kind = image_type(data) or image.get("media_type") or "image/png"
+    return kind, base64.b64encode(data).decode("ascii")
 
 
 def image_note(image: dict[str, str]) -> str:
@@ -139,6 +154,7 @@ class Usage:
     input_tokens: int = 0  # all prompt tokens, cached ones included
     cached_tokens: int = 0  # part of input_tokens served from a prompt cache
     written_tokens: int = 0  # part of input_tokens put into the cache at a higher price
+    kept_tokens: int = 0  # part of written_tokens put there for an hour, at twice the price
     output_tokens: int = 0  # completion tokens, reasoning included
     reasoning_tokens: int = 0  # part of output_tokens spent on reasoning
     requests: int = 0
@@ -147,6 +163,7 @@ class Usage:
         self.input_tokens += other.input_tokens
         self.cached_tokens += other.cached_tokens
         self.written_tokens += other.written_tokens
+        self.kept_tokens += other.kept_tokens
         self.output_tokens += other.output_tokens
         self.reasoning_tokens += other.reasoning_tokens
         self.requests += other.requests
@@ -156,6 +173,7 @@ class Usage:
             "input_tokens": self.input_tokens,
             "cached_tokens": self.cached_tokens,
             "written_tokens": self.written_tokens,
+            "kept_tokens": self.kept_tokens,
             "output_tokens": self.output_tokens,
             "reasoning_tokens": self.reasoning_tokens,
             "requests": self.requests,
@@ -168,6 +186,7 @@ class Usage:
 
 # A provider that charges for writing to its cache (Anthropic) takes this much of the input price.
 CACHE_WRITE = 1.25
+CACHE_WRITE_HOUR = 2.0
 
 
 @dataclass(slots=True)
@@ -181,8 +200,10 @@ class Price:
     def cost(self, usage: Usage) -> float:
         cached_rate = self.input if self.cached is None else self.cached
         fresh = max(usage.input_tokens - usage.cached_tokens, 0)
+        extra = usage.written_tokens * (CACHE_WRITE - 1)
+        extra += usage.kept_tokens * (CACHE_WRITE_HOUR - CACHE_WRITE)
         return (
-            (fresh + usage.written_tokens * (CACHE_WRITE - 1)) * self.input
+            (fresh + extra) * self.input
             + usage.cached_tokens * cached_rate
             + usage.output_tokens * self.output
         ) / 1_000_000

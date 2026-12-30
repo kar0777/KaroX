@@ -171,3 +171,50 @@ def test_first_line_of_a_utf8_bom_file_matches_and_the_bom_is_kept(tmp_path: Pat
     (tmp_path / "a").write_bytes(b"\xef\xbb\xbfold\nnext\n")
     apply_patch(patch("*** Update File: a\n-old\n+new"), tmp_path)
     assert (tmp_path / "a").read_bytes() == b"\xef\xbb\xbfnew\nnext\n"
+
+
+def test_lines_outside_the_change_keep_their_endings(tmp_path: Path) -> None:
+    (tmp_path / "a").write_bytes(b"one\r\ntwo\nthree\r\nfour")
+    apply_patch(patch("*** Update File: a\n one\n-two\n+2\n+2b\n three\n four\n+five"), tmp_path)
+    assert (tmp_path / "a").read_bytes() == b"one\r\n2\n2b\nthree\r\nfour\r\nfive"
+
+
+def test_deleting_or_moving_a_link_leaves_its_target(tmp_path: Path) -> None:
+    (tmp_path / "real.txt").write_text("a\n")
+    try:
+        for name in ("one.txt", "two.txt", "three.txt"):
+            (tmp_path / name).symlink_to("real.txt")
+    except OSError:
+        pytest.skip("symlinks need privileges here")
+    body = (
+        "*** Delete File: one.txt\n"
+        "*** Update File: two.txt\n*** Move to: moved.txt\n@@\n-a\n+b\n"
+        "*** Update File: three.txt\n@@\n-a\n+c"
+    )
+    apply_patch(patch(body), tmp_path)
+    assert not (tmp_path / "one.txt").is_symlink()
+    assert not (tmp_path / "two.txt").is_symlink()
+    assert (tmp_path / "moved.txt").read_text() == "b\n"
+    assert (tmp_path / "real.txt").read_text() == "c\n"  # an edit goes through the link
+
+
+@pytest.mark.parametrize(
+    "ops",
+    [
+        "*** Add File: new\n+x\n*** Add File: new/child.txt\n+y",
+        "*** Add File: kept.txt/child.txt\n+y",
+        "*** Add File: new/child.txt\n+y\n*** Add File: new\n+x",
+    ],
+)
+def test_a_file_where_a_folder_has_to_be_is_refused_before_anything(tmp_path, ops):
+    (tmp_path / "old.txt").write_text("old\n")
+    (tmp_path / "kept.txt").write_text("kept\n")
+    with pytest.raises(PatchError, match=r"Not a folder|A folder is there"):
+        apply_patch(patch(f"*** Delete File: old.txt\n{ops}"), tmp_path)
+    assert (tmp_path / "old.txt").exists()
+
+
+def test_a_file_may_become_a_folder(tmp_path):
+    (tmp_path / "a").write_text("x\n")
+    apply_patch(patch("*** Delete File: a\n*** Add File: a/b.txt\n+y"), tmp_path)
+    assert (tmp_path / "a" / "b.txt").read_text() == "y\n"

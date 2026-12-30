@@ -166,7 +166,7 @@ window the symbols are limited to what its fonts draw.
 | `/paste` (Alt+V) | attach the picture in the clipboard to the next message |
 | `/mcp [SERVER]` | MCP servers: state, tools, how to add one |
 | `/status`, `/cost` | session, model, tokens, context fill and cost |
-| `/compact` | shrink the conversation to free context |
+| `/compact [KEEP]` | shrink the conversation to free context; KEEP says what it must hold on to |
 | `/new`, `/clear` | start a fresh session; clear the screen |
 | `/sessions`, `/resume [ID\|last]` | list and continue saved sessions |
 | `/model [NAME\|NUMBER]`, `/models [TEXT]` | the model and the provider's list; switch |
@@ -246,9 +246,15 @@ List servers in `~/.karox6/mcp.json` (or pass `--mcp-config FILE`; `--no-mcp` sk
 
 Tokens come from the environment variable named in `bearer_token_env`, never from the file;
 `${VAR}` (or `${env:VAR}`) in `env`, `args`, `headers` and `url` is taken from the
-environment too, so configs written for other MCP clients work as they are. Pictures a
+environment too (`${VAR:-default}` with a default), so configs written for other MCP clients
+work as they are. A remote server that wants you to sign in (OAuth): `/mcp login SERVER` in the
+chat opens the browser; the token is kept like your API key and renewed by itself, `/mcp logout
+SERVER` removes it. For a server that registers no programs by itself, put
+`"oauth": {"clientId": "...", "callbackPort": 8123}` beside its `url`. Pictures a
 server returns (a browser screenshot) are saved to a file named in the tool's output.
-Their tools appear to the agent as `mcp__<server>__<tool>`. Tools marked read-only by the
+Their tools appear to the agent as `mcp__<server>__<tool>`. When their definitions are long
+together (more than about 4,000 tokens), the agent gets the names only and looks a tool up
+when it needs it, so connected servers cost little while they are not used. Tools marked read-only by the
 server run in parallel with other reads; large outputs are cut and the rest saved to a file the
 agent can read. `timeout` (seconds, default 600) limits each call; a call that runs over it,
 or that you interrupt, is cancelled on the server too. A server that fails to start is skipped
@@ -403,7 +409,8 @@ environment variable: write `"${CLAUDE_PLUGIN_ROOT}/check.py"` in quotes. Off wi
 `127.0.0.1` with a bearer token. Clients get seven tools: `karox_run` (start a task;
 idempotent with `request_id`), `karox_status` (long-poll with `wait_seconds`; a short
 one-line-per-action `log`), `karox_approve`, `karox_cancel`, `karox_diff`, `karox_files`,
-`karox_runs`. Runs stay inside `--root` unless `--any-cwd` is given.
+`karox_runs`. Runs start inside `--root` unless `--any-cwd` is given (their commands and file tools can
+reach the rest of the computer, as in the terminal).
 
 Example for a client that starts servers itself (Claude Desktop, Cursor and similar):
 

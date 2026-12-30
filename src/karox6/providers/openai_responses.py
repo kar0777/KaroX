@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -14,8 +15,15 @@ from karox6.providers.base import (
     ModelRequest,
     ModelResponse,
     ProviderError,
+    empty_reply,
     is_empty,
+    portable_calls,
 )
+from karox6.providers.openai_chat import cache_key_helps
+
+# From GPT-6.2 on `instructions` go behind the conversation and are never read from the
+# cache; a developer message at the start is.
+_UNCACHED_INSTRUCTIONS = re.compile(r"^(?:.*/)?gpt-(?:6\.[2-9]|[7-9])")
 
 
 @dataclass(slots=True)
@@ -24,7 +32,7 @@ class OpenAIResponsesProvider(StreamProvider):
 
     def build_body(self, request: ModelRequest) -> dict[str, Any]:
         items: list[dict[str, Any]] = []
-        for m in request.messages:
+        for m in portable_calls(request.messages):
             if m.role == "tool":
                 items.append(
                     {
@@ -68,8 +76,12 @@ class OpenAIResponsesProvider(StreamProvider):
             "store": False,
             "include": ["reasoning.encrypted_content"],
         }
-        if request.system:
+        if request.system and _UNCACHED_INSTRUCTIONS.match(request.model.lower()):
+            items.insert(0, {"role": "developer", "content": request.system})
+        elif request.system:
             body["instructions"] = request.system
+        if request.cache_key and cache_key_helps(request.model, self.base_url):
+            body["prompt_cache_key"] = request.cache_key
         if request.tools:
             body["tools"] = [
                 {
@@ -112,7 +124,11 @@ class OpenAIResponsesProvider(StreamProvider):
                 raise stream_error(
                     nested or {"code": event.get("code"), "message": event.get("message")}
                 )
-            if typ in ("response.output_text.delta", "response.reasoning_summary_text.delta"):
+            if typ in (
+                "response.output_text.delta",
+                "response.refusal.delta",  # the model declines: that is its answer
+                "response.reasoning_summary_text.delta",
+            ):
                 value = event.get("delta", "")
                 thought = typ == "response.reasoning_summary_text.delta"
                 (thoughts if thought else text).append(value)
@@ -185,7 +201,7 @@ class OpenAIResponsesProvider(StreamProvider):
             extra={"responses_reasoning": reasoning} if reasoning else {},
         )
         if is_empty(msg) and finish not in ("length", "content_filter"):
-            raise ProviderError("empty_response", "the model returned no text and no tool calls")
+            raise empty_reply(usage)
         if calls and finish == "stop":
             finish = "tool_calls"
         return ModelResponse(msg, usage, finish, model)

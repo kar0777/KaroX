@@ -1,3 +1,5 @@
+import threading
+
 import pytest
 
 from karox6.tools.base import ToolContext
@@ -29,3 +31,5 @@ def _isolated_home(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("KAROX_HOOKS", "0")  # and so do their hooks
     monkeypatch.setenv("KAROX_BROWSER", "0")  # the same tool set on every machine
     monkeypatch.setenv("KAROX_DESKTOP", "0")
+    # a chat that quits during an update refuses every later one: not in the next test
+    monkeypatch.setattr("karox6.update._ABORT", threading.Event())

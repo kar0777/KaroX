@@ -21,7 +21,8 @@ event ``tool_name`` / ``tool_input`` / ``tool_response``, ``prompt``,
 - anything else: the hook failed; the user sees a warning and the loop goes on.
 
 ``{"continue": false, "stopReason": ...}`` ends the run. A PreToolUse hook may rewrite the
-call with ``hookSpecificOutput.updatedInput``. SessionStart's matcher is on ``source``
+call with ``hookSpecificOutput.updatedInput``; its ``permissionDecision: "ask"`` leaves the
+call to you (without anybody to ask it is not run). SessionStart's matcher is on ``source``
 (``startup`` / ``resume``).
 
 ``matcher`` is a regular expression on the tool's name; KaroX's names (``bash``,
@@ -50,7 +51,7 @@ from pathlib import Path
 from typing import Any
 
 from karox6.lifetime import child_priority, join_karox_job
-from karox6.tools.proc import kill_tree
+from karox6.tools.proc import decode_output, kill_tree
 from karox6.tools.shell import ShellInfo
 
 EVENTS = ("PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop", "SessionStart")
@@ -91,6 +92,7 @@ class Outcome:
     warnings: list[str] = field(default_factory=list)
     halt: bool = False  # {"continue": false}: end the run (reason: stopReason)
     updated_input: dict[str, Any] | None = None  # PreToolUse: run the call with these
+    ask: str | None = None  # PreToolUse: run the call only if the user says yes; why
 
 
 def enabled(setting: Any = None) -> bool:
@@ -102,7 +104,7 @@ def enabled(setting: Any = None) -> bool:
 
 def _parse(path: Path, source: str, root: str, warn: list[str]) -> list[Hook]:
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
+        data = json.loads(path.read_text(encoding="utf-8-sig"))
     except OSError:
         return []
     except ValueError as exc:
@@ -122,7 +124,8 @@ def _parse(path: Path, source: str, root: str, warn: list[str]) -> list[Hook]:
             if not isinstance(group, dict):
                 continue
             matcher = str(group.get("matcher") or "")
-            for hook in group.get("hooks") or []:
+            listed = group.get("hooks")
+            for hook in listed if isinstance(listed, list) else []:
                 if not isinstance(hook, dict) or hook.get("type", "command") != "command":
                     continue
                 command = str(hook.get("command") or "").strip()
@@ -176,6 +179,11 @@ class Hooks:
     def __bool__(self) -> bool:
         return bool(self.hooks)
 
+    def for_tools(self, session_id: str) -> Hooks:
+        """The hooks a subagent's calls go through as well."""
+        chosen = [h for h in self.hooks if h.event in ("PreToolUse", "PostToolUse")]
+        return Hooks(chosen, session_id=session_id, workspace=self.workspace, shell=self.shell)
+
     def has(self, event: str) -> bool:
         return any(h.event == event for h in self.hooks)
 
@@ -206,8 +214,10 @@ class Hooks:
         if tool is not None:
             body["tool_name"] = _CLAUDE_NAMES.get(tool, tool)  # what Claude Code hooks expect
             body["karox_tool_name"] = tool
-        data = json.dumps(body, ensure_ascii=False, default=str).encode("utf-8")
         for hook in chosen:
+            if outcome.updated_input is not None:  # a later hook judges what will really run
+                body["tool_input"] = outcome.updated_input
+            data = json.dumps(body, ensure_ascii=False, default=str).encode("utf-8", "replace")
             code, out, err = await self._exec(hook, data)
             label = f"{event} hook ({hook.source}) `{hook.command[:60]}`"
             if code is None:
@@ -251,6 +261,8 @@ class Hooks:
             outcome.reason = str(
                 answer.get("reason") or specific.get("permissionDecisionReason") or ""
             )
+        elif event == "PreToolUse" and permission == "ask":
+            outcome.ask = str(specific.get("permissionDecisionReason") or "a hook asks")[:500]
         outcome.reason = outcome.reason[:MAX_OUTPUT_CHARS]
         updated = specific.get("updatedInput")
         if event == "PreToolUse" and isinstance(updated, dict) and not outcome.block:
@@ -391,4 +403,4 @@ def _close(proc: asyncio.subprocess.Process) -> None:
 
 
 def _text(raw: bytes) -> str:
-    return raw.decode("utf-8", "replace")
+    return decode_output(raw)

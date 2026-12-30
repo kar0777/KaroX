@@ -73,7 +73,7 @@ def root(home: Path) -> Path:
 def _manifest(folder: Path) -> dict[str, Any]:
     for path in (folder / ".claude-plugin" / "plugin.json", folder / "plugin.json"):
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
         except (OSError, ValueError):
             continue
         if isinstance(data, dict):
@@ -136,7 +136,7 @@ def mcp_servers(home: Path, warn: Any = None) -> dict[str, Any]:
         if path is None:
             continue
         try:
-            data = json.loads(path.read_text(encoding="utf-8"))
+            data = json.loads(path.read_text(encoding="utf-8-sig"))
             found = data.get("mcpServers") or data.get("servers") or {}
             if not isinstance(found, dict):
                 raise ValueError("'mcpServers' must be an object")

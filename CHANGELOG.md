@@ -2,13 +2,109 @@
 
 ## [Unreleased]
 
+## [6.0.0b11] - 2026-12-30
+
+### Added
+
+- `/compact what to keep`: the shortened conversation holds on to it in full detail.
+- `/mcp login SERVER` signs in to a remote MCP server in the browser (OAuth with PKCE); the token is kept like the API key, sent to that address only and renewed by itself. `/mcp logout SERVER` removes it. The descriptions of 13 public servers (Linear, Notion, GitHub, Figma and others) are read correctly; a whole sign-in was tried only on a server of our own.
+
+### Changed
+
+- With GPT-5.4 and later a conversation stays below the 272,000 tokens where the price doubles.
+
 ### Fixed
 
+- Repositories with data, logs or packages that are not in `.gitignore`: KaroX had git name every such file several times a turn (292,000 files: 19 s before the first request, 43 s for one `grep`). Untracked folders with more than 1,000 entries are now left out once git turns out to be slow: start 5 s, steps under half a second, `grep` 1.7 s. `grep` names the folders it left out; given as `path` they are searched.
+- A command that prints without end filled the disk: its log grew by 140 MB a second, also in the background after its timeout. It is stopped after 256 MB, and the model is told why.
+- `grep` that takes more than a minute says so; it used to start all over with a slower search and no limit.
+- Chat: a server or watcher the model started in the background was stopped at the end of the turn, without a word. It now runs until the chat ends (also after `/new` and `/resume`), and the chat says what still runs. The model is told that background jobs end with KaroX and how to start a service that has to go on.
+- One broken picture, or a JPEG named `.png`, made KaroX remember that the model takes no pictures at all, for good. Only that picture is now left out, with a note to the model; the type is read from the picture itself.
+- Half an emoji in a pasted text or in a tool call, or NaN in a call's arguments, could not be sent: the run ended with an internal error, and every later message of the chat with it. A reply of blank lines before a tool call was refused by the Claude API in the same way.
+- A picture with too many pixels, or pictures that together exceed the provider's request size, ended the run, and every later message of the chat failed the same way. They are left out and the work goes on.
+- Project rules: an `AGENTS.md`, `CLAUDE.md` or `KAROX.md` deeper in the repository was read only when the model looked for it. It is now shown with the first call that touches its folder, and again after the conversation was shortened. `@file` imports of a `CLAUDE.md`, `CLAUDE.local.md`, the folders between the git root and the workspace, and your own `~/.karox6/AGENTS.md` count too. Rules over 16,000 characters were cut without a word; now 32,000 are shown and the model is told where to read the rest.
+- Cost of a chat with Claude: its cache now lives for an hour. An answer after more than five minutes had the whole conversation written to the cache again, at 25 times the price of reading it (Opus and Sonnet 5.6).
+- `karox run` with Claude: a command or reply of more than five minutes no longer costs the cache. Until the next request the entry is read once more every 270 seconds, at 5 % of the input price; the loss was 1.4 to 3.4 % of the price of recorded sessions.
+- Claude through OpenRouter was never cached: every step paid the full price for the whole conversation.
+- GPT-6.2 and later through the Responses API: the system prompt is cached too; as `instructions` it was billed in full with every request. OpenAI models before GPT-5.6 get a cache key.
+- A new message in a chat no longer takes the model's thinking out of the turns before (`--replay-reasoning` is `all` by default). DeepSeek refuses such a request with HTTP 400, GLM and Kimi lose the thread, and the whole last turn was paid again because it was no longer in the cache. GLM on Z.ai is asked to keep it.
+- Resuming or forking a session keeps its system prompt. The number of changed files in it was another one after any work, so the cache was lost, and Claude also lost its thinking from before.
 - Claude Opus 5.6, Sonnet 5.6 and the other models that tie their reasoning to the conversation: after a compaction, or once older pictures were no longer resent, the next request was refused with HTTP 400 and the run ended. The reasoning from before is now left out by the API and the work goes on.
 - When a safeguard of a Claude model declines a request (Sonnet 5.6 did so for a harmless DNA analysis), KaroX goes on with the model that takes over for it, for example Sonnet 5.5, and says so. Before, the run ended at once without an answer.
 - Claude 5.6 has its own row of effort levels: `medium` by default, and `none` becomes `low`, because these models and Opus 5.5 refuse to switch thinking off.
 - `final_check` on Windows lost every result when the time limit came. Now it reports what ran until then and, on every system, names the test that was running. A test that hangs only with the change fails the check; before, the check counted as passed as far as it ran.
 - `final_check` in a project whose pytest cannot load KaroX's reporting plugin: when two of its runs went on at once, the second could be reported as failed although its tests pass.
+- `grep` no longer keeps every match in memory: a word in every line of a 42 MB log took 19 s and 2.5 GB, now 1.3 s and 90 MB. A match far into a long line says at which column it is, and one unreadable file no longer switches to the slow search.
+- A chat or run that loses the network (a laptop asleep, a change of Wi-Fi) waits for it for up to 10 minutes and then goes on. Before, it gave up after about 15 s. A server that never answered is still given up quickly.
+- Many tools of MCP servers (more than about 4,000 tokens of definitions) are no longer sent with every request. The model sees their names, looks a definition up with `mcp_tools` and runs a tool with `mcp_call`. Hooks and the display still see the tool's own name.
+- With many skills installed the model sees all their names, with shorter descriptions. Before, the list ended when it was full, and it never heard of the later ones.
+- `read` and `edit` work on UTF-16 text files (what `>` writes in Windows PowerShell) and keep their encoding. On Windows the same holds for old files in the system's code page (a CSV of Excel in cp1251). Editing `Readme.md` as `README.md` no longer renames it on Windows and macOS. `edit` refuses a file over 64 MB at once; before, a failed search in a 300 MB log took more than a minute. A PDF is reported as a binary file.
+- `karox run ... | head` and other broken outputs end the run. Before, it could hang for good when the output closed while a command was starting.
+- On Windows, output in the system's code page (Russian messages and file names from `ping`, `dir`, Windows PowerShell, compilers) is read correctly. Before, the model saw `����` instead. `wsl` output is readable too.
+- An empty reply of the model to the request for a checkpoint no longer ends the run: KaroX asks once more without tools and otherwise shortens the conversation without the model.
+- `/bridge` beside another site on the same address: the sign-in (OAuth) pages are also published where Claude looks for them, at the root of the host. Adding the connector failed with "could not register" when the other site did not answer.
+- `grep` on a computer without ripgrep left out every file over 4 MB and said "No matches found.". Such files are searched too, and what a minute was not enough for is named.
+- `git commit` without a message (also `git commit --amend`, `git merge`, `git rebase -i`) opened vim on Windows, where nobody can type, and waited until the time limit. No editor is opened now: git goes on with its default or says what is missing.
+- Windows without Git (PowerShell): the exit code of a program arrived as 1 whatever it was, so a hook that blocks with 2 did not block. The real code is passed on now.
+- One odd reply could end a conversation for good, because it is sent again with every request: a call with broken JSON (vLLM and SGLang answer HTTP 400) or a tool name with a dot or a space. Such a call now goes back in a form every server takes.
+- `/model` from Kimi and others to Claude or GPT in the middle of a chat: their call ids (`functions.bash:0`, one id used twice, more than 64 characters) were refused with every request. They are rewritten on the way; the saved conversation stays as it is.
+- After "context window exceeded" Claude and Gemini refused the request for a checkpoint, because it began with a reply of the model, and the run ended.
+- A file with both kinds of line endings (CRLF and LF): an `edit` of several lines rewrote the endings of the whole file, so every line showed up in the diff. Lines outside the edit keep theirs. `write` over such a file no longer turns it all into CRLF.
+- `write` over a file with a byte order mark keeps the mark (UTF-8 and UTF-16). Without it Windows PowerShell reads other than English letters of a script wrongly.
+- `grep` with ripgrep left out hidden files such as `.github/workflows` and `.env.example` without a word. They are searched now (not `.git`, `.venv` and the like).
+- `glob` found nothing for `{*.ts,*.tsx}`, for a pattern with the whole path, and for folders in brackets (`app/[id]/page.tsx`); `include` of `grep` found nothing for `./src/*.py`.
+- An MCP server could make every request of a conversation fail with HTTP 400, because its tools' argument schemas went to the model's API as they were: a tool without arguments (OpenAI), a union at the top or an argument named `$top` (Anthropic), `exclusiveMinimum`, `const`, `$ref` or a list of types (Gemini). They are sent in a form all of them take.
+- More than 80 MCP tools go behind `mcp_tools` and `mcp_call` even when they are small: OpenAI refuses more than 128.
+- `null` for an argument that may be null reaches the tool (`"assignee": null` clears it). It was dropped, or refused when the argument is required.
+- MCP over HTTP: a redirect on the same server is followed (`/mcp` to `/mcp/`), a reply is taken while the event stream stays open, questions of the server are answered, a web page instead of a reply is quoted.
+- `${VAR:-default}` works in an MCP config.
+- A model's refusal (`refusal` of the OpenAI APIs) and a prompt Gemini blocks are shown; KaroX called them an empty reply or a broken connection and asked again.
+- Chat Completions servers that number every parallel call 0, leave the number out, answer without streaming, send content in parts (Mistral) or arguments as an object are understood.
+- A PreToolUse hook that answers `ask` gets the question to you; without anybody to ask the call is not run. The answer was ignored.
+- Config files that start with a byte order mark (Windows PowerShell writes one) are read.
+- When a model's API still refuses the schema of an MCP tool, KaroX tells that tool's arguments in words and goes on, instead of ending the conversation.
+- A conversation that is too long for the model is shortened also when Z.ai, Moonshot, Alibaba, Groq or GitHub Copilot say so, and when a gateway wraps the reason in a long text. Before, the run ended with an error.
+- A saved session with damaged lines (a power cut, a full disk) can be continued: the damaged lines are left out, and so is a tool result whose call was lost, for which an API refused every further request.
+- MCP config: the arguments of a server may be one line (`"args": "-y some-server"`, before every letter became an argument) and the command a list with its arguments.
+- Hooks hold for subagents too, and a later PreToolUse hook sees the arguments an earlier one changed. Two approvals asked for at once through the MCP bridge no longer carry the same number.
+- A repository whose `AGENTS.md` is a link to a private file of your computer no longer has that file sent to the model; links to other `.md` files still work. `grep` without ripgrep no longer follows links out of the folder it searches.
+- `grep` with `context` in a log of gigabytes no longer reads the whole file into memory. `edit`, `write` and `apply_patch` refuse a named pipe instead of waiting for ever.
+- Ctrl+C while the rules of a folder are read no longer loses the results of calls that had run.
+- `/undo` of a file named like a pattern (`[id].ts`) also restored other files it matches (`i.ts`).
+- `apply_patch` that deletes or moves a symbolic link acts on the link; it deleted the file the link points to.
+- `read` with an offset past the end of a file no longer counts as having read it, so `write` cannot replace changes nobody saw.
+- `karox update` that is stopped or takes too long puts `karox.exe` back (Windows), and its clean-up leaves the `.old` files of other programs alone.
+- A command that cleans up after the tests (`mv a a.bak; pytest; mv a.bak a`) is no longer stopped in the middle for running all tests again.
+- A file that had changes before the run and is changed again by a shell command is in the list of changed files.
+- `Remove-Item -Recurse` and `cmd /c rd /s` outside the project ask first, as `rm -rf` does.
+- The question before a dangerous command shows the whole command, also through the MCP bridge (it was cut at 2,000 characters, so its end could hide).
+- `/bridge stop` and `karox mcp` say so when the public address could not be taken down. The bridge's log can be read only by you (Linux, macOS), and a slow address of one client no longer holds up the sign-in of others.
+- A question before a dangerous command waits until you pause typing. It took the keyboard in the middle of a word, so the last letters and Enter could answer it (`a` allows everything).
+- `karox chat` with piped input asks nothing: the next line of the pipe is a message and was taken for the answer. Such a command is refused; `--approve-dangerous allow` runs it.
+- `karox run` and the chat close the browser they opened when they end (on Linux and macOS it went on running).
+- An example of a tool call in a code block of a reply is no longer run as a call. Calls in a reply the provider filtered or broke off are not run either; a reply that was broken off is asked for again.
+- Control codes in a background command, a refused command or the description of an MCP tool no longer reach the terminal, and a mouse click on suggestions that have just closed no longer interrupts the chat.
+- Ctrl+C while a PostToolUse hook runs keeps the result of the tool: the model was told the call had been cancelled.
+- Empty replies count towards the tokens and `--max-cost`, and a subagent gets what is left of `--max-cost` (it had no limit).
+- `browser`: a wait for a text that never comes ends the list of steps, Enter on a payment button inside a frame asks first, a file downloaded in one page test is not given to the next. `desktop`: a click by position presses what is there now.
+- `final_check` runs a test file that was named although pytest would not find it in its folder by itself. `job_kill` on Windows says when a process may be left.
+- Sign-in to MCP servers and other secrets: a token goes only over https (or to this computer), also one that was saved before; a client description that was withdrawn no longer counts.
+- Uninstall: a path with spaces (macOS, Linux) or brackets (Windows) could delete another folder; `KAROX_HOME` pointing at the home folder is never deleted.
+- `/setup`: a second server with the same suggested name was sent the first one's saved key; a wrong server address ended the setup with an error; a key typed at the first message is kept for the provider in use.
+- `/status` no longer shows the bridge's address with its token; two chats of one user no longer read each other's bridge log (address, approval code).
+- `karox update`: a name and password inside `KAROX_UPDATE_REPO` are not printed or written to files.
+- A reply of several calls repeated as a whole is stopped like a single repeated call.
+- Long conversations: a task message larger than the compaction threshold no longer costs a checkpoint at every step; the cost, time and step limits hold right after a checkpoint; a checkpoint refused for its pictures is asked again without them; `/redo` after a compaction tells the model that the files are back.
+- `browser`: a space or Enter typed without naming a field asks first when a frame of another site has the focus, as pressing Enter did.
+- A call shown as an example in a code block is not run when a real call left in the text (DeepSeek's markup) stands before it.
+- `/bridge stop` still says when the public route could not be removed; a second try for a checkpoint is not paid for once `--max-cost` is reached.
+- `/undo` leaves a folder alone that holds newer files, where the turn had put it in the place of a file or link.
+- `/undo` never deletes through a link to a folder: a turn that had replaced such a link by a folder cost files outside the project (macOS, Linux).
+- A question comes before `rm -r` outside the project without `-f` too, and before commands piped or handed into a shell (`echo '...' | bash`).
+- A full disk no longer empties the file being written; a patch that needs a folder where a file stands is refused before anything is changed.
+- The list of changed files also names a file that was changed or new before the session and was restored or deleted in it.
+- A `SessionStart` hook that answers `{"continue": false}` ends the run. A command that restores files after its tests is no longer cut before the tests.
+- An edit whose text occurs very often in a large file is refused at once instead of after minutes.
 
 ## [6.0.0b10] - 2026-12-27
 

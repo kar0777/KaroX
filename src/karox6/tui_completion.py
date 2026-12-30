@@ -29,6 +29,12 @@ class CompletionBuffer(Buffer):
     """
 
     @override
+    def go_to_completion(self, index: int | None) -> None:
+        # A click on the popup may arrive after the popup has closed.
+        if self.complete_state is not None:
+            super().go_to_completion(index)
+
+    @override
     def _create_completer_coroutine(self) -> Callable[..., Coroutine[Any, Any, None]]:
         inner = super()._create_completer_coroutine()
         self._completion_running = False
