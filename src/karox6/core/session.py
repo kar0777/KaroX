@@ -18,8 +18,8 @@ import re
 import shutil
 import time
 import uuid
-from collections.abc import AsyncGenerator, Awaitable, Callable, Coroutine
-from dataclasses import dataclass, replace
+from collections.abc import AsyncGenerator, Awaitable, Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -33,7 +33,6 @@ from karox6.context.compaction import (
 )
 from karox6.context.spill import limit_output
 from karox6.core import events as ev
-from karox6.core import freshread
 from karox6.core.config import SessionConfig as SessionConfig  # noqa: PLC0414
 from karox6.core.digest import is_tool_failure
 from karox6.core.headstart import head_start
@@ -57,7 +56,6 @@ from karox6.core.prompt import (
     _git_root,
     build_system_prompt,
     with_chat,
-    with_page_tests,
     without_moment,
 )
 from karox6.core.rules import nested_instructions, touched
@@ -104,7 +102,7 @@ from karox6.tools.registry import build_tools
 from karox6.tools.shell import ShellInfo, detect_shell
 
 if TYPE_CHECKING:
-    from karox6.tools.browser import PageScreenshotTool, Shot
+    pass
 
 GENERIC_TOOL_CAP = 60_000
 WARM_EVERY_S = 270.0  # a cache entry of Claude lives 300 s
@@ -161,8 +159,6 @@ MAX_RECOVERIES = 3  # refusals the session fixes and resends, per step
 MAX_SERVER_SHRINKS = 2  # per run: requests cut down after a server error on every retry
 
 
-_Eyes = tuple[str, list[dict[str, str]]]  # a notice and the pictures it is about
-NOTHING: _Eyes = ("", [])
 _EDIT_TOOLS = frozenset({"edit", "write", "apply_patch"})
 
 
@@ -193,7 +189,6 @@ class Session:
                     self.shell,
                     apply_patch=config.apply_patch,
                     home=config.home,
-                    page_tests=config.page_tests,
                 )
             ),
             *(extra_tools or []),
@@ -243,9 +238,6 @@ class Session:
                 self._shelved = {t.name for t in mcp}
                 self.tools = [t for t in self.tools if t.name not in self._shelved] + shelf
                 self._tool_map.update((t.name, t) for t in shelf)
-        self._looked: _Looked | None = None  # the fresh look, until the second one
-        self._read_size = 0  # of the files at the early read
-        self._broken: list[dict[str, str]] = []  # files whose page opened with an error
         self.session_id = session_id or new_session_id()
         self.store = SessionStore(config.home, self.session_id)
         self.messages: list[Message] = list(messages or [])
@@ -269,8 +261,6 @@ class Session:
         base = config.system_prompt
         if base is None and "final_check" in self._tool_map:
             base = FINAL_CHECK_PROMPT
-        if config.page_tests and config.system_prompt is None and "browser" in self._tool_map:
-            base = with_page_tests(base or BASE_PROMPT)
         if config.chat and config.system_prompt is None:
             base = with_chat(base or BASE_PROMPT)
         self.system_prompt = build_system_prompt(
@@ -418,27 +408,12 @@ class Session:
         truncations = 0
         empties = 0  # empty replies answered with EMPTY_REPLY_NOTICE
         shrinks = 0  # requests made smaller after a server error that kept coming back
-        kept_text = ""  # the answer before a repair, kept if a limit ends that
         start_output_tokens = self.usage.output_tokens
         start_usage = self.usage.to_dict()
         start_cost = self.cost_usd
         start_files: dict[str, tuple[int, int] | None] = {}
         with contextlib.suppress(Exception):
             start_files = await asyncio.to_thread(self._file_stamps, None)
-        # only for the first message: what a later one adds is no build of its own
-        fresh_read = (
-            (self.config.fresh_read or self.config.fresh_look)
-            and not self._is_read_only()
-            and len(_user_turns(self.messages)) == 1
-        )
-        built: dict[str, int] | None = None
-        if fresh_read:
-            built = await self._sources()
-        early = fresh_read and self.config.fresh_early and built == {}
-        eyes: asyncio.Task[_Eyes] | None = None  # the early read and look, still out
-        self._read_size = 0
-        self._broken.clear()
-        self._looked = None
         monitor: WorkspaceMonitor | None = None
         progress_guard: ProgressGuard | None = None
         if self.config.progress_guard:
@@ -561,33 +536,6 @@ class Session:
                     break
                 if not message.tool_calls:
                     final_text = message.content
-                    if eyes is not None:  # the claims are worth the wait
-                        told, seen = await eyes
-                        eyes = None
-                        if told:
-                            kept_text = message.content
-                            self._notice("fresh_read", told, emit, seen)
-                            final_text = ""
-                            continue
-                    if early and await self._outgrew_the_read():
-                        fresh_read = True
-                    early = False
-                    if fresh_read:
-                        fresh_read = False  # once
-                        asked = await self._fresh_eyes(built, steps, started, emit)
-                        told, seen = await asked if asked else NOTHING
-                        if told:
-                            kept_text = message.content
-                            self._notice("fresh_read", told, emit, seen)
-                            final_text = ""
-                            continue
-                    elif self._looked is not None:
-                        told, seen = await self._second_look(steps, started, emit)
-                        if told:
-                            kept_text = message.content
-                            self._notice("fresh_read", told, emit, seen)
-                            final_text = ""
-                            continue
                     if (
                         self.hooks
                         and self.hooks.has("Stop")
@@ -618,21 +566,6 @@ class Session:
                 if stop or self._hook_halt:
                     status, reason = self._stopped(stop)
                     break
-                if eyes is not None and eyes.done():
-                    told, seen = eyes.result()
-                    eyes = None
-                    if told:
-                        self._notice("fresh_read", told, emit, seen)
-                if (
-                    early
-                    and fresh_read
-                    # as long as it writes, there is more to come
-                    and not any(call.name in _EDIT_TOOLS for call in message.tool_calls)
-                ):
-                    asked = await self._fresh_eyes(built, steps, started, emit, early=True)
-                    if asked is not None:  # the agent goes on testing meanwhile
-                        fresh_read = False
-                        eyes = asyncio.ensure_future(asked)
                 if progress_guard is not None and monitor is not None:
                     diff_hash = await asyncio.to_thread(monitor.diff_hash)
                     if monitor.disabled:
@@ -672,9 +605,6 @@ class Session:
             emit(ev.ErrorEvent(code="internal", message=reason))
         finally:
             self._cool_down()
-            if eyes is not None:
-                eyes.cancel()
-                await asyncio.gather(eyes, return_exceptions=True)
             if not self.config.chat:  # in a chat a dev server goes on between the turns
                 with contextlib.suppress(Exception):
                     await self.close()
@@ -696,7 +626,6 @@ class Session:
                         step=steps,
                         status=status,
                     )
-            final_text = final_text or kept_text
             run_files: list[str] | None = None
             with contextlib.suppress(Exception):
                 now_files = await asyncio.to_thread(self._file_stamps, files_changed)
@@ -744,9 +673,6 @@ class Session:
             except OSError:
                 out[raw] = None
         return out
-
-    def _is_read_only(self) -> bool:
-        return bool(self.tools) and all(t.read_only for t in self.tools)
 
     def _limit_reached(self, steps: int, started: float) -> str | None:
         cfg = self.config
@@ -1411,8 +1337,6 @@ class Session:
             cfg,
             subagents=False,
             chat=False,
-            fresh_read=False,
-            fresh_look=False,
             progress_guard=False,
             snapshot_on_finish=False,
             stream_deltas=False,
@@ -1477,232 +1401,6 @@ class Session:
             is_error=not final,
             meta=meta,
         )
-
-    async def _sources(self) -> dict[str, int] | None:
-        """The workspace's source files, without KaroX's own folder when it lies there."""
-        own = _inside(self.config.home, self.workspace)
-        return await asyncio.to_thread(freshread.listing, self.workspace, own)
-
-    async def _fresh_eyes(
-        self,
-        before: dict[str, int] | None,
-        step: int,
-        started: float,
-        emit: Callable[[ev.Event], None],
-        *,
-        early: bool = False,
-    ) -> Coroutine[Any, Any, _Eyes] | None:
-        """The question what a reader of the new files (core/freshread.py) and a viewer of
-        the new page (core/freshlook.py) hold for wrong, ready to be asked: the files are
-        read and the pictures taken now. None when there is nothing new to read. ``early``:
-        the agent has only begun to test. A page that opens with an error is left to it
-        first: a reader names little more than what follows from that one error."""
-        seconds = self._time_aside(step, started)
-        if not seconds:
-            return None
-        now = await self._sources()
-        files = await asyncio.to_thread(freshread.new_sources, self.workspace, before, now)
-        if not files or (
-            early and (files in self._broken or len(self._broken) >= freshread.EARLY_TRIES)
-        ):
-            return None
-        opened, broken = await self._open_page(files, early=early)
-        if early and broken:
-            self._broken.append(files)
-            return None
-        if early:
-            self._read_size = sum((now or {}).values())
-        # the agent changes the files next: keep them as they were
-        folder = self.store.dir / ("before-early-read" if early else "before-fresh-read")
-        await asyncio.to_thread(freshread.keep, self.workspace, list(files), folder)
-        return self._ask_eyes(files, opened, step, seconds, emit, early=early)
-
-    async def _ask_eyes(
-        self,
-        files: dict[str, str],
-        opened: _Looked | None,
-        step: int,
-        seconds: float,
-        emit: Callable[[ev.Event], None],
-        *,
-        early: bool,
-    ) -> _Eyes:
-        """The notice with what the two hold for wrong, both asked at the same time, and the
-        pictures it is about."""
-        task = [m.content for m in _user_turns(self.messages)]
-        read, look = await asyncio.gather(
-            self._fresh_read(task, files, step, seconds, emit),
-            self._fresh_look(task, opened, step, seconds, emit),
-        )
-        parts = []
-        if read:
-            parts.append((freshread.EARLY if early else freshread.NOTICE) + read)
-        if look:
-            from karox6.core import freshlook
-
-            parts.append((freshlook.EARLY if early else freshlook.NOTICE) + look)
-        return "\n\n".join(parts), opened.pictures if look and opened else []
-
-    async def _outgrew_the_read(self) -> bool:
-        """Whether much more was written since the early read: that was not the whole yet."""
-        now = await self._sources() if self._read_size else None
-        return bool(now) and sum((now or {}).values()) > 1.5 * self._read_size
-
-    def _time_aside(self, step: int, started: float) -> float:
-        """How long a request beside the conversation may take; 0 when too few steps or
-        too little time would be left for what it finds."""
-        cfg = self.config
-        if cfg.max_steps is not None and cfg.max_steps - step < freshread.MIN_STEPS_LEFT:
-            return 0.0
-        if self._limit_reached(step, started):
-            return 0.0
-        if cfg.max_seconds is None:
-            return freshread.MAX_SECONDS
-        left = cfg.max_seconds - (time.monotonic() - started)
-        return min(freshread.MAX_SECONDS, left / 2) if left >= freshread.MIN_LEFT_S else 0.0
-
-    async def _fresh_read(
-        self,
-        task: list[str],
-        files: dict[str, str],
-        step: int,
-        seconds: float,
-        emit: Callable[[ev.Event], None],
-    ) -> str:
-        if not self.config.fresh_read:
-            return ""
-        emit(ev.Notice(kind="fresh_read", text=f"a fresh read of {', '.join(files)[:200]}"))
-        message = Message(role="user", content=freshread.prompt(task, files))
-        reply, cut = await self._ask_aside(freshread.SYSTEM, message, step, seconds, emit)
-        told = "" if cut else freshread.claims(reply)
-        self.store.append("fresh_read", files=list(files), claims=told, cut=cut)
-        if not told and reply:
-            emit(ev.Notice(kind="fresh_read", text="the fresh read found nothing"))
-        return told
-
-    async def _open_page(
-        self, files: dict[str, str], *, early: bool
-    ) -> tuple[_Looked | None, bool]:
-        """The page among new files with its pictures, None without one or a browser, and
-        whether a script of it broke off."""
-        tool = self._tool_map.get("page_screenshot")
-        wanted = self.config.fresh_look and self.model().vision is not False
-        if tool is None or not (wanted or early):
-            return None, False
-        from karox6.core import freshlook
-        from karox6.tools.browser import PageScreenshotTool
-
-        page = freshlook.page_of(list(files))
-        if page is None or not isinstance(tool, PageScreenshotTool):
-            return None, False
-        views = freshlook.views(files)
-        kept, broken = await self._page_pictures(tool, page, views)
-        return (_Looked(tool, page, views, kept, files) if wanted else None), broken
-
-    async def _fresh_look(
-        self,
-        task: list[str],
-        opened: _Looked | None,
-        step: int,
-        seconds: float,
-        emit: Callable[[ev.Event], None],
-    ) -> str:
-        if opened is None:
-            return ""
-        from karox6.core import freshlook
-
-        emit(ev.Notice(kind="fresh_read", text=f"a fresh look at {opened.page}"))
-        if not opened.pictures:
-            emit(ev.Notice(kind="fresh_read", text="no fresh look: the page gave no pictures"))
-            return ""
-        text = freshlook.prompt(task, [said for _shot, said in opened.views])
-        message = Message(role="user", content=text, images=opened.pictures)
-        reply, cut = await self._ask_aside(freshlook.SYSTEM, message, step, seconds, emit)
-        told = "" if cut else freshread.claims(reply, "nothing")
-        self.store.append("fresh_look", page=opened.page, claims=told, cut=cut)
-        if not told and reply:
-            emit(ev.Notice(kind="fresh_read", text="the fresh look found nothing"))
-        self._looked = opened
-        return told
-
-    async def _second_look(
-        self, step: int, started: float, emit: Callable[[ev.Event], None]
-    ) -> tuple[str, list[dict[str, str]]]:
-        """After the repair, once: the notice with what a viewer of the pictures from
-        before and after it finds worse now, and the newer pictures."""
-        looked, self._looked = self._looked, None
-        seconds = self._time_aside(step, started)
-        if looked is None or not seconds:
-            return "", []
-        now = await self._sources()
-        files = await asyncio.to_thread(freshread.new_sources, self.workspace, {}, now)
-        if looked.page not in files or files == looked.files:
-            return "", []
-        from karox6.core import freshlook
-
-        emit(ev.Notice(kind="fresh_read", text=f"a second look at {looked.page}"))
-        after, _broken = await self._page_pictures(looked.tool, looked.page, looked.views)
-        if not after:
-            emit(ev.Notice(kind="fresh_read", text="no second look: the page gave no pictures"))
-            return "", []
-        task = [m.content for m in _user_turns(self.messages)]
-        pairs = [picture for pair in zip(looked.pictures, after, strict=True) for picture in pair]
-        text = freshlook.compare_prompt(task, [said for _shot, said in looked.views])
-        message = Message(role="user", content=text, images=pairs)
-        reply, cut = await self._ask_aside(freshlook.SYSTEM, message, step, seconds, emit)
-        told = "" if cut else freshread.claims(reply, "nothing")
-        self.store.append("second_look", page=looked.page, claims=told, cut=cut)
-        if not told and reply:
-            emit(ev.Notice(kind="fresh_read", text="the second look found nothing worse"))
-        return (freshlook.WORSE + told, after) if told else ("", [])
-
-    async def _page_pictures(
-        self, tool: PageScreenshotTool, page: str, views: list[tuple[Shot, str]]
-    ) -> tuple[list[dict[str, str]], bool]:
-        """The page's pictures, one per view, kept in the session (empty when one failed), and
-        whether a script of the page broke off."""
-        from karox6.core import freshlook
-
-        shots = [shot for shot, _said in views]
-        pictures: list[bytes] = []
-        broken = False
-        with contextlib.suppress(OSError):
-            pictures, broken = await tool.views(self.workspace / page, shots, freshlook.WAIT_MS)
-        kept = [k for data in pictures for k in self._keep_pictures([], {"image_png": data})]
-        return (kept if len(kept) == len(views) else []), broken
-
-    async def _ask_aside(
-        self,
-        system: str,
-        message: Message,
-        step: int,
-        seconds: float,
-        emit: Callable[[ev.Event], None],
-    ) -> tuple[str, bool]:
-        """One request beside the conversation, without tools: the reply (empty when none
-        came) and whether it was cut off."""
-        request = replace(
-            self._request(allow_tools=False),
-            system=system,
-            messages=[message],
-        )
-        timing = _CallTiming()
-        call = complete_with_retry(
-            self.provider,
-            request,
-            lambda _delta: timing.delta(),
-            self.config.retry,
-            on_retry=lambda _attempt, delay, _exc: timing.retry(delay),
-        )
-        try:
-            response = await asyncio.wait_for(call, seconds)
-        except (ProviderError, TimeoutError) as exc:
-            what = "look" if message.images else "read"
-            said = f"no fresh {what}: {str(exc) or 'out of time'}"[:300]
-            emit(ev.Notice(kind="fresh_read", text=said))
-            return "", False
-        self._account(step, response, emit, measures_context=False, timing=timing)
-        return response.message.content, response.finish_reason in ("length", "content_filter")
 
     def take_history(
         self, messages: list[Message], usage: Usage, cost_usd: float, source: str
@@ -1908,9 +1606,8 @@ class Session:
         kind: str,
         text: str,
         emit: Callable[[ev.Event], None],
-        images: list[dict[str, str]] | None = None,
     ) -> None:
-        self._append(Message("user", text, meta={"kind": kind}, images=list(images or [])))
+        self._append(Message("user", text, meta={"kind": kind}))
         emit(ev.Notice(kind=kind, text=text))
 
     async def compact(
@@ -2236,17 +1933,6 @@ class Session:
             )
         )
         return True
-
-
-@dataclass
-class _Looked:
-    """What the fresh look saw, for the second look after the repair."""
-
-    tool: PageScreenshotTool
-    page: str
-    views: list[tuple[Shot, str]]
-    pictures: list[dict[str, str]]
-    files: dict[str, str]
 
 
 class _CallTiming:

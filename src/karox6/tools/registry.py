@@ -19,7 +19,6 @@ def build_tools(
     *,
     apply_patch: bool = False,
     home: Path | None = None,
-    page_tests: bool = False,
 ) -> list[Tool]:
     tools: list[Tool] = [
         ShellTool(shell),
@@ -50,7 +49,6 @@ def build_tools(
             BrowserTool(
                 browser,
                 home or default_home(),
-                page_tests=page_tests,
                 looked_at=lambda: shots.looked_at,
             )
         )

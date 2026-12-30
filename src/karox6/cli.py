@@ -430,37 +430,12 @@ def _add_session_args(p: argparse.ArgumentParser, settings: dict[str, Any] | Non
         help="offer the agent tool: delegate investigations to child sessions (experimental)",
     )
     p.add_argument(
-        "--fresh-read",
-        action="store_true",
-        help="when the run built something new, the model reads the finished files once more "
-        "against the task, without its own reasoning, before finishing (experimental)",
-    )
-    p.add_argument(
-        "--fresh-look",
-        action="store_true",
-        help="when the run built a new web page, the model looks at pictures of it (desktop, "
-        "dark, phone) once before finishing and the agent checks what it names (experimental)",
-    )
-    p.add_argument(
-        "--fresh-early",
-        action="store_true",
-        help="with --fresh-read and --fresh-look: ask as soon as the agent has written its "
-        "first version and begins to test it, not when it is about to finish; it goes on "
-        "testing until the answers come (experimental)",
-    )
-    p.add_argument(
         "--final-check",
         action=argparse.BooleanOptionalAction,
         default=True,
         help="offer final_check where there is pytest: new tests on the change and on the "
         "original code plus the related tests in one call, instead of whole test suites by "
         "shell (default: on)",
-    )
-    p.add_argument(
-        "--page-tests",
-        action="store_true",
-        help="browser action=test: a file of tests for a page being built, kept and run "
-        "again after every change (experimental)",
     )
     p.add_argument(
         "--head-start",
@@ -1192,14 +1167,10 @@ def _session_config(
         system_prompt=system_prompt,
         system_append=args.append_system_prompt,
         subagents=args.subagents,
-        fresh_read=args.fresh_read,
-        fresh_look=args.fresh_look,
-        fresh_early=args.fresh_early,
         progress_guard=args.progress_guard,
         skills=_skills_on(args),
         hooks=_hooks_on(args),
         final_check=args.final_check,
-        page_tests=args.page_tests,
         head_start=args.head_start,
     )
 

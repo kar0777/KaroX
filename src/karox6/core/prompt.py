@@ -76,22 +76,6 @@ def with_chat(base: str) -> str:
     return base.replace(_ALONE, CHAT_RULE, 1)
 
 
-# --page-tests, for a page or app the agent builds: its checks are kept and run again
-PAGE_TESTS_RULE = (
-    "- For a page or app you build, write page tests (browser action=test) as soon as its first "
-    "version is there. Go through the task sentence by sentence: each rule, number and limit it "
-    "states gets a test, with expected values worked out from the task, not from your code; then "
-    "combinations of rules, undo and reload. Run them again after every later change. A failing "
-    "test means the page or the test is wrong: find out which from the task. Single browser "
-    "steps are for looking into a failure, screenshots for the looks."
-)
-
-
-def with_page_tests(base: str) -> str:
-    """The rule at the end of the prompt's "Verify" part."""
-    return base.replace("\n\n# Efficiency", f"\n{PAGE_TESTS_RULE}\n\n# Efficiency", 1)
-
-
 def build_system_prompt(
     workspace: Path,
     shell: ShellInfo,

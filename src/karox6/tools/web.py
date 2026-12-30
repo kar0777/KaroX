@@ -71,19 +71,10 @@ ACTIONS = (
     "hide",
     "close",
 )
-PAGE_TESTS_NOTE = (
-    " test url=... code=... (the tests, or the path of their file) runs a file of page tests: "
-    "test('name', async ({ page }) => {...}) and expect() as in Playwright (page.click, fill, "
-    "keyboard.press, mouse, dragAndDrop, locator, getByText, getByRole, evaluate, reload, "
-    "setViewportSize, on('dialog'); expect.soft, toHaveText, toBeCloseTo, ...). Each test "
-    "gets the page freshly opened with empty storage. Only failures come back, and what a "
-    "test prints with console.log; test.only runs one alone. The file is kept, and "
-    "action=test alone runs it again."
-)
 # Need no page, or bring one themselves.
 _PAGELESS = (
     *("open", "tabs", "tab", "close_tab", "back", "forward", "reload"),
-    *("dialog", "show", "hide", "close", "test"),
+    *("dialog", "show", "hide", "close"),
 )
 # Other names models give an action or an argument.
 _MEANT_ACTIONS = {"key": "press", "goto": "open", "navigate": "open", "evaluate": "js"}
@@ -98,7 +89,7 @@ _LEFT = re.compile(
     r"Cannot find context|target navigated or closed|context was destroyed|Promise was collected"
 )
 # Not single page actions: they do not go into a list of steps.
-_NOT_STEPS = ("steps", "show", "hide", "close", "test")
+_NOT_STEPS = ("steps", "show", "hide", "close")
 _REF = re.compile(r"^(f\d+)?e\d+$")
 # Buttons whose click may spend money or commit to something: asked first.
 _PAYMENT = re.compile(
@@ -198,24 +189,9 @@ class BrowserTool:
         executable: str,
         home: Path,
         *,
-        page_tests: bool = False,
         looked_at: Callable[[], str] = str,
     ) -> None:
         self.looked_at = looked_at  # the page page_screenshot showed last
-        self.page_tests = page_tests
-        self.actions: tuple[str, ...] = ACTIONS
-        if page_tests:  # --page-tests (A/B)
-            self.actions = (*ACTIONS, "test")
-            self.description += PAGE_TESTS_NOTE
-            known = {**self.parameters["properties"]}
-            known["action"] = {"type": "string", "enum": list(self.actions)}
-            known["code"] = {
-                "type": "string",
-                "description": known["code"]["description"] + "; test: the test file",
-            }
-            self.parameters = {**self.parameters, "properties": known}
-        self._tested = ""  # the page of the last test action
-        self._test_file: Path | None = None  # its tests, when the model keeps the file itself
         downloads = Path(os.environ.get("KAROX_DOWNLOADS") or Path.home() / "Downloads")
         self.chrome = Chrome(executable, home / "browser" / "profile", downloads)
         self._lock: asyncio.Lock | None = None
@@ -355,8 +331,6 @@ class BrowserTool:
             return await self._page(tab, said, full_page=True)
         if action == "steps":
             return await self._steps(args, ctx)
-        if action == "test" and self.page_tests:
-            return await self._test(args, ctx)
         tab = await chrome.tab()
         if tab.dialog is not None and action not in ("dialog", "tabs", "tab"):
             return ToolResult(
@@ -498,7 +472,7 @@ class BrowserTool:
             return await self._page(tab, "Answered the dialog.")
         if action == "upload":
             return await self._upload(tab, args, ctx)
-        return _error(f"unknown action {action!r}; one of: {', '.join(self.actions)}")
+        return _error(f"unknown action {action!r}; one of: {', '.join(ACTIONS)}")
 
     # -- actions ---------------------------------------------------------------------
 
@@ -567,58 +541,6 @@ class BrowserTool:
         return ToolResult(
             body + (MADE_EVENTS_NOTE if made_events else ""), is_error=failed, meta=meta
         )
-
-    async def _test(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        """Run the session's file of page tests; ``code`` replaces the file."""
-        from karox6.browser.page_tests import PageTests
-
-        url = _address(args.get("url") or self._tested, ctx)
-        if isinstance(url, ToolResult):
-            return url
-        if not _on_this_computer(url):
-            return _error("tests act without asking: they run on local pages only")
-        code = str(args.get("code") or "").strip()
-        file = self._test_file or ctx.session_dir / "page.test.js"
-        named = "\n" not in code and code.endswith(("js", "ts")) and ctx.resolve(code).is_file()
-        trial = 0  # tests kept while a few others are tried
-        if named:
-            file = self._test_file = ctx.resolve(code)
-        elif code:
-            kept = _count_tests(file.read_text("utf-8")) if file.is_file() else 0
-            if _count_tests(code) * 2 < kept:
-                trial = kept
-            else:
-                self._test_file = None
-                file = ctx.session_dir / "page.test.js"
-                file.parent.mkdir(parents=True, exist_ok=True)
-                file.write_text(code + "\n", encoding="utf-8", newline="\n")
-                ctx.files.observe(file)  # the model wrote it: write may replace it
-        elif not file.is_file():
-            return _error("test needs code= (the test file) the first time")
-        first = not self._tested or bool(code)
-        self._tested = url
-
-        def allowed(address: str) -> bool:
-            return _on_this_computer(address) and _local_allowed(address, ctx)
-
-        note = ""
-        if first:
-            note = (
-                f"\nThe tests are in {file.as_posix()}: change them there with edit, and run "
-                "them again with action=test alone after every change of the page."
-            )
-        if trial:
-            note = (
-                f"\nA trial: the {trial} tests kept in {file.as_posix()} are as they were; "
-                "action=test alone runs those."
-            )
-        source = code if trial else file.read_text("utf-8")
-        try:
-            report = await PageTests(self.chrome, url, source, allowed).run()
-        except BrowserError as exc:
-            return _error(f"{exc}{note}")
-        text = report.text() + note
-        return ToolResult(text, meta={"page_tests": report.ok, "seconds": report.seconds})
 
     async def _open(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         url = _address(args.get("url"), ctx)
@@ -1266,18 +1188,6 @@ def _address(wanted: Any, ctx: ToolContext) -> str | ToolResult:
         else:
             url = ("http://" if _local_host(raw) else "https://") + raw
     return url
-
-
-def _count_tests(source: str) -> int:
-    return len(re.findall(r"\b(?:test|it)(?:\.only)?\(", source))
-
-
-def _on_this_computer(url: str) -> bool:
-    parts = urlsplit(url)
-    if parts.scheme in ("file", "about"):
-        return True
-    host = parts.hostname or ""
-    return host in ("localhost", "127.0.0.1", "::1") or host.endswith(".localhost")
 
 
 def _local_allowed(url: str, ctx: ToolContext) -> bool:

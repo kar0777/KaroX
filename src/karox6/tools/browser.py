@@ -213,14 +213,6 @@ class PageScreenshotTool:
             self._lock = asyncio.Lock()
         return self._lock
 
-    async def views(self, page: Path, shots: list[Shot], wait: int) -> tuple[list[bytes], bool]:
-        """Pictures of an .html file, one per shot (empty when they cannot be taken), and
-        whether a script of the page broke off with an error."""
-        async with self._lock_():
-            _code, log, taken = await _shots(self.browser, page.resolve().as_uri(), shots, wait)
-        pictures = [data for data, _size in taken] if len(taken) == len(shots) else []
-        return pictures, "Uncaught" in log
-
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         raw = str(args.get("target") or "").strip()
         if not raw:

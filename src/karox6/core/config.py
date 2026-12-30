@@ -49,10 +49,6 @@ class SessionConfig:
     skills: bool = False  # list installed skills and offer the `skill` tool (CLI: on)
     hooks: bool = False  # run the user's and plugins' hooks (karox6.hooks; CLI: on)
     final_check: bool = False  # offer final_check: the last verification in one call (CLI: on)
-    fresh_read: bool = False  # a fresh read of newly built files before finishing (A/B)
-    fresh_look: bool = False  # the same with pictures of a newly built page (A/B)
-    fresh_early: bool = False  # both as soon as the agent begins to test, not at the end (A/B)
-    page_tests: bool = False  # the browser tool runs a file of page tests again and again (A/B)
     head_start: bool = False  # the files a task is about, told with its first message (A/B)
     progress_guard: bool = True  # wrap-up notice after prolonged steps without progress
     retry: RetryPolicy = field(default_factory=RetryPolicy)
