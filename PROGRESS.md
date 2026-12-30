@@ -2996,3 +2996,6 @@ Asked for: a leap that costs nothing. Looked at first: what KaroX loses in long 
   missing tools are taken out again (tag `head-start-tried`). What stays is `core/memory.py` (`--memory`, off): the last five sessions in the project; not proven either way. It sends the first line of earlier tasks to the model.
 - Project memory, ceiling checked on old sessions ($0): 163 sessions with up to five earlier ones in the same repository had seen 8 % of the lines they read before the first change; in 37 real sessions of one developer it was
   28 %. That part of a session is 17 % of its price, so even a perfect memory saves about 5 % at most. It is no lever for the price; no run was started. `--memory` stays off.
+- The rest of a session, split by price on 64 Haiku sessions (duel48h; `D:\early\mem\mid.py`, `quote.py`; the 100K step left out): conversation reread 32 %, cache writes 29 %, output 38 %. About two thirds of the output is not visible, so
+  it is thinking (an estimate from characters per token; GLM reports the same share). Most that could be saved by taking work off the model: git and lint calls 6 %, reads joined into one step 5 %, old code quoted in edits about 1 %,
+  failed edits 0 %. Nothing reaches 10 %. Full suite after the clean-up: 2,570 tests, 0 failures, 13 skipped.
