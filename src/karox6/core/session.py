@@ -21,7 +21,7 @@ import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from karox6 import __version__
 from karox6.context.compaction import (
@@ -101,9 +101,6 @@ from karox6.tools.jobs import JobManager
 from karox6.tools.registry import build_tools
 from karox6.tools.shell import ShellInfo, detect_shell
 
-if TYPE_CHECKING:
-    pass
-
 GENERIC_TOOL_CAP = 60_000
 WARM_EVERY_S = 270.0  # a cache entry of Claude lives 300 s
 MAX_WARM = 12  # about an hour
@@ -157,9 +154,6 @@ _TOOL_REFUSED = re.compile(
 _TOOL_NUMBER = re.compile(r"(?:tools\.|(?:function_declarations|functionDeclarations)\[)(\d+)")
 MAX_RECOVERIES = 3  # refusals the session fixes and resends, per step
 MAX_SERVER_SHRINKS = 2  # per run: requests cut down after a server error on every retry
-
-
-_EDIT_TOOLS = frozenset({"edit", "write", "apply_patch"})
 
 
 class Session:
@@ -398,11 +392,12 @@ class Session:
         self._append(Message("user", prompt, images=list(images)))
         first = len(_user_turns(self.messages)) == 1
         if self.config.head_start and first:
-            known = await asyncio.to_thread(
-                head_start, prompt, self.workspace, self.config.home, self.session_id
-            )
-            if known:
-                self.note_for_model("head start", known)
+            with contextlib.suppress(Exception):  # a help, not a condition
+                known = await asyncio.to_thread(
+                    head_start, prompt, self.workspace, self.config.home, self.session_id
+                )
+                if known:
+                    self.note_for_model("head start", known)
         turn = await self._begin_turn(ctx, emit, started)
         try:
             while await self._step(turn):
@@ -821,7 +816,7 @@ class Session:
             return True
         return effort in family.native_levels or family.mapping.get(effort) == effort
 
-    def _request(self, *, allow_tools: bool = True) -> ModelRequest:
+    def _request(self) -> ModelRequest:
         messages = self._wire(self.messages)
         effort = self._effort or self.config.reasoning_effort
         model = self._asked_model()
@@ -829,12 +824,11 @@ class Session:
             # the stand-in's own default may be another one: keep what the user had
             usual = default_effort(self.config.model, getattr(self.provider, "base_url", None))
             effort = usual if usual != "default" else None
-        tools = self.tools if allow_tools else []
         return ModelRequest(
             model=model,
             system=self.system_prompt,
             messages=messages,
-            tools=[self._tool_spec(t) for t in tools],
+            tools=[self._tool_spec(t) for t in self.tools],
             max_output_tokens=self.config.max_output_tokens,
             temperature=self.config.temperature,
             reasoning_effort=effort,
@@ -1326,6 +1320,7 @@ class Session:
         config = replace(
             cfg,
             subagents=False,
+            head_start=False,
             chat=False,
             progress_guard=False,
             snapshot_on_finish=False,

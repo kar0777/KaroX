@@ -16,13 +16,15 @@ from collections import Counter
 from contextlib import suppress
 from math import log
 from pathlib import Path
+from stat import S_ISREG
 
 from karox6.core.prompt import _git
 from karox6.core.rules import touched
 from karox6.core.store import recent_sessions
 
 SESSIONS = 5
-SHOWN, TERMS, MIN_TERMS, SECONDS, MAX_BYTES = 8, 60, 4, 3.0, 1_000_000
+SHOWN, TERMS, MIN_TERMS = 8, 60, 4
+SECONDS, FILE_BYTES, ALL_BYTES = 3.0, 1_000_000, 40_000_000
 _SOURCE = re.compile(
     r"\.(pyi?|[mc]?[jt]sx?|go|rs|java|kt|scala|rb|php|cs|swift|vue|svelte|sql|c|cc|cpp|hh?|hpp)$"
 )
@@ -35,9 +37,9 @@ _WORD = re.compile(r"[A-Za-z_]\w{2,}")
 _CODELIKE = re.compile(r"\w_\w|[a-z][A-Z]")  # snake_case, camelCase
 _CODE = re.compile(r"`[^`\n]+`")
 _DEFINED = re.compile(
-    rb"^[ \t]*(?:(?:export|default|pub|public|private|static|async|abstract)\s+)*"
-    rb"(?:def|class|func|function|fn|struct|enum|trait|interface|type|const)\s+"
-    rb"(?:\([^)\n]*\)\s*)?([A-Za-z_]\w*)",
+    rb"^[ \t]*(?:(?:export|default|pub|public|private|static|async|abstract)[ \t]+)*"
+    rb"(?:def|class|func|function|fn|struct|enum|trait|interface|type|const)[ \t]+"
+    rb"(?:\([^)\n]*\)[ \t]*)?([A-Za-z_]\w*)",
     re.M,
 )
 _COMMON = """
@@ -70,30 +72,33 @@ def earlier_work(home: Path, workspace: Path, session_id: str) -> str:
         path = home / "sessions" / name / "session.jsonl"
         if name == session_id or not asked:
             continue
-        files = ", ".join(_changed(path)[:6])
-        lines.append(f"- {name[:8]} {asked!r}" + (f", changed {files}" if files else ""))
+        files = ", ".join(_edited(path, workspace)[:6])
+        lines.append(f"- {name[:8]} {asked!r}" + (f", worked on {files}" if files else ""))
     title = f"Earlier sessions in this project, newest first (whole: {home / 'sessions'}):"
     return "\n".join([title, *lines[:SESSIONS]]) if lines else ""
 
 
-def _changed(session: Path) -> list[str]:
+def _edited(session: Path, workspace: Path) -> list[str]:
     files: dict[str, None] = {}
-    with session.open(encoding="utf-8", errors="replace") as lines:
+    with suppress(OSError), session.open(encoding="utf-8", errors="replace") as lines:
         for line in lines:
             if '"tool_calls"' in line:
                 with suppress(ValueError, KeyError, TypeError, AttributeError):
                     for call in json.loads(line)["message"]["tool_calls"]:
                         if call["name"] in ("edit", "write", "apply_patch"):
                             paths = touched(call["name"], json.loads(call["arguments"]))
-                            files.update(dict.fromkeys(Path(p).name for p in paths))
+                            files.update(dict.fromkeys(_short(p, workspace) for p in paths))
     return list(files)
 
 
+def _short(path: str, workspace: Path) -> str:
+    with suppress(ValueError):
+        return Path(path).relative_to(workspace).as_posix()
+    return path
+
+
 def missing_tools(workspace: Path) -> list[str]:
-    setup = ""
-    for name in _SETUP:
-        with suppress(OSError):
-            setup += (workspace / name).read_text(encoding="utf-8", errors="replace")
+    setup = b"\n".join(_read(workspace / name) or b"" for name in _SETUP).decode("utf-8", "replace")
     local = [workspace / venv / sub for venv in (".venv", "venv") for sub in ("bin", "Scripts")]
     path = os.pathsep.join([*map(str, local), os.environ.get("PATH", "")])
     return [
@@ -106,12 +111,12 @@ def missing_tools(workspace: Path) -> list[str]:
 def relevant_files(task: str, workspace: Path) -> str:
     """The files that match the task best, with the lines of the definitions it names. Empty
     when the task says too little or the project takes too long to read."""
-    common = set(_COMMON.split())
+    common = {"", *_COMMON.split()}
     words = [w for w in _WORD.findall(task) if w.lower().strip("_") not in common]
     terms = Counter(w.lower().strip("_") for w in words).most_common(TERMS)
-    files = _sources(workspace) if len(terms) >= MIN_TERMS else {}
     quoted = _WORD.findall(" ".join(_CODE.findall(task)))
     names = {*quoted, *filter(_CODELIKE.search, words)}
+    files = _sources(workspace) if names or len(terms) >= MIN_TERMS else {}
     lines = []
     for path, spots in _best(task, terms, names, files).items():
         named = ", ".join(f"{name} {line}" for name, line in list(spots.items())[:6])
@@ -124,20 +129,26 @@ def relevant_files(task: str, workspace: Path) -> str:
 
 def _sources(workspace: Path) -> dict[str, bytes]:
     """The tracked source files; none when they cannot all be read in time."""
-    until = time.monotonic() + SECONDS
+    until, room = time.monotonic() + SECONDS, ALL_BYTES
     files = {}
     for path in (_git(workspace, "ls-files", "-z") or "").split("\0"):
         if not _SOURCE.search(path) or _ASIDE.search(path):
             continue
-        if time.monotonic() > until:
+        if (text := _read(workspace / path)) is not None:
+            files[path] = text
+            room -= len(text)
+        if room < 0 or time.monotonic() > until:
             return {}
-        full = workspace / path
-        try:
-            if not full.is_symlink() and full.stat().st_size <= MAX_BYTES:
-                files[path] = full.read_bytes()
-        except OSError:
-            continue
     return files
+
+
+def _read(path: Path) -> bytes | None:
+    """A plain file of a usual size: no link, no pipe."""
+    with suppress(OSError):
+        info = path.lstat()
+        if S_ISREG(info.st_mode) and info.st_size <= FILE_BYTES:
+            return path.read_bytes()
+    return None
 
 
 def _best(
@@ -145,22 +156,28 @@ def _best(
 ) -> dict[str, dict[str, int]]:
     """The best files, each with the lines where it defines a name of the task."""
     scores = _bm25(terms, files)
-    top = max(scores.values(), default=0.0)
-    if not top:
-        return {}
+    top = max(scores.values(), default=0.0) or 1.0
+    for path in files:
+        scores[path] += top * (_named(path, task) or _named(_module(path), task))
     order = sorted(scores, key=scores.__getitem__, reverse=True)[: 5 * SHOWN]
     found = {path: _definitions(files[path], names) for path in order}
     homes = Counter(name for spots in found.values() for name in spots)
     for path, spots in found.items():
-        scores[path] += top * (path in task or _module(path) in task)
         scores[path] += top * sum(0.35 / homes[name] for name in spots)
     order.sort(key=scores.__getitem__, reverse=True)
-    return {path: found[path] for path in order[:SHOWN]}
+    return {path: found[path] for path in order[:SHOWN] if scores[path]}
+
+
+def _named(name: str, task: str) -> bool:
+    return name in task and bool(re.search(rf"(?<![\w.-]){re.escape(name)}(?!\w)", task))
 
 
 def _definitions(text: bytes, names: set[str]) -> dict[str, int]:
-    found = {m[1].decode(): m.start(1) for m in _DEFINED.finditer(text)}
-    return {n: text.count(b"\n", 0, at) + 1 for n, at in found.items() if n in names}
+    found: dict[str, int] = {}
+    for match in _DEFINED.finditer(text) if names else ():
+        if (name := match[1].decode()) in names and name not in found:
+            found[name] = text.count(b"\n", 0, match.start(1)) + 1
+    return found
 
 
 def _bm25(terms: list[tuple[str, int]], files: dict[str, bytes]) -> dict[str, float]:

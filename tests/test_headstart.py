@@ -1,5 +1,6 @@
 import asyncio
 import subprocess
+import time
 
 from karox6.core.headstart import head_start, missing_tools, relevant_files
 from karox6.core.session import Session, SessionConfig
@@ -89,5 +90,22 @@ def test_a_new_session_knows_what_the_last_one_in_the_project_did(tmp_path):
     first = session(work, Turn(calls=[write]), Turn(text="done"))
     assert asyncio.run(talk(first, "Write the notes\nin markdown")) == []
     (note,) = asyncio.run(talk(session(work, Turn(text="ok")), "go on"))
-    assert note.endswith("'Write the notes', changed notes.md")
+    assert note.endswith("'Write the notes', worked on notes.md")
     assert asyncio.run(talk(session(tmp_path, Turn(text="ok")), "go on")) == []
+
+
+def test_odd_tasks_and_files_neither_break_nor_mislead(tmp_path):
+    project(
+        tmp_path, app__io_py="", app__radio_py="", **{f"many__m{i}_py": "alpha" for i in range(50)}
+    )
+    assert "- app/io.py" in relevant_files("a app/io.py alpha bravo charlie", tmp_path)
+    found = relevant_files("app/radio.py `Zebra` delta ___", tmp_path)
+    assert found.splitlines()[1] == "- app/radio.py"
+    assert "many/" not in found
+    twice = "class A:\n    def renew_token(self): ...\nclass B:\n    def renew_token(self): ...\n"
+    (tmp_path / "app" / "io.py").write_text(twice, newline="\n")
+    assert "- app/io.py (renew_token 2)" in relevant_files("Исправь renew_token", tmp_path)
+    (tmp_path / "app" / "io.py").write_text("export\n" * 100_000)
+    began = time.monotonic()
+    relevant_files("Исправь renew_token", tmp_path)
+    assert time.monotonic() - began < 2
