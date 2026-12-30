@@ -423,7 +423,9 @@ def test_job_kill_stops_a_child_after_the_shell_exited(ctx):
     job = ctx.jobs.register(run)
     result = asyncio.run(JobKillTool().run({"job_id": job.id}, ctx))
     assert run.kills == 1
-    assert "stopped" in result.content
+    # Windows does not tell whose child it was, so it cannot be stopped there: said so
+    wanted = "may still run" if sys.platform == "win32" else "stopped"
+    assert wanted in result.content
     again = asyncio.run(JobKillTool().run({"job_id": job.id}, ctx))
     assert "already finished" in again.content
 
