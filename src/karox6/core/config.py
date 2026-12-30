@@ -50,7 +50,6 @@ class SessionConfig:
     hooks: bool = False  # run the user's and plugins' hooks (karox6.hooks; CLI: on)
     final_check: bool = False  # offer final_check: the last verification in one call (CLI: on)
     memory: bool = False  # the project's last sessions, told with the first message (A/B)
-    fold: bool = False  # shorten old big tool results where that is cheaper (A/B)
     progress_guard: bool = True  # wrap-up notice after prolonged steps without progress
     retry: RetryPolicy = field(default_factory=RetryPolicy)
 

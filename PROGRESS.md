@@ -3013,3 +3013,8 @@ Asked for: a leap that costs nothing. Looked at first: what KaroX loses in long 
   unchanged history. Free A/B on GLM running: bench `data/prereg/fold1.md`, run 52743057649, `data/fold1_eval.py`.
 - `browser`, `page_screenshot`, `desktop` are one sentence each until called without arguments (about 2,000 tokens less in every request); in an empty folder or one with a page on top the first two stay whole. Not yet tried on a live model.
 - Full suite: 2,581 tests, 0 failures, 13 skipped. An earlier pass failed two real-Chrome tests while the PC was short of memory; they pass alone.
+
+## 2026-12-30, night: `--fold` NOT TAKEN; the long functions split
+- fold1 (24 pairs, GLM-5.3-Flash, all valid), fold / plain: solves 19 against 22, price 1.09 [0.85, 1.39], requests 1.15. In the shortened sessions the same requests were 0.77 of their price whole, but the sessions were not cheaper: the saving per request does not reach the bill.
+  By the written rule "between, stays off" (not GO; the limits for DROPPED were not reached). Taken out all the same: the condition for having it was 10% off the price with no solve lost. Code: tag `fold-tried`. Not shown: that shortening causes the extra requests or the lost solves (one of the three losses had no shortening).
+- Split without a change of behaviour: `ChatApp.command`, the full-screen constructor and its keys, `Session.__init__`, the Anthropic reply reader, the shell tool. Full suites run on GitHub now, branch `karox6/cleanup`: e6b9fce green on Linux, Windows and macOS.

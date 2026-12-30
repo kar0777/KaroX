@@ -31,7 +31,6 @@ from karox6.context.compaction import (
     prune_tool_results,
     split_for_summary,
 )
-from karox6.context.fold import fold
 from karox6.context.spill import limit_output
 from karox6.core import events as ev
 from karox6.core.config import SessionConfig as SessionConfig  # noqa: PLC0414
@@ -689,11 +688,6 @@ class Session:
         started: float,
         emit: Callable[[ev.Event], None],
     ) -> ModelResponse | None:
-        # Claude ties its thinking to the unchanged history, and writing to its cache is dear.
-        may_fold = self.config.fold and "claude" not in self.config.model.lower()
-        if may_fold and (saved := fold(self.messages, self.store.dir / "spill")):
-            self._chars_since_measure -= saved
-            self.store.append("fold", chars=saved)
         request = self._request()
         self._keep_warm(step, request, emit)
         timing = _CallTiming()
