@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from karox6.core.messages import Message, ToolCall, Usage, image_note, image_payload
@@ -27,6 +27,14 @@ _CLAUDE_VERSION = re.compile(r"claude-(?:opus|sonnet|haiku)-(\d+)(?:[-.](\d{1,2}
 _FABLE_VERSION = re.compile(r"claude-(?:fable|mythos)-(\d+)(?:[-.](\d{1,2}))?(?!\d)")
 BINDING_BETA = "thinking-binding-controls-2026-08-01"
 _EFFORTS = {"minimal", "low", "medium", "high", "xhigh", "max"}
+_FINISH = {
+    "end_turn": "stop",
+    "stop_sequence": "stop",
+    "tool_use": "tool_calls",
+    "max_tokens": "length",
+    "refusal": "content_filter",  # stopped by a safeguard: not an answer
+    "model_context_window_exceeded": "window",
+}
 _EFFORT_BUDGETS = {
     "minimal": 1024,
     "low": 2048,
@@ -73,6 +81,117 @@ STAND_INS = {
     "claude-fable-5-1": "claude-opus-4-8",
     "claude-fable-5": "claude-opus-4-8",
 }
+
+
+@dataclass(slots=True)
+class _Reply:
+    """One answer, put together from the events of its stream."""
+
+    on_delta: DeltaCallback | None
+    text: list[str] = field(default_factory=list)
+    reasoning: list[str] = field(default_factory=list)
+    blocks: dict[int, dict[str, Any]] = field(default_factory=dict)
+    fragments: dict[int, list[str]] = field(default_factory=dict)  # of tool arguments
+    usage: Usage = field(default_factory=lambda: Usage(requests=1))
+    finish: str = "other"
+    model: str | None = None
+    done: bool = False
+
+    def flowing(self) -> bool:
+        return bool(self.text) or any(self.fragments.values())
+
+    def feed(self, event: dict[str, Any]) -> bool:
+        """Take one event; True once the message is complete."""
+        kind = event.get("type")
+        if kind == "error":
+            raise stream_error(event.get("error"))
+        if kind == "message_start":
+            message = event.get("message") or {}
+            self.model = message.get("model")
+            self._count_input(message.get("usage") or {})
+        elif kind == "content_block_start":
+            index = int(event.get("index", 0))
+            block = self.blocks[index] = dict(event.get("content_block") or {})
+            self.fragments[index] = []
+            if block.get("type") == "text" and block.get("text"):
+                self.text.append(block["text"])
+            if block.get("type") == "thinking" and block.get("thinking"):
+                self.reasoning.append(block["thinking"])
+        elif kind == "content_block_delta":
+            self._add(int(event.get("index", 0)), event.get("delta") or {})
+        elif kind == "message_delta":
+            reason = (event.get("delta") or {}).get("stop_reason")
+            self.finish = _FINISH.get(str(reason), "other")
+            self.usage.output_tokens = int((event.get("usage") or {}).get("output_tokens") or 0)
+        elif kind == "message_stop":
+            self.done = True
+        return self.done
+
+    def _count_input(self, said: dict[str, Any]) -> None:
+        usage = self.usage
+        usage.cached_tokens = int(said.get("cache_read_input_tokens") or 0)
+        usage.written_tokens = int(said.get("cache_creation_input_tokens") or 0)
+        hour = (said.get("cache_creation") or {}).get("ephemeral_1h_input_tokens")
+        usage.kept_tokens = int(hour or 0)
+        usage.input_tokens = (
+            int(said.get("input_tokens") or 0) + usage.cached_tokens + usage.written_tokens
+        )
+
+    def _add(self, index: int, delta: dict[str, Any]) -> None:
+        block = self.blocks.setdefault(index, {})
+        kind = delta.get("type")
+        if kind == "text_delta":
+            value = delta.get("text", "")
+            self.text.append(value)
+            if self.on_delta:
+                self.on_delta(Delta("text", value))
+        elif kind == "thinking_delta":
+            value = delta.get("thinking", "")
+            block["thinking"] = block.get("thinking", "") + value
+            self.reasoning.append(value)
+            if self.on_delta:
+                self.on_delta(Delta("reasoning", value))
+        elif kind == "signature_delta":
+            block["signature"] = block.get("signature", "") + delta.get("signature", "")
+        elif kind == "input_json_delta":
+            self.fragments.setdefault(index, []).append(delta.get("partial_json", ""))
+
+    def response(self) -> ModelResponse:
+        if not self.done:
+            raise ProviderError("transport", "stream ended before the response finished")
+        if self.finish == "window":
+            # Input plus this reply filled the model's window: the conversation has to
+            # shrink before the step is asked again; "continue" would hit the same wall.
+            raise ProviderError(
+                "context_window", "the reply stopped at the model's context window limit"
+            )
+        blocks = sorted(self.blocks.items())
+        calls = [
+            ToolCall(
+                id=b.get("id", ""),
+                name=b.get("name", ""),
+                arguments="".join(self.fragments.get(i, [])) or json.dumps(b.get("input") or {}),
+            )
+            for i, b in blocks
+            if b.get("type") == "tool_use"
+        ]
+        thinking = [
+            b
+            for _, b in blocks
+            if b.get("type") in ("thinking", "redacted_thinking")
+            # cut before its signature came: the API would refuse the next request over it
+            and not (self.finish == "length" and b.get("signature") == "")
+        ]
+        message = Message(
+            "assistant",
+            "".join(self.text),
+            tool_calls=calls,
+            reasoning="".join(self.reasoning) or None,
+            extra={"anthropic_thinking": thinking} if thinking else {},
+        )
+        if is_empty(message) and self.finish not in ("length", "content_filter"):
+            raise empty_reply(self.usage)
+        return ModelResponse(message, self.usage, self.finish, self.model)
 
 
 @dataclass(slots=True)
@@ -231,80 +350,8 @@ class AnthropicProvider(StreamProvider):
     async def complete(
         self, request: ModelRequest, on_delta: DeltaCallback | None = None
     ) -> ModelResponse:
-        text: list[str] = []
-        reasoning: list[str] = []
-        blocks: dict[int, dict[str, Any]] = {}
-        fragments: dict[int, list[str]] = {}
-        usage = Usage(requests=1)
-        finish = "other"
-        model: str | None = None
-        done = False
-
-        def feed(event: dict[str, Any]) -> bool:
-            nonlocal finish, model, done
-            kind = event.get("type")
-            if kind == "error":
-                raise stream_error(event.get("error"))
-            if kind == "message_start":
-                msg = event.get("message") or {}
-                model = msg.get("model")
-                u = msg.get("usage") or {}
-                usage.cached_tokens = int(u.get("cache_read_input_tokens") or 0)
-                usage.written_tokens = int(u.get("cache_creation_input_tokens") or 0)
-                hour = (u.get("cache_creation") or {}).get("ephemeral_1h_input_tokens")
-                usage.kept_tokens = int(hour or 0)
-                usage.input_tokens = (
-                    int(u.get("input_tokens") or 0) + usage.cached_tokens + usage.written_tokens
-                )
-            elif kind == "content_block_start":
-                idx = int(event.get("index", 0))
-                blocks[idx] = dict(event.get("content_block") or {})
-                fragments[idx] = []
-                b = blocks[idx]
-                if b.get("type") == "text" and b.get("text"):
-                    text.append(b["text"])
-                if b.get("type") == "thinking" and b.get("thinking"):
-                    reasoning.append(b["thinking"])
-            elif kind == "content_block_delta":
-                idx = int(event.get("index", 0))
-                b = blocks.setdefault(idx, {})
-                d = event.get("delta") or {}
-                typ = d.get("type")
-                if typ == "text_delta":
-                    value = d.get("text", "")
-                    text.append(value)
-                    if on_delta:
-                        on_delta(Delta("text", value))
-                elif typ == "thinking_delta":
-                    value = d.get("thinking", "")
-                    b["thinking"] = b.get("thinking", "") + value
-                    reasoning.append(value)
-                    if on_delta:
-                        on_delta(Delta("reasoning", value))
-                elif typ == "signature_delta":
-                    b["signature"] = b.get("signature", "") + d.get("signature", "")
-                elif typ == "input_json_delta":
-                    fragments.setdefault(idx, []).append(d.get("partial_json", ""))
-            elif kind == "message_delta":
-                raw = (event.get("delta") or {}).get("stop_reason")
-                finish = {
-                    "end_turn": "stop",
-                    "stop_sequence": "stop",
-                    "tool_use": "tool_calls",
-                    "max_tokens": "length",
-                    "refusal": "content_filter",  # stopped by a safeguard: not an answer
-                    "model_context_window_exceeded": "window",
-                }.get(str(raw), "other")
-                usage.output_tokens = int((event.get("usage") or {}).get("output_tokens") or 0)
-            elif kind == "message_stop":
-                done = True
-            return done
-
+        reply = _Reply(on_delta)
         url, headers = self._address()
-
-        def flowing() -> bool:
-            return bool(text) or any(fragments.values())
-
         body = self.build_body(request)
         if "block_binding" in (body.get("thinking") or {}):
             betas = [headers.get("anthropic-beta"), BINDING_BETA]
@@ -313,48 +360,17 @@ class AnthropicProvider(StreamProvider):
                     url,
                     body,
                     {**headers, "anthropic-beta": ",".join(b for b in betas if b)},
-                    feed,
-                    flowing=flowing,
+                    reply.feed,
+                    flowing=reply.flowing,
                 )
             except ProviderError as exc:
                 said = str(exc)
                 if exc.status != 400 or not ("block_binding" in said or BINDING_BETA in said):
                     raise
                 self.binding = False  # a proxy or gateway that does not know the rule
-                await self._stream(url, self.build_body(request), headers, feed, flowing=flowing)
+                await self._stream(
+                    url, self.build_body(request), headers, reply.feed, flowing=reply.flowing
+                )
         else:
-            await self._stream(url, body, headers, feed, flowing=flowing)
-        if not done:
-            raise ProviderError("transport", "stream ended before the response finished")
-        if finish == "window":
-            # Input plus this reply filled the model's window: the conversation has to
-            # shrink before the step is asked again; "continue" would hit the same wall.
-            raise ProviderError(
-                "context_window", "the reply stopped at the model's context window limit"
-            )
-        calls = [
-            ToolCall(
-                id=b.get("id", ""),
-                name=b.get("name", ""),
-                arguments="".join(fragments.get(i, [])) or json.dumps(b.get("input") or {}),
-            )
-            for i, b in sorted(blocks.items())
-            if b.get("type") == "tool_use"
-        ]
-        thinking = [
-            b
-            for _, b in sorted(blocks.items())
-            if b.get("type") in ("thinking", "redacted_thinking")
-            # cut before its signature came: the API would refuse the next request over it
-            and not (finish == "length" and b.get("signature") == "")
-        ]
-        message = Message(
-            "assistant",
-            "".join(text),
-            tool_calls=calls,
-            reasoning="".join(reasoning) or None,
-            extra={"anthropic_thinking": thinking} if thinking else {},
-        )
-        if is_empty(message) and finish not in ("length", "content_filter"):
-            raise empty_reply(usage)
-        return ModelResponse(message, usage, finish, model)
+            await self._stream(url, body, headers, reply.feed, flowing=reply.flowing)
+        return reply.response()

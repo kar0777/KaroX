@@ -218,15 +218,6 @@ class ShellTool:
             cwd = ctx.resolve(str(args["workdir"]))
             if not cwd.is_dir():
                 return ToolResult(f"Error: workdir {cwd} is not a directory.", is_error=True)
-        raw_timeout = args.get("timeout", args.get("timeoutMs", args.get("timeout_ms")))
-        timeout_ms = DEFAULT_TIMEOUT_MS
-        if raw_timeout is not None:
-            try:
-                timeout_ms = int(raw_timeout)
-            except (TypeError, ValueError):
-                timeout_ms = DEFAULT_TIMEOUT_MS
-        timeout_ms = min(max(timeout_ms, 1_000), MAX_TIMEOUT_MS)
-
         danger = check_command(command, shell=self.shell.kind, cwd=cwd, workspace=ctx.workspace)
         if danger is not None:
             approved = await ctx.approve(
@@ -289,13 +280,20 @@ class ShellTool:
         try:
             # A wait never outlasts the run's time limit; the command keeps running as a
             # background job, as on any timeout.
-            waited_s = ctx.wait_cap_s(timeout_ms / 1000)
+            waited_s = ctx.wait_cap_s(_timeout_ms(args) / 1000)
             finished = await run.wait(waited_s)
         except BaseException:  # the run was cancelled: the command must not outlive it
             await run.kill_on_cancel()
             raise
+        return self._answer(run, ctx, None if finished else waited_s, unsaid)
+
+    def _answer(
+        self, run: ProcessRun, ctx: ToolContext, gave_up_s: float | None, unsaid: str
+    ) -> ToolResult:
+        """What the model sees: the output and how it ended. ``gave_up_s``: how long a
+        command that is still running was waited for."""
         text, _complete = run.output_text()
-        if finished:
+        if gave_up_s is None:
             marker = f"[exit code: {run.returncode}]{flood_note(run)}"
             meta: dict[str, Any] = {"exit_code": run.returncode}
             if run.active:  # a process it started (`server &`) still writes to the output
@@ -310,7 +308,7 @@ class ShellTool:
         else:
             job = ctx.jobs.register(run)
             job.read_offset = run.total_bytes
-            waited_ms = int(waited_s * 1000)
+            waited_ms = int(gave_up_s * 1000)
             marker = (
                 f"[still running after {waited_ms} ms; moved to background job "
                 f"{job.id}. "
@@ -323,7 +321,7 @@ class ShellTool:
             spill_dir=ctx.spill_dir,
             name=self.name,
             max_chars=INLINE_CHARS,
-            full_path=log_path,
+            full_path=run.log_path,
             head_ratio=INLINE_HEAD_RATIO,
         )
         if spill is not None:
@@ -333,6 +331,14 @@ class ShellTool:
             meta["not_run"] = "broad test run"
             marker += f"\n{unsaid}"
         return ToolResult(f"{body}{marker}", meta=meta)
+
+
+def _timeout_ms(args: dict[str, Any]) -> int:
+    asked: Any = args.get("timeout", args.get("timeoutMs", args.get("timeout_ms")))
+    try:
+        return min(max(int(asked), 1_000), MAX_TIMEOUT_MS)
+    except (TypeError, ValueError):
+        return DEFAULT_TIMEOUT_MS
 
 
 def _description(shell: ShellInfo) -> str:
