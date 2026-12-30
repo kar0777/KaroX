@@ -44,7 +44,7 @@ class TunnelError(Exception):
 class Tunnel:
     url: str  # https://host[:port], no trailing slash
     public: bool
-    stop: Callable[[], None]
+    stop: Callable[[], str | None]  # what went wrong, or None when the route is gone
     # Re-apply the route if it vanished; returns a line worth logging, or None when the
     # route is in place. Call it from a thread, like stop.
     keep: Callable[[], str | None]
@@ -187,25 +187,33 @@ def open_tailscale(
     lock = threading.Lock()
     stopped = False
 
-    def stop() -> None:
+    def stop() -> str | None:
         """Remove the route only while it is still exactly ours: another program may have
         replaced it meanwhile, and `off` would remove whatever serves the port."""
         nonlocal stopped
         with lock:
             stopped = True
+            left = (
+                f"the Tailscale route {url} may still be there; to remove it: "
+                f"tailscale {kind} --https={port} --set-path={path} off"
+            )
             try:
                 now = _serve_config(exe, run)
             except TunnelError:
-                return
+                return left
             routes = _routes(now, host, port)
             for at, to in sign_in.items():
                 if isinstance(routes, dict) and routes.get(at) == {"Proxy": to}:
                     with contextlib.suppress(TunnelError):
                         run([exe, kind, f"--https={port}", f"--set-path={at}", to, "off"], 30)
             mine = present(now) and (path != "/" or len(routes) == 1)
-            if mine:
-                with contextlib.suppress(TunnelError):
-                    run([exe, kind, f"--https={port}", f"--set-path={path}", target, "off"], 30)
+            if not mine:
+                return None
+            off = [exe, kind, f"--https={port}", f"--set-path={path}", target, "off"]
+            try:
+                return left if run(off, 30)[0] != 0 else None
+            except TunnelError:
+                return left
 
     def keep() -> str | None:
         with lock:

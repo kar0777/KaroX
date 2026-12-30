@@ -31,6 +31,7 @@ from karox6.tools.files import is_generated
 MAX_EVENTS = 4000
 MAX_RUNS = 200
 FIELD_CAP = 2000
+COMMAND_CAP = 20_000  # of a command to be approved: whoever says yes must see what it does
 DIFF_CAP = 40_000
 FINAL_CAP = 50_000
 REPLY_CAP = 100_000  # characters of one tool reply's JSON text, as reply_text prints it
@@ -57,7 +58,7 @@ class PendingApproval:
         return {
             "approval_id": self.approval_id,
             "tool": self.request.tool,
-            "command": _cap(self.request.summary, FIELD_CAP),
+            "command": _middle_cut(self.request.summary, COMMAND_CAP),
             "rule": self.request.rule,
             "reason": self.request.reason,
         }
@@ -484,6 +485,14 @@ def _cap(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
     return text[: limit - 40] + f"... [{len(text) - limit + 40} chars cut]"
+
+
+def _middle_cut(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    half = limit // 2
+    hidden = len(text) - 2 * half
+    return f"{text[:half]}\n[... {hidden} CHARACTERS NOT SHOWN ...]\n{text[-half:]}"
 
 
 def _iso(ts: float | None) -> str | None:

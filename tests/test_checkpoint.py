@@ -120,3 +120,17 @@ def test_without_git_snapshots_switch_off_with_a_reason(project, monkeypatch):
     assert store.snapshot() is None
     assert store.disabled == "git is not installed"
     assert store.snapshot() is None  # stays off: no retry on every turn
+
+
+def test_a_name_with_brackets_is_no_pattern(project):
+    ws, store = project
+    (ws / "[id].ts").write_text("old\n")
+    (ws / "i.ts").write_text("old\n")
+    before = store.snapshot()
+    (ws / "[id].ts").write_text("turn\n")
+    (ws / "i.ts").write_text("turn\n")
+    after = store.snapshot()
+    (ws / "i.ts").write_text("mine\n")
+    assert store.move(after, before, store.snapshot()) == (["[id].ts"], ["i.ts"])
+    assert (ws / "[id].ts").read_text() == "old\n"
+    assert (ws / "i.ts").read_text() == "mine\n"

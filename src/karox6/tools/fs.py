@@ -200,8 +200,6 @@ def _read_file(
             ToolResult(f"Error: {shown} is a binary file ({len(data)} bytes).", is_error=True),
             0,
         )
-    ctx.files.observe(path)
-    ctx.files.record_read(path)
     page = None if codec else _code_page(data)
     content = data[2:].decode(codec) if codec else data.decode(page) if page else _decode(data)
     lines = content.replace("\r\n", "\n").split("\n")
@@ -218,6 +216,8 @@ def _read_file(
             ),
             0,
         )
+    ctx.files.observe(path)  # from here on the model sees the file as it is
+    ctx.files.record_read(path)
     out: list[str] = []
     size = 0
     last = offset - 1

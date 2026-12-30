@@ -94,6 +94,7 @@ class OAuth:
     on_event: Any = None  # callable(str): one line per sign-in step, for the log
     _pending: dict[str, _Pending] = field(default_factory=dict)
     _codes: dict[str, _Code] = field(default_factory=dict)
+    _fetched: dict[str, dict[str, Any]] = field(default_factory=dict)  # by client_id address
     _data: dict[str, Any] = field(default_factory=dict)
     # respond() runs in worker threads (transport: asyncio.to_thread): one request at a
     # time reads and changes the state, so concurrent sign-ins and refreshes lose nothing.
@@ -117,7 +118,14 @@ class OAuth:
         return any(name in path for name in DISCOVERY) and ".well-known" in path
 
     def respond(self, method: str, target: str, headers: dict[str, str], body: bytes) -> Response:
+        found = None
+        asked = parse_qs(urlsplit(target).query).get("client_id", [""])[0]
+        if asked.startswith("https://") and method == "GET" and "/oauth/authorize" in target:
+            # Outside the lock: a slow address of a stranger must not hold up everybody else.
+            found = _fetch_client_metadata(asked)
         with self._lock:
+            if found is not None:
+                self._fetched = {**dict(list(self._fetched.items())[-20:]), asked: found}
             return self._respond(method, target, headers, body)
 
     def _respond(self, method: str, target: str, headers: dict[str, str], body: bytes) -> Response:
@@ -217,9 +225,7 @@ class OAuth:
         known = self._data["clients"].get(client_id)
         if known is not None:
             return dict(known)
-        if client_id.startswith("https://"):
-            return _fetch_client_metadata(client_id)
-        return None
+        return self._fetched.get(client_id)
 
     # -- authorization -------------------------------------------------------------------
 

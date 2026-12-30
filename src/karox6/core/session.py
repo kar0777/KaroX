@@ -1275,7 +1275,7 @@ class Session:
                 return f"Error: a PreToolUse hook blocked this call: {why}", args, []
             emit(ev.Notice(kind="hook", text=f"a PreToolUse hook changed the {tool.name} call"))
         if outcome.ask is not None:
-            call = " ".join(json.dumps(args, ensure_ascii=False).split())[:400]
+            call = json.dumps(args, ensure_ascii=False)
             request = ApprovalRequest(
                 tool=tool.name, summary=f"{tool.name} {call}", rule="hook", reason=outcome.ask
             )

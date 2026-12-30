@@ -74,6 +74,9 @@ class Bridge:
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         child_env = {**os.environ, **(env or {})}
         joined = join_karox_job()
+        with contextlib.suppress(OSError):  # the log names the token and the approval code
+            self.log_path.touch(mode=0o600)
+            self.log_path.chmod(0o600)
         with self.log_path.open("wb") as log:
             windows = sys.platform == "win32"
             self.process = subprocess.Popen(

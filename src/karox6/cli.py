@@ -1401,8 +1401,9 @@ async def _mcp_async(args: argparse.Namespace) -> None:
         if keeper is not None:
             keeper.cancel()
             await asyncio.wait([keeper])
-        if tunnel is not None:  # waits for a keep still running in its thread
-            await asyncio.to_thread(tunnel.stop)
+        # Waits for a keep still running in its thread.
+        if tunnel is not None and (left := await asyncio.to_thread(tunnel.stop)):
+            print(f"karox mcp: {left}", file=sys.stderr, flush=True)
         await backend.shutdown()
         if provider is not None:
             await provider.aclose()

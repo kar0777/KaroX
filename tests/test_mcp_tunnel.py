@@ -458,3 +458,19 @@ def test_the_karox_path_comes_back_after_serve_reset() -> None:
     tunnel = open_tailscale(8765, exe="ts", run=fake)
     fake.serve = {}
     assert "put it back" in (tunnel.keep() or "")
+
+
+def test_a_route_that_could_not_be_removed_is_told() -> None:
+    fake = FakeTailscale()
+    broken: list[str] = []
+
+    def run(argv: list[str], timeout_s: float) -> tuple[int, str]:
+        return (1, "no") if broken and argv[-1] == broken[0] else fake(argv, timeout_s)
+
+    for failing in ("--json", "off"):  # its routes cannot be read; it refuses to remove one
+        broken.clear()
+        tunnel = open_tailscale(8765, exe="ts", run=run)
+        broken.append(failing)
+        assert "may still be there" in str(tunnel.stop())
+    broken.clear()
+    assert open_tailscale(8765, exe="ts", run=fake).stop() is None

@@ -388,6 +388,8 @@ class Baseline:
                 continue
             dest = tree / rel
             with contextlib.suppress(OSError):
+                if not dest.parent.resolve().is_relative_to(tree.resolve()):
+                    continue  # through a link of the original tree, out of the copy
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, dest)
                 total += size

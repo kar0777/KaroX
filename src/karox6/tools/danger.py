@@ -299,6 +299,11 @@ class _Checker:
         self.home = _path(str(home), self.cwd, str(home)) or str(home)
         self.workspace = _path(str(workspace), self.cwd, self.home) or str(workspace)
 
+    def foreign(self, path: str, cwd: str) -> bool:
+        """Neither in the workspace nor in a folder for temporary files."""
+        temps = ["/tmp", "/var/tmp", _path(tempfile.gettempdir(), cwd, self.home) or ""]
+        return not any(t and _within(path, t) for t in (self.workspace, *temps))
+
     def scan(self, text: str, shell: str, cwd: str, depth: int = 0) -> DangerMatch | None:
         if depth > 8:
             return None
@@ -487,10 +492,7 @@ class _Checker:
                 if stripped in {".", "*", "./*", "..", "$PWD", "${PWD}"} or path == self.workspace:
                     return _match("rm.recursive-force-cwd-self", target)
                 # Judge the resolved path, however it was spelled (~/x, $HOME/x, ../x, /x).
-                temps = ["/tmp", "/var/tmp", _path(tempfile.gettempdir(), cwd, self.home) or ""]
-                if not _within(path, self.workspace) and not any(
-                    t and _within(path, t) for t in temps
-                ):
+                if self.foreign(path, cwd):
                     return _match("rm.recursive-force-outside-cwd", target)
         if shell == "pwsh" and name in {"remove-item", "rm", "del", "rd", "rmdir", "ri"}:
             recursive = any(a.lower() in {"-recurse", "-r"} for a in args)
@@ -514,6 +516,8 @@ class _Checker:
                     or path == self.workspace
                 ):
                     return _match("powershell.remove-item-cwd-self", target)
+                if recursive and path and self.foreign(path, cwd):
+                    return _match("powershell.remove-item-outside-cwd", target)
         if (
             shell == "cmd"
             and name in {"rmdir", "rd", "del"}
@@ -527,6 +531,8 @@ class _Checker:
                 path = _path(target, cwd, self.home, shell=shell)
                 if target.lower() == "%userprofile%" or (path and _root(path, self.home)):
                     return _match("cmd.recursive-delete-root-or-home", target)
+                if path and self.foreign(path, cwd):
+                    return _match("cmd.recursive-delete-outside-cwd", target)
         if name == "dd" and any(a.startswith("of=") and _DEVICE.match(a[3:]) for a in args):
             return _match("dd.device-write", "disk device")
         if (

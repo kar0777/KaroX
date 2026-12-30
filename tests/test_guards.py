@@ -689,3 +689,14 @@ def test_progress_guard_counts_new_page_checks_as_progress(tmp_path: Path, name:
     assert notices("h1", [{"action": "js", "code": f"check({i})"} for i in range(15)]) == 0
     same = [{"action": "js", "code": f"check({i % 2})"} for i in range(15)]
     assert notices("h2", same) == 1
+
+
+@needs_git
+def test_a_dirty_file_changed_by_a_command_is_reported(tmp_path: Path) -> None:
+    ws = make_repo(tmp_path)
+    for name in ("app.py", "notes.txt"):
+        (ws / name).write_text("dirty before\n", encoding="utf-8")
+    tracker = FileTracker(ws)
+    assert tracker.changed_files() == []
+    (ws / "app.py").write_text("and changed by a shell command\n", encoding="utf-8")
+    assert tracker.changed_files() == ["app.py"]

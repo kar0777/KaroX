@@ -3,6 +3,8 @@ import base64
 import hashlib
 import json
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
@@ -288,7 +290,6 @@ def test_sign_in_under_a_shared_path(tmp_path):
 
 
 def test_parallel_registrations_are_all_kept(tmp_path):
-    from concurrent.futures import ThreadPoolExecutor
 
     oauth = OAuth(tmp_path / "oauth.json")
     body = json.dumps({"redirect_uris": [REDIRECT]}).encode()
@@ -343,3 +344,43 @@ def test_an_ipv6_loopback_host_is_http(tmp_path):
     for host in ("[::1]:8765", "[::1]", "127.0.0.1:8765", "localhost"):
         assert oauth.base_url({"host": host}) == f"http://{host}"
     assert oauth.base_url({"host": "box.ts.net:8443"}) == "https://box.ts.net:8443"
+
+
+def test_a_slow_client_address_does_not_hold_up_the_others(tmp_path, monkeypatch):
+    from karox6.mcp import oauth as mod
+
+    asked, go = threading.Event(), threading.Event()
+
+    def slow(_url):
+        asked.set()
+        go.wait(20)
+
+    monkeypatch.setattr(mod, "_fetch_client_metadata", slow)
+    oauth = OAuth(tmp_path / "oauth.json")
+    host = {"host": "localhost"}
+    target = "/oauth/authorize?client_id=https%3A%2F%2Fslow.example%2Fc.json"
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(oauth.respond, "GET", target, host, b"")
+        assert asked.wait(20)
+        try:
+            body = json.dumps({"redirect_uris": [REDIRECT]}).encode()
+            second = pool.submit(oauth.respond, "POST", "/oauth/register", host, body)
+            second.result(5)
+            assert not first.done()
+        finally:
+            go.set()
+
+
+def test_a_long_command_to_be_approved_shows_its_end():
+    from karox6.mcp.runs import PendingApproval
+    from karox6.tools.base import ApprovalRequest
+
+    def shown(command):
+        ask = ApprovalRequest(tool="bash", summary=command, rule="r", reason="why")
+        return PendingApproval("1", ask, None).view()["command"]
+
+    command = "echo " + "x" * 3000 + "; rm -rf ~"
+    assert shown(command) == command
+    cut = shown("echo " + "x" * 90_000 + "; rm -rf ~")
+    assert cut.endswith("; rm -rf ~")
+    assert "CHARACTERS NOT SHOWN" in cut

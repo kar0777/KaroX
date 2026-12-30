@@ -68,6 +68,15 @@
 - A repository whose `AGENTS.md` is a link to a private file of your computer no longer has that file sent to the model; links to other `.md` files still work. `grep` without ripgrep no longer follows links out of the folder it searches.
 - `grep` with `context` in a log of gigabytes no longer reads the whole file into memory. `edit`, `write` and `apply_patch` refuse a named pipe instead of waiting for ever.
 - Ctrl+C while the rules of a folder are read no longer loses the results of calls that had run.
+- `/undo` of a file named like a pattern (`[id].ts`) also restored other files it matches (`i.ts`).
+- `apply_patch` that deletes or moves a symbolic link acts on the link; it deleted the file the link points to.
+- `read` with an offset past the end of a file no longer counts as having read it, so `write` cannot replace changes nobody saw.
+- `karox update` that is stopped or takes too long puts `karox.exe` back (Windows), and its clean-up leaves the `.old` files of other programs alone.
+- A command that cleans up after the tests (`mv a a.bak; pytest; mv a.bak a`) is no longer stopped in the middle for running all tests again.
+- A file that had changes before the run and is changed again by a shell command is in the list of changed files.
+- `Remove-Item -Recurse` and `cmd /c rd /s` outside the project ask first, as `rm -rf` does.
+- The question before a dangerous command shows the whole command, also through the MCP bridge (it was cut at 2,000 characters, so its end could hide).
+- `/bridge stop` and `karox mcp` say so when the public address could not be taken down. The bridge's log can be read only by you (Linux, macOS), and a slow address of one client no longer holds up the sign-in of others.
 
 ## [6.0.0b10] - 2026-12-27
 

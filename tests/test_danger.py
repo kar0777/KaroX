@@ -194,6 +194,9 @@ def test_safe(command: str) -> None:
             for cmd in ("Remove-Item", "rm", "del", "rd", "rmdir", "ri")
             for target in ("C:/", "$HOME", "~", "$env:USERPROFILE", "C:/Windows", "C:/Users")
         ],
+        ("Remove-Item ../other -Recurse -Force", "powershell.remove-item-outside-cwd"),
+        ("rm -r -fo C:/work/data", "powershell.remove-item-outside-cwd"),
+        ('cmd /c "rd /s /q C:\\work\\data"', "cmd.recursive-delete-outside-cwd"),
         ("Remove-Item .git", "powershell.remove-item-git-metadata"),
         ("Remove-Item ./x/.git -Force", "powershell.remove-item-git-metadata"),
         *[

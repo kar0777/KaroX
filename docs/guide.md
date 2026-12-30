@@ -409,7 +409,8 @@ environment variable: write `"${CLAUDE_PLUGIN_ROOT}/check.py"` in quotes. Off wi
 `127.0.0.1` with a bearer token. Clients get seven tools: `karox_run` (start a task;
 idempotent with `request_id`), `karox_status` (long-poll with `wait_seconds`; a short
 one-line-per-action `log`), `karox_approve`, `karox_cancel`, `karox_diff`, `karox_files`,
-`karox_runs`. Runs stay inside `--root` unless `--any-cwd` is given.
+`karox_runs`. Runs start inside `--root` unless `--any-cwd` is given (their commands and file tools can
+reach the rest of the computer, as in the terminal).
 
 Example for a client that starts servers itself (Claude Desktop, Cursor and similar):
 

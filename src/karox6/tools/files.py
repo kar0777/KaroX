@@ -28,6 +28,7 @@ class FileTracker:
     _read: set[str] = field(default_factory=set)
     _written: set[str] = field(default_factory=set)
     _git_baseline: set[str] | None = None
+    _dirty: dict[str, tuple[int, int] | None] = field(default_factory=dict)
     _in_git: bool = False
     start_head: str | None = None
     _repo: Path = field(init=False)
@@ -38,6 +39,7 @@ class FileTracker:
         if status is not None:
             self._in_git = True
             self._git_baseline, self.start_head = status
+            self._dirty = {rel: self._state(rel) for rel in self._git_baseline}
 
     @property
     def git_base(self) -> str | None:
@@ -107,8 +109,12 @@ class FileTracker:
             now, head = status
             baseline = self._git_baseline or set()
             out |= now - baseline
-            # A file that was already dirty and was written by a tool also counts.
-            out |= {p for p in now & baseline if self._was_written(p)}
+            # A file that was already dirty and was changed again also counts.
+            out |= {
+                p
+                for p in now & baseline
+                if self._was_written(p) or self._state(p) != self._dirty.get(p)
+            }
             if self._in_git and head != self.start_head:
                 out |= self._ours(_git_committed(self.workspace, self.start_head, head))
         for raw in self._written:
@@ -118,6 +124,13 @@ class FileTracker:
             except ValueError:
                 out.add(path.as_posix())
         return sorted(p for p in out if not is_ignored(p, self.ignore))
+
+    def _state(self, rel: str) -> tuple[int, int] | None:
+        try:
+            st = (self.workspace / rel).stat()
+        except (OSError, ValueError):
+            return None
+        return st.st_mtime_ns, st.st_size
 
     def _git_status(self) -> tuple[set[str], str | None] | None:
         """``(dirty paths, HEAD)`` (None before the first commit), or None outside a git

@@ -173,11 +173,14 @@ def _seek(lines: list[str], wanted: list[str], start: int, eof: bool = False) ->
     return None
 
 
-def _resolve(root: Path, name: str) -> tuple[Path, str]:
+def _resolve(root: Path, name: str, *, itself: bool = False) -> tuple[Path, str]:
+    """``itself``: the entry of that name, not the file a link there points to."""
     path = Path(name)
     if ".." in path.parts:
         raise PatchError(f"Path escapes root: {name}")
     resolved = (root / path).resolve()
+    if itself and (root / path).is_symlink():
+        resolved = (root / path).parent.resolve() / path.name
     try:
         relative = resolved.relative_to(root)
     except ValueError as exc:
@@ -261,7 +264,8 @@ def apply_patch(patch_text: str, root: Path) -> PatchResult:
         return state[path]
 
     for op in operations:
-        path, name = _resolve(root, op.path)
+        gone = op.kind == "delete" or op.destination is not None
+        path, name = _resolve(root, op.path, itself=gone)
         existing = get(path, name)
         if op.kind == "add":
             if existing is not None:

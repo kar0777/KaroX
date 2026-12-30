@@ -353,7 +353,11 @@ def _install(python: str, wheel: Path, requires: list[str]) -> None:
                 "installing the dependencies failed (KaroX itself was not changed):\n" + _tail(proc)
             )
     moved = _move_launchers(python, wheel)
-    proc = _run([*pip, "--force-reinstall", "--no-deps", str(wheel)], timeout=900)
+    try:
+        proc = _run([*pip, "--force-reinstall", "--no-deps", str(wheel)], timeout=900)
+    except BaseException:  # it took too long, or the user stopped it
+        _restore_launchers(moved)
+        raise
     if proc.returncode != 0:
         _restore_launchers(moved)
         raise UpdateError(
@@ -426,9 +430,10 @@ def _cleanup_old_launchers(python: str | None = None) -> None:
     if sys.platform != "win32":
         return
     with contextlib.suppress(OSError):
-        for old in _scripts_dir(python or sys.executable).glob("*.exe.*.old"):
-            with contextlib.suppress(OSError):
-                old.unlink()
+        for old in _scripts_dir(python or sys.executable).glob("karox*.exe.*.old"):
+            if re.fullmatch(r"karox6?\.exe\.\d+-\d+\.old", old.name):
+                with contextlib.suppress(OSError):
+                    old.unlink()
 
 
 # -- background check ----------------------------------------------------------------------

@@ -356,6 +356,8 @@ def test_what_stands_before_the_broad_tests_runs(ctx, repo, gate):  # noqa: F811
     gate.insists = False
     gate.answered.clear()
     assert gate.stop("touch y; pytest tests; sed -i s/a/b/ lib.py", ctx, repo) is None
+    # and what the first part moved away has to come back
+    assert gate.stop("mv a a.bak; pytest tests; mv a.bak a", ctx, repo) is None
     # directories only: nothing is left to run
     gate.insists = False
     gate.answered.clear()

@@ -360,8 +360,9 @@ JSON на stdin (`tool_name`, `tool_input`, `tool_response`, `prompt`, `last_ass
 `127.0.0.1` с bearer-токеном. Клиент получает семь инструментов: `karox_run` (запустить
 задачу; с `request_id` повтор не запустит её второй раз), `karox_status` (long-poll через
 `wait_seconds`; короткий `log` — по строке на действие), `karox_approve`, `karox_cancel`,
-`karox_diff`, `karox_files`, `karox_runs`. Задачи выполняются внутри `--root`, если не
-указан `--any-cwd`.
+`karox_diff`, `karox_files`, `karox_runs`. Задачи запускаются внутри `--root`, если не
+указан `--any-cwd` (их команды и файловые инструменты видят и остальной компьютер, как в
+терминале).
 
 Пример для клиента, который сам запускает серверы (Claude Desktop, Cursor и подобные):
 

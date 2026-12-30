@@ -629,3 +629,14 @@ def test_a_named_pipe_is_not_waited_for(ctx):
         call(ApplyPatchTool(), ctx, patch=patch),
     ]
     assert all(r.is_error and "regular file" in r.content for r in results)
+
+
+def test_a_read_past_the_end_is_no_read(ctx):
+    path = ctx.workspace / "file"
+    path.write_text("one\n")
+    read(ctx)
+    path.write_text("one\nmine\n")
+    assert read(ctx, offset=50).is_error
+    result = call(WriteTool(), ctx, file_path="file", content="stale\n")
+    assert "changed on disk" in result.content
+    assert path.read_text() == "one\nmine\n"

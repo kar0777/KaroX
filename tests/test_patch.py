@@ -177,3 +177,22 @@ def test_lines_outside_the_change_keep_their_endings(tmp_path: Path) -> None:
     (tmp_path / "a").write_bytes(b"one\r\ntwo\nthree\r\nfour")
     apply_patch(patch("*** Update File: a\n one\n-two\n+2\n+2b\n three\n four\n+five"), tmp_path)
     assert (tmp_path / "a").read_bytes() == b"one\r\n2\n2b\nthree\r\nfour\r\nfive"
+
+
+def test_deleting_or_moving_a_link_leaves_its_target(tmp_path: Path) -> None:
+    (tmp_path / "real.txt").write_text("a\n")
+    try:
+        for name in ("one.txt", "two.txt", "three.txt"):
+            (tmp_path / name).symlink_to("real.txt")
+    except OSError:
+        pytest.skip("symlinks need privileges here")
+    body = (
+        "*** Delete File: one.txt\n"
+        "*** Update File: two.txt\n*** Move to: moved.txt\n@@\n-a\n+b\n"
+        "*** Update File: three.txt\n@@\n-a\n+c"
+    )
+    apply_patch(patch(body), tmp_path)
+    assert not (tmp_path / "one.txt").is_symlink()
+    assert not (tmp_path / "two.txt").is_symlink()
+    assert (tmp_path / "moved.txt").read_text() == "b\n"
+    assert (tmp_path / "real.txt").read_text() == "c\n"  # an edit goes through the link

@@ -568,3 +568,31 @@ def test_an_abort_before_the_worker_starts_still_stops_it(tmp_path: Path) -> Non
     with pytest.raises(update.UpdateError) as failed:
         update.run_update(source, lines.append, armed=True, workdir=tmp_path)
     assert "stopped" not in str(failed.value)
+
+
+def test_launchers_come_back_when_the_install_is_stopped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    exe, old = tmp_path / "karox.exe", tmp_path / "karox.exe.1-2.old"
+    old.write_bytes(b"good")
+    monkeypatch.setattr(update, "_installer", lambda _python: ([], ["pip"]))
+    monkeypatch.setattr(update, "_move_launchers", lambda *_: {exe: old})
+
+    def slow(*_args: object, **_kwargs: object) -> None:
+        raise update.UpdateError("took too long")
+
+    monkeypatch.setattr(update, "_run", slow)
+    with pytest.raises(update.UpdateError):
+        update._install("python", tmp_path / "x.whl", [])
+    assert exe.read_bytes() == b"good"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="launchers are moved only on Windows")
+def test_cleaning_up_leaves_other_programs_alone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(update, "_scripts_dir", lambda _python: tmp_path)
+    for name in ("karox.exe.12-34.old", "karox6.exe.1-2.old", "other.exe.backup.old"):
+        (tmp_path / name).touch()
+    update._cleanup_old_launchers("python")
+    assert [p.name for p in tmp_path.iterdir()] == ["other.exe.backup.old"]
