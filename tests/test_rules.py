@@ -51,7 +51,7 @@ def test_every_folder_from_the_root_to_the_workspace_counts(tmp_path):
 
 def test_imports_of_a_claude_file_are_read_inside_the_project(tmp_path):
     root = tmp_path / "repo"
-    put(tmp_path / "secret.md", "private")
+    put(tmp_path / "secret.md", "not for the model")
     put(root / "docs" / "style.md", "style rule\n@more.md")
     put(root / "docs" / "more.md", "more rule\n@style.md")
     put(root / "CLAUDE.md", "See @docs/style.md.\n`@docs/code.md`\n@../secret.md mail a@b.c")
@@ -59,7 +59,7 @@ def test_imports_of_a_claude_file_are_read_inside_the_project(tmp_path):
     text = project_instructions(root, root)
     assert text.count("style rule") == 1
     assert text.count("more rule") == 1
-    assert "private" not in text
+    assert "not for the model" not in text
     assert "only an example" not in text
 
 
