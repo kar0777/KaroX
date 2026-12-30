@@ -1786,34 +1786,9 @@ class ChatApp:
             else:
                 self.write(mcp_report(self.mcp, self.paint, self.glyph, arg))
         elif name == "/sessions":
-            from karox6.core.store import recent_sessions
-
-            rows = recent_sessions(self.config.home, workspace=self.config.workspace)
-            if not rows:
-                self.write("no saved sessions\n")
-            for session_id, title in rows:
-                mark = "*" if session_id == self.session.session_id else " "
-                # A title is the start of a saved message: none of its control
-                # sequences may reach the terminal.
-                self.write(f"{mark} {session_id}  {self.paint('dim', _plain_text(title))}\n")
+            self._list_sessions()
         elif name == "/resume":
-            from karox6.core.store import resume_kwargs
-
-            try:
-                kwargs = resume_kwargs(
-                    self.config.home,
-                    arg or "last",
-                    exclude=self.session.session_id,
-                    workspace=self.config.workspace,
-                )
-            except (ValueError, FileNotFoundError) as exc:
-                self.write(self.paint("red", str(exc)) + "\n")
-            else:
-                self.session = self._new_session(**kwargs)
-                self._forget_turns()
-                count = len(self.session.messages)
-                self.replay_history()
-                self.write(f"resumed {self.session.session_id} ({count} messages)\n")
+            self._resume(arg)
         elif name == "/approve":
             if arg in APPROVAL_MODES:
                 self.approval_mode = arg
@@ -1833,47 +1808,84 @@ class ChatApp:
         elif name == "/update":
             await self._update(arg.lower())
         elif name == "/effort":
-            if arg:
-                try:
-                    effort, note = resolve_effort(
-                        arg,
-                        self.config.provider_name,
-                        self.config.model,
-                        self.config.model_efforts,
-                        self._effort_url(),
-                    )
-                except ValueError as exc:
-                    self.write(self.paint("yellow", str(exc)) + "\n")
-                else:
-                    # The session reads the config at its next request.
-                    self.config.reasoning_effort = effort
-                    self.config.effort_chosen = True
-                    if note:
-                        self.write(note + "\n")
-                    self._show_effort()
-            else:
-                self._show_effort()
+            self._set_effort(arg)
         elif name == "/reasoning":
-            low = arg.lower()
-            if low in ("on", "show", "true", "1"):
-                self.show_reasoning = True
-            elif low in ("off", "hide", "false", "0"):
-                self.show_reasoning = False
-            else:
-                self.show_reasoning = not self.show_reasoning
-            self.write(f"reasoning {'shown' if self.show_reasoning else 'hidden'}\n")
+            self._set_reasoning(arg.lower())
         elif (skill := self._skill_named(name[1:])) is not None:
             from karox6.skills import expand
 
             await self._ensure_session()
             await self.turn(expand(skill, arg), label=line.strip())
         else:
-            known = [spec.name for spec in COMMANDS] + list(_COMMAND_ALIASES)
-            known += [f"/{s.name}" for s in self._all_skills()]
-            near = closest_command(name, known)
-            meant = f"did you mean {self.paint('cyan', near)}? " if near else ""
-            self.write(f"unknown command {name}; {meant}/help lists commands\n")
+            self._unknown_command(name)
         return None
+
+    def _list_sessions(self) -> None:
+        from karox6.core.store import recent_sessions
+
+        rows = recent_sessions(self.config.home, workspace=self.config.workspace)
+        if not rows:
+            self.write("no saved sessions\n")
+        for session_id, title in rows:
+            mark = "*" if session_id == self.session.session_id else " "
+            # A title is the start of a saved message: none of its control
+            # sequences may reach the terminal.
+            self.write(f"{mark} {session_id}  {self.paint('dim', _plain_text(title))}\n")
+
+    def _resume(self, arg: str) -> None:
+        from karox6.core.store import resume_kwargs
+
+        try:
+            kwargs = resume_kwargs(
+                self.config.home,
+                arg or "last",
+                exclude=self.session.session_id,
+                workspace=self.config.workspace,
+            )
+        except (ValueError, FileNotFoundError) as exc:
+            self.write(self.paint("red", str(exc)) + "\n")
+        else:
+            self.session = self._new_session(**kwargs)
+            self._forget_turns()
+            count = len(self.session.messages)
+            self.replay_history()
+            self.write(f"resumed {self.session.session_id} ({count} messages)\n")
+
+    def _set_effort(self, arg: str) -> None:
+        if arg:
+            try:
+                effort, note = resolve_effort(
+                    arg,
+                    self.config.provider_name,
+                    self.config.model,
+                    self.config.model_efforts,
+                    self._effort_url(),
+                )
+            except ValueError as exc:
+                self.write(self.paint("yellow", str(exc)) + "\n")
+                return
+            # The session reads the config at its next request.
+            self.config.reasoning_effort = effort
+            self.config.effort_chosen = True
+            if note:
+                self.write(note + "\n")
+        self._show_effort()
+
+    def _set_reasoning(self, arg: str) -> None:
+        if arg in ("on", "show", "true", "1"):
+            self.show_reasoning = True
+        elif arg in ("off", "hide", "false", "0"):
+            self.show_reasoning = False
+        else:
+            self.show_reasoning = not self.show_reasoning
+        self.write(f"reasoning {'shown' if self.show_reasoning else 'hidden'}\n")
+
+    def _unknown_command(self, name: str) -> None:
+        known = [spec.name for spec in COMMANDS] + list(_COMMAND_ALIASES)
+        known += [f"/{s.name}" for s in self._all_skills()]
+        near = closest_command(name, known)
+        meant = f"did you mean {self.paint('cyan', near)}? " if near else ""
+        self.write(f"unknown command {name}; {meant}/help lists commands\n")
 
     def _effort_url(self) -> str | None:
         return getattr(self.provider, "base_url", None) or getattr(self, "effort_base_url", None)
