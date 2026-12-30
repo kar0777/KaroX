@@ -2994,3 +2994,5 @@ Asked for: a leap that costs nothing. Looked at first: what KaroX loses in long 
 - The runner of the full suite collected only 1,919 tests when PYTHONPATH was not set; it now refuses to start below 2,000.
 - `start1` result: NOT useful. 31 pairs, price 1.08 (needed 0.80). The model opens the right file with its first call instead of the third, but the money goes into understanding the code. The file search and the list of
   missing tools are taken out again (tag `head-start-tried`). What stays is `core/memory.py` (`--memory`, off): the last five sessions in the project; not proven either way. It sends the first line of earlier tasks to the model.
+- Project memory, ceiling checked on old sessions ($0): 163 sessions with up to five earlier ones in the same repository had seen 8 % of the lines they read before the first change; in 37 real sessions of one developer it was
+  28 %. That part of a session is 17 % of its price, so even a perfect memory saves about 5 % at most. It is no lever for the price; no run was started. `--memory` stays off.
