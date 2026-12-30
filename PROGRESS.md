@@ -2953,7 +2953,12 @@ Asked for: a leap that costs nothing. Looked at first: what KaroX loses in long 
   lists). The session also repairs a refusal it does not know (`_tool_refused`). In the situations b10 ends with HTTP 400, dev21 goes on. Not tried with real public servers.
 - `/mcp login SERVER` (`mcp/signin.py`): sign-in to remote MCP servers. The descriptions of 13 of 14 public servers were read correctly (the 14th asks for no sign-in); a whole sign-in at a public server was not tried.
 - Damaged session files (cut lines, lost lines, zero bytes): 4,000 random ones load, and what loads is a history an API takes.
-- Two independent reviews by another model (Codex, read-only, about five minutes each) of the night's changes, of the remote access and of the daily chat: about 25 real faults, repaired with a test each that fails on the
-  old code (17a4db1, 6a06d7c). Worth doing before every release. Left as they are: `/undo` also takes back edits the user made during the turn (the files are listed, `/redo` returns them); an OAuth grant holds for every
-  folder served from the same home; two conversations of one connector share the record of what was read; a helper file git does not know that is missing from the baseline can count as "shows the change".
+- Five independent reviews by another model (Codex, read-only, four to six minutes each): the night's changes, remote access and the daily chat, the model APIs, the browser and the interface, and at last the repairs themselves
+  (14 remarks, most of them right: repairs need a review too). About 50 real faults, repaired with tests that fail on the old code (17a4db1, 6a06d7c, 8b77361, 7944653). Worth doing before every release.
+  Left as they are, all rare: `/undo` also takes back edits the user made during the turn (the files are listed, `/redo` returns them); an OAuth grant holds for every folder served from the same home; two conversations of one
+  connector share the record of what was read; an unknown helper file missing from the baseline can count as "shows the change"; subagents started at once each get the whole rest of `--max-cost`; a dangerous command of a subagent
+  is refused, never asked about; `--replay-reasoning none` keeps the signed thinking of Claude and Responses; without ripgrep a line is searched in its first 5,000 characters; a file served by an untrusted local page can read
+  other local files while a screenshot is taken; a desktop button that changes its label between look and click by ref is judged by the old label; on Windows a process left by a shell that has ended cannot be stopped by `job_kill`.
+- Random games with the interface found a click on suggestions that had just closed: prompt_toolkit raised, and the chat stopped at "Press ENTER to continue". Repaired; 960 games afterwards are clean.
+- Corrected: the Linux suite noted as passed on 17a4db1 had one failing test (a wrong import in the test itself, which only runs where named pipes exist). "ok" in that log only says that the packages are there.
 - Looked at and not built: see D-032.
