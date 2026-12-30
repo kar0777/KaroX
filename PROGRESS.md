@@ -3007,3 +3007,9 @@ Asked for: a leap that costs nothing. Looked at first: what KaroX loses in long 
 - Candidate: a tool result over 6-10 KB is sent whole twice, then as a short excerpt with the path of the full text (SoL-Pi's ObservationPack). Replayed with the cache rewrite counted and 20-50 % fetched again
   (`D:\early\mem\pack.py`, `pack2.py`): GLM 0.79-0.92, DeepSeek 0.94-0.96 (20 % fetched), Haiku 1.00-1.02, Sonnet 1.22 and more. So only behind a check that it pays at this model's prices. Not built, not tested live.
 - On a user's machine `browser`, `page_screenshot` and `desktop` add about 8,600 characters to every request; 1-2 % of the bench sessions used the first two.
+
+## 2026-12-30, evening: two ideas from the survey built (branch `cleanup`, not pushed)
+- `context/fold.py` (`--fold`, off): a tool result over 6,000 characters becomes an excerpt after two requests, where the reread it saves is worth more than caching the text behind it again. Never with Claude: its thinking is tied to the
+  unchanged history. Free A/B on GLM running: bench `data/prereg/fold1.md`, run 52743057649, `data/fold1_eval.py`.
+- `browser`, `page_screenshot`, `desktop` are one sentence each until called without arguments (about 2,000 tokens less in every request); in an empty folder or one with a page on top the first two stay whole. Not yet tried on a live model.
+- Full suite: 2,581 tests, 0 failures, 13 skipped. An earlier pass failed two real-Chrome tests while the PC was short of memory; they pass alone.
