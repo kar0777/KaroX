@@ -309,7 +309,7 @@ def test_a_part_of_the_page_is_shown_enlarged(monkeypatch, tmp_path):
         assert "`region` is" in result.content
 
 
-def test_one_browser_takes_the_dark_the_narrow_and_the_whole_page(monkeypatch, tmp_path):
+def test_the_page_is_shown_in_the_theme_asked_for(monkeypatch, tmp_path):
     monkeypatch.delenv("KAROX_BROWSER", raising=False)
     found = browser.find_browser()
     if found is None:
@@ -321,18 +321,6 @@ def test_one_browser_takes_the_dark_the_narrow_and_the_whole_page(monkeypatch, t
         encoding="utf-8",
     )
     tool = browser.PageScreenshotTool(found)
-    shots = [
-        browser.Shot(800, 600, whole=True),
-        browser.Shot(800, 600, dark=True),
-        browser.Shot(375, 700, whole=True),
-    ]
-    pictures, broken = asyncio.run(tool.views(tmp_path / "p.html", shots, 100))
-    assert not broken
-    sizes = [(int.from_bytes(p[16:20], "big"), int.from_bytes(p[20:24], "big")) for p in pictures]
-    assert sizes == [(800, 1500), (800, 600), (375, 1500)]
-    (tmp_path / "bad.html").write_text("<p>x</p><script>go(); let go = 1</script>")
-    pictures, broken = asyncio.run(tool.views(tmp_path / "bad.html", shots[1:2], 100))
-    assert (len(pictures), broken) == (1, True)
     result = asyncio.run(tool.run({"target": "p.html", "dark": True}, _ctx(tmp_path)))
     assert "system set to dark" in result.content
     assert "- true" in result.content
@@ -422,11 +410,11 @@ def test_a_file_address_is_a_page_too(monkeypatch, tmp_path):
     tool = browser.PageScreenshotTool("unused")
     asked: list[str] = []
 
-    async def shots(_browser, url, _shots, _wait):
+    async def shot(_browser, url, _shot, _wait):
         asked.append(url)
         return 0, "", [(b"png", (1280, 800))]
 
-    monkeypatch.setattr(browser, "_shots", shots)
+    monkeypatch.setattr(browser, "_shot", shot)
     for target in (page.as_uri() + "?a=1#b", "my page.html?a=1#b"):
         result = asyncio.run(tool.run({"target": target}, _ctx(tmp_path)))
         assert not result.is_error, result.content

@@ -136,13 +136,11 @@ def console_lines(log: str) -> list[str]:
 
 @dataclass(frozen=True)
 class Shot:
-    """One picture: the viewport, the system's theme, and whether the picture goes on
-    below the viewport to the end of the page (at most MAX_SIDE)."""
+    """One picture: the viewport, the system's theme and the part of the page."""
 
     width: int
     height: int
     dark: bool = False
-    whole: bool = False
     region: tuple[float, float, float, float] | None = None  # x, y, width, height, enlarged
 
 
@@ -287,7 +285,7 @@ class PageScreenshotTool:
     async def _shoot(self, url: str, shown: str, shot: Shot, wait: int) -> ToolResult:
         width, height = shot.width, shot.height
         async with self._lock_():  # one browser at a time: a few hundred MB each
-            code, log, taken = await _shots(self.browser, url, [shot], wait)
+            code, log, taken = await _shot(self.browser, url, shot, wait)
         if code is None:
             return ToolResult(
                 f"Error: the browser did not finish within {TIME_LIMIT_S:.0f}s (stopped). "
@@ -369,11 +367,11 @@ def _clamp(value: Any, default: int, low: int, high: int) -> int:
     return max(low, min(high, int(value)))
 
 
-async def _shots(
-    browser: str, url: str, shots: list[Shot], wait: int
+async def _shot(
+    browser: str, url: str, shot: Shot, wait: int
 ) -> tuple[int | None, str, list[tuple[bytes, tuple[int, int]]]]:
-    """Run the browser once for all shots: its exit code (None: the time limit), its log
-    and the pictures with the width and height of the whole page."""
+    """Run the browser: its exit code (None: the time limit), its log and the picture
+    with the width and height of the whole page (nothing when none was taken)."""
     taken: list[tuple[bytes, tuple[int, int]]] = []
     folder = Path(tempfile.mkdtemp(prefix="karox-shot-"))
     try:
@@ -393,13 +391,13 @@ async def _shots(
             "--js-flags=--max-old-space-size=1024",  # a runaway page cannot eat the RAM
             "--enable-logging=stderr",
             "--v=0",
-            f"--window-size={shots[0].width},{shots[0].height}",
+            f"--window-size={shot.width},{shot.height}",
             "--remote-debugging-port=0",
         ]
         if url.startswith("file:"):
             argv.append("--allow-file-access-from-files")  # its own local ES modules
         argv.append("about:blank")
-        code, log = await _run(argv, folder, lambda: _capture(folder, url, shots, wait, taken))
+        code, log = await _run(argv, folder, lambda: _capture(folder, url, shot, wait, taken))
     finally:
         await asyncio.to_thread(_remove, folder)
     return code, log, taken
@@ -431,11 +429,11 @@ async def _page_size(send: Callable[..., Awaitable[dict[str, Any]]]) -> tuple[in
 async def _capture(
     folder: Path,
     url: str,
-    shots: list[Shot],
+    shot: Shot,
     wait: int,
     taken: list[tuple[bytes, tuple[int, int]]],
 ) -> None:
-    """For each shot open ``url`` in a viewport of exactly the asked size, let it run
+    """Open ``url`` in a viewport of exactly the asked size, let it run
     ``wait`` ms after it has loaded and put the picture into ``taken`` with the width and
     height of the whole page (0: not known).
 
@@ -471,40 +469,37 @@ async def _capture(
 
         await send("Page.enable")
 
-        async def view(width: int, height: int) -> None:
-            size = {"width": width, "height": height, "deviceScaleFactor": 1, "mobile": False}
-            await send("Emulation.setDeviceMetricsOverride", **size)
-
         async def run_for(seconds: float) -> None:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(loaded.wait(), seconds)
 
-        for shot in shots:
-            theme = {"name": "prefers-color-scheme", "value": "dark" if shot.dark else "light"}
-            await send("Emulation.setEmulatedMedia", features=[theme])
-            await view(shot.width, shot.height)
+        theme = {"name": "prefers-color-scheme", "value": "dark" if shot.dark else "light"}
+        await send("Emulation.setEmulatedMedia", features=[theme])
+        await send(
+            "Emulation.setDeviceMetricsOverride",
+            width=shot.width,
+            height=shot.height,
+            deviceScaleFactor=1,
+            mobile=False,
+        )
+        loaded.clear()
+        opened = await send("Page.navigate", url=url)
+        if opened.get("errorText"):
+            raise CDPError(f"cannot open the page: {opened['errorText']}")
+        await run_for(LOAD_LIMIT_S)  # still loading after that: show what there is
+        end = time.monotonic() + LOAD_LIMIT_S
+        while loaded.is_set() and time.monotonic() < end:  # a reload: wait anew
             loaded.clear()
-            opened = await send("Page.navigate", url=url)
-            if opened.get("errorText"):
-                raise CDPError(f"cannot open the page: {opened['errorText']}")
-            await run_for(LOAD_LIMIT_S)  # still loading after that: show what there is
-            end = time.monotonic() + LOAD_LIMIT_S
-            while loaded.is_set() and time.monotonic() < end:  # a reload: wait anew
-                loaded.clear()
-                await run_for(wait / 1000)
-            size = await _page_size(send)
-            height = size[1]
-            if shot.whole and height > shot.height:
-                await view(shot.width, min(height, MAX_SIDE))
-                await run_for(0.3)  # the page lays itself out in the new window
-            options: dict[str, Any] = {"format": "png"}
-            if shot.region:
-                names = ("x", "y", "width", "height")
-                clip = dict(zip(names, shot.region, strict=True))
-                options["clip"] = {**clip, "scale": _scale(shot.region)}
-                options["captureBeyondViewport"] = True
-            picture = await send("Page.captureScreenshot", **options)
-            taken.append((base64.b64decode(picture["data"]), size))
+            await run_for(wait / 1000)
+        size = await _page_size(send)
+        options: dict[str, Any] = {"format": "png"}
+        if shot.region:
+            names = ("x", "y", "width", "height")
+            clip = dict(zip(names, shot.region, strict=True))
+            options["clip"] = {**clip, "scale": _scale(shot.region)}
+            options["captureBeyondViewport"] = True
+        picture = await send("Page.captureScreenshot", **options)
+        taken.append((base64.b64decode(picture["data"]), size))
         with contextlib.suppress(CDPError):
             await cdp.send("Browser.close", timeout=5.0)
     finally:
