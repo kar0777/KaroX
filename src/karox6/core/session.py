@@ -59,6 +59,7 @@ from karox6.core.prompt import (
     with_page_tests,
     without_moment,
 )
+from karox6.core.relevant import relevant_files
 from karox6.core.rules import nested_instructions, touched
 from karox6.core.snapshot import write_snapshot
 from karox6.core.store import (
@@ -405,6 +406,11 @@ class Session:
                 )
                 return
         self._append(Message("user", prompt, images=list(images)))
+        first = len(_user_turns(self.messages)) == 1
+        if self.config.find_files and first:
+            files = await asyncio.to_thread(relevant_files, prompt, self.workspace)
+            if files:
+                self.note_for_model("files", files)
         stop_blocks = 0  # times a Stop hook sent the model back to work
         steps = 0
         truncations = 0

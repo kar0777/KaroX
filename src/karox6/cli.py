@@ -463,6 +463,11 @@ def _add_session_args(p: argparse.ArgumentParser, settings: dict[str, Any] | Non
         "again after every change (experimental)",
     )
     p.add_argument(
+        "--find-files",
+        action="store_true",
+        help="name the source files a task is about with its first message (experimental)",
+    )
+    p.add_argument(
         "--progress-guard",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -1195,6 +1200,7 @@ def _session_config(
         hooks=_hooks_on(args),
         final_check=args.final_check,
         page_tests=args.page_tests,
+        find_files=args.find_files,
     )
 
 
