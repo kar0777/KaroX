@@ -92,6 +92,7 @@ def _dsml(text: str) -> tuple[int, list[tuple[str, dict[str, Any]]]] | None:
         body = text[inv.end() : end]
         done = _DSML_END.search(body)
         read = inv.end() + done.end() if done else end
+        body = body[: done.end()] if done else body
         args: dict[str, Any] = {}
         for param in _DSML_PARAM.finditer(body):
             rest = body[param.end() :]

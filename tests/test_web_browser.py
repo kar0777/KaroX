@@ -1042,7 +1042,12 @@ def test_every_way_to_press_a_button_in_a_foreign_frame_asks_once(tmp_path):
         return ToolResult(said)
 
     tool._page = page  # type: ignore[method-assign]
-    for given in ({"text": " "}, {"text": "a b c"}, {"text": "", "submit": True}):
+    for given, times in (
+        ({"text": " "}, 1),
+        ({"text": "a b c"}, 1),
+        ({"text": "", "submit": True}, 1),
+        ({"text": "John Smith\t\n"}, 2),  # the name, and then the button after it
+    ):
         before = len(asked)
         asyncio.run(tool._type(tab, given, ctx))  # type: ignore[arg-type]
-        assert len(asked) == before + 1, given
+        assert len(asked) == before + times, given

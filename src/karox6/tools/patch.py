@@ -271,6 +271,10 @@ def apply_patch(patch_text: str, root: Path) -> PatchResult:
             if state[parent] is not None if parent in state else parent.is_file():
                 raise PatchError(f"Not a folder: {parent.relative_to(root).as_posix()} ({name})")
 
+    def no_folder(path: Path, name: str) -> None:
+        if any(data is not None and path in other.parents for other, data in state.items()):
+            raise PatchError(f"A folder is there: {name}")
+
     for op in operations:
         gone = op.kind == "delete" or op.destination is not None
         path, name = _resolve(root, op.path, itself=gone)
@@ -279,6 +283,7 @@ def apply_patch(patch_text: str, root: Path) -> PatchResult:
             if existing is not None:
                 raise PatchError(f"Add target already exists: {name}")
             free(path, name)
+            no_folder(path, name)
             data = ("\n".join(op.contents) + "\n").encode("utf-8") if op.contents else b""
             change = FileChange("add", name, added=len(op.contents))
             state[path] = data
@@ -297,6 +302,7 @@ def apply_patch(patch_text: str, root: Path) -> PatchResult:
                 if get(destination, dest_name) is not None:
                     raise PatchError(f"Move target already exists: {dest_name}")
                 free(destination, dest_name)
+                no_folder(destination, dest_name)
             data, added, removed = _update(existing, op, name)
             change = FileChange(
                 "move" if destination else "update", name, dest_name, added, removed

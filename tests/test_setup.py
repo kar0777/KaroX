@@ -3,7 +3,7 @@ import tomllib
 
 from karox6.credentials import load_key, save_key
 from karox6.settings import save_settings
-from karox6.setup import run_setup
+from karox6.setup import PRESETS, run_setup
 
 
 def test_setup_saves_choice_and_key(tmp_path, monkeypatch):
@@ -272,3 +272,13 @@ def test_a_wrong_server_address_is_asked_again(tmp_path, monkeypatch):
     read, secret, out = _talk(answers)
     choice = asyncio.run(run_setup(read, secret, out.append, tmp_path, lister=_no_list))
     assert choice.base_url == "http://localhost:81/v1"
+
+
+def test_a_keyless_server_never_gets_a_key_of_its_name(tmp_path, monkeypatch):
+    monkeypatch.setenv("KAROX_CONFIG", str(tmp_path / "config.toml"))
+    save_key(tmp_path, "sk-private", "ollama")
+    number = str(next(i for i, p in enumerate(PRESETS, 1) if p.name == "ollama"))
+    read, secret, out = _talk([number, "m"])
+    choice = asyncio.run(run_setup(read, secret, out.append, tmp_path, lister=_no_list))
+    assert choice.key is None
+    assert load_key(tmp_path, choice.name) is None  # nor at the next start

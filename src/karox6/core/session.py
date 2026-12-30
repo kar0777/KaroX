@@ -2108,12 +2108,17 @@ class Session:
     ) -> str | None:
         """The checkpoint text ("" when the model gave none); None when out of time."""
         timing = _CallTiming()
+
+        def on_retry(_attempt: int, delay: float, exc: ProviderError) -> None:
+            timing.retry(delay)
+            self._account_failed(0, exc, emit)
+
         call = complete_with_retry(
             self.provider,
             request,
             lambda _delta: timing.delta(),
             self.config.retry,
-            on_retry=lambda _attempt, delay, _exc: timing.retry(delay),
+            on_retry=on_retry,
         )
         # The run's time limit bounds compaction too (its retries included); on timeout
         # the history stays as it is and the main loop reports the limit.
@@ -2125,6 +2130,7 @@ class Session:
         except TimeoutError:
             return None
         except ProviderError as exc:
+            self._account_failed(0, exc, emit)
             if exc.code != "empty_response":
                 raise
             return ""  # no checkpoint, but no reason to end the run: the caller goes on without

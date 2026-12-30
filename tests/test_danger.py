@@ -490,6 +490,7 @@ def test_git_bash_paths_on_windows(command: str, rule: str | None) -> None:
         "printf 'rm -rf ../archive' | sudo sh",
         "bash <<< 'rm -rf ../archive'",
         "echo 'ls; rm -rf ../archive' | bash -s",
+        "echo 'rm -r ../archive' | sh -s -- argument",
         "rm -r ../archive",
         "rm -R /home/other/data",
     ],

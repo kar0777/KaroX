@@ -144,3 +144,12 @@ def test_a_dsml_example_after_a_call_is_no_call():
 
     _, calls = recover_leaked_calls(f"{call('a')}\nSo:\n```\n{call('b')}\n```\n{call('c')}", TOOLS)
     assert [args(c)["file_path"] for c in calls] == ["`a", "`c"]
+
+
+def test_parameters_after_the_end_of_a_call_are_not_its_own():
+    def param(value):
+        return f'<{B}DSML{B} parameter name="command">{value}</{B}DSML{B} parameter>'
+
+    call = f'<{B}DSML{B} invoke name="bash">\n{param("ls")}\n</{B}DSML{B} invoke>'
+    _, calls = recover_leaked_calls(f"{call}\nLike this:\n```\n{param('rm x')}\n```", TOOLS)
+    assert [args(c) for c in calls] == [{"command": "ls"}]

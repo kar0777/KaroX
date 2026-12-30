@@ -22,7 +22,7 @@ import hashlib
 import os
 import subprocess
 import threading
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 SNAPSHOT_TIMEOUT_S = 60.0  # the first one reads every file, the others need a busy computer
 _EXCLUDE = """\
@@ -130,6 +130,8 @@ class Checkpoints:
     def _move(self, source: str, target: str, current: str) -> tuple[list[str], list[str]]:
         wanted = self.changes(source, target)
         touched = {path for _, path in self.changes(source, current)}
+        # A folder that is to become a file or a link again goes with all that is in it.
+        touched |= {str(up) for path in touched for up in PurePosixPath(path).parents}
         rewrite = [path for status, path in wanted if status != "D" and path not in touched]
         remove = [path for status, path in wanted if status == "D" and path not in touched]
         skipped = [path for _, path in wanted if path in touched]

@@ -1461,3 +1461,22 @@ def test_a_checkpoint_refused_for_its_pictures_is_asked_without_them(tmp_path):
     session = Session(config(tmp_path, compact_at_tokens=100), provider, messages=messages)
     assert finish(run(session, "continue")).status == "completed"
     assert not any(m.images for m in provider.requests[1].messages)
+
+
+def test_an_empty_checkpoint_reply_is_counted(tmp_path):
+    messages = [Message("user", "original")] + [Message("assistant", "x" * 400) for _ in range(9)]
+    empty = ProviderError("empty_response", "nothing", usage=Usage(input_tokens=1_000_000))
+    provider = ScriptedProvider([Turn(error=empty)] * 9)
+    session = Session(
+        config(
+            tmp_path,
+            compact_at_tokens=100,
+            max_cost_usd=0.5,
+            price=Price(1.0, 1.0, 1.0),
+            retry=RetryPolicy(max_retries=0),
+        ),
+        provider,
+        messages=messages,
+    )
+    assert finish(run(session, "continue")).status == "limit"
+    assert len(provider.requests) == 1

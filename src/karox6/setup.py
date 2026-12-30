@@ -234,8 +234,8 @@ async def _new(talk: _Talk, preset: Preset) -> Choice | None:
         guess = _free_name(_name_for(base_url), base_url)
         typed = (await talk.read_line(f"Name for this provider [{guess}]: ")).strip()
         name = _clean_name(typed) or guess
-    key_name = _key_name(home, name, base_url, preset=bool(preset.name))
-    old = load_key(home, key_name)
+    key_name = _key_name(home, name, base_url, preset=bool(preset.name) and not preset.keyless)
+    old = None if preset.keyless else load_key(home, key_name)
     key = old
     if not preset.keyless:
         ask = "API key (hidden; Enter keeps the saved one): "

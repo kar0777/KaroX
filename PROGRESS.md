@@ -2965,7 +2965,8 @@ Asked for: a leap that costs nothing. Looked at first: what KaroX loses in long 
 - Review eight (the tools, undo, hooks as a whole: 14 remarks, 10 repaired). The worst: `/undo` deleted a file outside the project through a link that it had just put back (seen on Linux in the old code). Left: a related test
   that fails only after another one is named as "passed on its own" and does not stop the verdict; a background process that outlives its shell is reported with the shell's exit code; without ripgrep a search pattern
   that backtracks badly holds the tool up; a git filter that hangs holds up the snapshot at the start.
-- Situations (71 now) with dev27: none failed on Linux, Windows and macOS, `/undo` without git in containers; b10 fails 21, 24 and 20.
+- Review nine (the repairs of seven and eight: 10 remarks, 9 repaired, most of them rare). Kept: a `SessionStart` hook that ends with code 2 adds nothing and does not stop the chat; only `"continue": false` does.
+- Situations (71 now) with dev27 and dev29: none failed on Linux, Windows and macOS, `/undo` without git in containers; b10 fails 21, 24 and 20.
 - Random games with the interface found a click on suggestions that had just closed: prompt_toolkit raised, and the chat stopped at "Press ENTER to continue". Repaired; 960 games afterwards are clean.
 - Corrected: the Linux suite noted as passed on 17a4db1 had one failing test (a wrong import in the test itself, which only runs where named pipes exist). "ok" in that log only says that the packages are there.
 - Looked at and not built: see D-032.

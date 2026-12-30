@@ -203,12 +203,13 @@ def test_deleting_or_moving_a_link_leaves_its_target(tmp_path: Path) -> None:
     [
         "*** Add File: new\n+x\n*** Add File: new/child.txt\n+y",
         "*** Add File: kept.txt/child.txt\n+y",
+        "*** Add File: new/child.txt\n+y\n*** Add File: new\n+x",
     ],
 )
 def test_a_file_where_a_folder_has_to_be_is_refused_before_anything(tmp_path, ops):
     (tmp_path / "old.txt").write_text("old\n")
     (tmp_path / "kept.txt").write_text("kept\n")
-    with pytest.raises(PatchError, match="Not a folder"):
+    with pytest.raises(PatchError, match=r"Not a folder|A folder is there"):
         apply_patch(patch(f"*** Delete File: old.txt\n{ops}"), tmp_path)
     assert (tmp_path / "old.txt").exists()
 

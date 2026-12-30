@@ -62,8 +62,8 @@ IFS=$OLD_IFS
 DATA="${KAROX_HOME:-$HOME/.karox6}"
 DATA_THERE=0
 if [ -d "$DATA" ]; then
-    FULL=$(cd "$DATA" 2>/dev/null && pwd -P)
-    case "${FULL:+$(cd "$HOME" 2>/dev/null && pwd -P)}/" in
+    FULL=$(cd -P "$DATA" 2>/dev/null && pwd -P)
+    case "${FULL:+$(cd -P "$HOME" 2>/dev/null && pwd -P)}/" in
         / | "${FULL%/}"/*)  # KAROX_HOME is the home folder or above it
             warn "KAROX_HOME ($DATA) holds more than KaroX: that folder stays"
             KAROX_KEEP_DATA=1 ;;
@@ -121,7 +121,8 @@ for exe in $LAUNCHERS; do
 done
 IFS=$OLD_IFS
 if [ "$DATA_THERE" = 1 ]; then
-    rm -rf "$DATA" && done_ "removed $DATA" || fail_ "$DATA"
+    [ -L "${DATA%/}" ] && rm -f "${DATA%/}"
+    rm -rf "$FULL" && done_ "removed $DATA" || fail_ "$DATA"
 fi
 
 echo

@@ -806,7 +806,10 @@ class BrowserTool:
             for char in text.replace("\r\n", "\n").replace("\r", "\n"):
                 # Enter or a space presses what has the focus by then (a Tab moves it)
                 act = {"\n": "press Enter", " ": "type a space"}.get(char)
-                if act and (blocked := await self._payment_gate(tab, "", act, ctx, frames)):
+                if char == "\t":
+                    frames.clear()  # something else has the focus now
+                known = frames if char == " " else None
+                if act and (blocked := await self._payment_gate(tab, "", act, ctx, known)):
                     return blocked
                 await chrome.type_key(tab, char)
                 if tab.dialog is not None:

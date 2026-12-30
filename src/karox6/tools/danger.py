@@ -444,7 +444,8 @@ class _Checker:
             inner_shell = (
                 "pwsh" if name in {"pwsh", "powershell"} else "cmd" if name == "cmd" else "bash"
             )
-            if all(arg.startswith(("-", "/")) for arg in args[1:]):  # it reads its commands
+            options = all(arg.startswith(("-", "/")) for arg in args[1:])
+            if options or re.match(r"-\w*s$", next(iter(args[1:]), "")):  # it reads its commands
                 said = producer[1:] if producer and _basename(producer[0]) in _SAYS else []
                 for text in (*said, " ".join(said), *herestrings):
                     if found := self.scan(text, inner_shell, cwd, depth + 1):

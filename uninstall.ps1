@@ -83,8 +83,10 @@ if ($dataThere) {  # KAROX_HOME is the home folder or above it
     $inside = ($HOME.TrimEnd("\") + "\").StartsWith($full, [StringComparison]::OrdinalIgnoreCase)
     try {
         [IO.File]::WriteAllText((Join-Path $HOME $mark), "")
-        foreach ($at in $data, (Join-Path $data (Split-Path $HOME -Leaf))) {
-            if (Test-Path -LiteralPath (Join-Path $at $mark)) { $inside = $true }
+        $below = $mark
+        foreach ($name in @($HOME.TrimEnd("\").Split("\"))[-1..-20]) {
+            if (Test-Path -LiteralPath (Join-Path $data $below)) { $inside = $true }
+            if ($name) { $below = Join-Path $name $below }
         }
         Remove-Item -LiteralPath (Join-Path $HOME $mark) -Force
     } catch { }

@@ -152,3 +152,16 @@ def test_undo_does_not_follow_a_link_the_turn_had_replaced(project, tmp_path):
     after = store.snapshot()
     store.move(after, before, store.snapshot())
     assert (shared / "data.txt").read_text(encoding="utf-8") == "theirs"
+
+
+def test_undo_keeps_a_newer_file_in_a_folder_that_was_a_file(project):
+    ws, store = project
+    before = store.snapshot()
+    (ws / "crlf.txt").unlink()
+    (ws / "crlf.txt").mkdir()
+    (ws / "crlf.txt" / "made.txt").write_text("the turn's", encoding="utf-8")
+    after = store.snapshot()
+    (ws / "crlf.txt" / "notes.txt").write_text("the user's", encoding="utf-8")
+    _, skipped = store.move(after, before, store.snapshot())
+    assert (ws / "crlf.txt" / "notes.txt").read_text(encoding="utf-8") == "the user's"
+    assert "crlf.txt" in skipped
