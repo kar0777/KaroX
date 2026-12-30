@@ -393,5 +393,7 @@ class Baseline:
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 if dest.is_symlink():  # the copy would go to where it leads
                     dest.unlink()
+                if dest.is_dir():  # a folder then, a file now: copy2 would write into it
+                    continue
                 shutil.copy2(src, dest)
                 total += size

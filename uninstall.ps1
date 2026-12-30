@@ -78,7 +78,17 @@ $data = if ($env:KAROX_HOME) { $env:KAROX_HOME } else { Join-Path $HOME ".karox6
 $dataThere = Test-Path -LiteralPath $data
 if ($dataThere) {  # KAROX_HOME is the home folder or above it
     $full = (Get-Item -LiteralPath $data -Force).FullName.TrimEnd("\") + "\"
-    if (($HOME.TrimEnd("\") + "\").StartsWith($full, [StringComparison]::OrdinalIgnoreCase)) {
+    # The names can differ (a junction): a file put into the home folder shows it too.
+    $mark = ".karox-check-$PID"
+    $inside = ($HOME.TrimEnd("\") + "\").StartsWith($full, [StringComparison]::OrdinalIgnoreCase)
+    try {
+        [IO.File]::WriteAllText((Join-Path $HOME $mark), "")
+        foreach ($at in $data, (Join-Path $data (Split-Path $HOME -Leaf))) {
+            if (Test-Path -LiteralPath (Join-Path $at $mark)) { $inside = $true }
+        }
+        Remove-Item -LiteralPath (Join-Path $HOME $mark) -Force
+    } catch { }
+    if ($inside) {
         Warn "KAROX_HOME ($data) holds more than KaroX: that folder stays"
         $KeepData = $true
     }

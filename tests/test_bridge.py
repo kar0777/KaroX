@@ -169,3 +169,18 @@ def test_status_does_not_show_the_bridge_token(tmp_path):
     text = "".join(said)
     assert "box.tailnet.ts.net" in text
     assert "tok123" not in text
+
+
+def test_a_route_that_stays_is_told_when_the_bridge_stops(tmp_path):
+    bridge = Bridge(tmp_path / "home")
+    bridge.launcher = stand_in(
+        tmp_path,
+        f"""
+        print("karox mcp: the Tailscale route x may still be there", file=sys.stderr)
+        print("  Connector URL (public internet, Tailscale): {URL}", file=sys.stderr, flush=True)
+        time.sleep(60)
+        """,
+    )
+    bridge.start(mode="direct", root=tmp_path)
+    assert "may still be there" in bridge.stop()
+    assert not bridge.log_path.exists()

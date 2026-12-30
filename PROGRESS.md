@@ -2959,6 +2959,10 @@ Asked for: a leap that costs nothing. Looked at first: what KaroX loses in long 
   connector share the record of what was read; an unknown helper file missing from the baseline can count as "shows the change"; subagents started at once each get the whole rest of `--max-cost`; a dangerous command of a subagent
   is refused, never asked about; `--replay-reasoning none` keeps the signed thinking of Claude and Responses; without ripgrep a line is searched in its first 5,000 characters; a file served by an untrusted local page can read
   other local files while a screenshot is taken; a desktop button that changes its label between look and click by ref is judged by the old label; on Windows a process left by a shell that has ended cannot be stopped by `job_kill`.
+- Reviews six (install, update, uninstall, setup, long conversations: 15 remarks, 14 repaired in d22bd95) and seven (those repairs: 12 remarks, 10 repaired in the commit after it). The worst: an uninstall that could delete another
+  folder, and a saved key sent to a second server of the same name. Left: `--base-url` or `KAROX_BASE_URL` with another address still uses the saved key, as an own proxy needs it; a file changed before the run and again by a
+  shell command is not listed when more than 2,000 files were changed before the run; an install stopped half-way can leave KaroX missing until the installer is run again.
+- Situations (71 now) with dev27: none failed on Linux, Windows and macOS, `/undo` without git in containers; b10 fails 21, 24 and 20.
 - Random games with the interface found a click on suggestions that had just closed: prompt_toolkit raised, and the chat stopped at "Press ENTER to continue". Repaired; 960 games afterwards are clean.
 - Corrected: the Linux suite noted as passed on 17a4db1 had one failing test (a wrong import in the test itself, which only runs where named pipes exist). "ok" in that log only says that the packages are there.
 - Looked at and not built: see D-032.

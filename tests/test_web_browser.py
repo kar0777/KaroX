@@ -9,6 +9,7 @@ import json
 import struct
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -1020,3 +1021,28 @@ def test_a_failed_wait_ends_the_steps_and_a_frame_hides_no_payment(monkeypatch, 
     ctx, asked = _context(tmp_path)
     monkeypatch.setitem(globals(), "_context", lambda _workspace: (ctx, asked))
     _call_browser(tmp_path, go)
+
+
+def test_every_way_to_press_a_button_in_a_foreign_frame_asks_once(tmp_path):
+    class Chrome:
+        async def call(self, _tab: Any, _script: str) -> str:
+            return "frame https://other.test/x"
+
+        async def nothing(self, *_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        type_key = send = key = settle = nothing
+
+    ctx, asked = _context(tmp_path)
+    tool = BrowserTool("chrome", tmp_path / "home")
+    tool.chrome = Chrome()  # type: ignore[assignment]
+    tab = SimpleNamespace(url="https://shop.test/", dialog=None)
+
+    async def page(_tab: Any, said: str) -> ToolResult:
+        return ToolResult(said)
+
+    tool._page = page  # type: ignore[method-assign]
+    for given in ({"text": " "}, {"text": "a b c"}, {"text": "", "submit": True}):
+        before = len(asked)
+        asyncio.run(tool._type(tab, given, ctx))  # type: ignore[arg-type]
+        assert len(asked) == before + 1, given

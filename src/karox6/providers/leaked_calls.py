@@ -25,6 +25,7 @@ _DSML_INVOKE = re.compile(rf'<{_BAR}DSML{_BAR}\s*invoke\s+name="([^"]+)"\s*>')
 _DSML_PARAM = re.compile(
     rf'<{_BAR}DSML{_BAR}\s*parameter\s+name="([^"]+)"(?:\s+string="(true|false)")?\s*>'
 )
+_DSML_END = re.compile(rf"</{_BAR}DSML{_BAR}\s*invoke\s*>")
 _DSML_ANY = re.compile(rf"</?{_BAR}DSML{_BAR}")
 
 _DS_CALL = re.compile(
@@ -81,9 +82,16 @@ def _dsml(text: str) -> tuple[int, list[tuple[str, dict[str, Any]]]] | None:
         return None  # none, or an example the model shows
     calls: list[tuple[str, dict[str, Any]]] = []
     invokes = list(_DSML_INVOKE.finditer(text))
+    prose, read = "", 0  # the text around the calls, read up to here
     for i, inv in enumerate(invokes):
+        prose += text[read : inv.start()]
+        read = inv.start()
+        if _in_code(prose):
+            continue
         end = invokes[i + 1].start() if i + 1 < len(invokes) else len(text)
         body = text[inv.end() : end]
+        done = _DSML_END.search(body)
+        read = inv.end() + done.end() if done else end
         args: dict[str, Any] = {}
         for param in _DSML_PARAM.finditer(body):
             rest = body[param.end() :]

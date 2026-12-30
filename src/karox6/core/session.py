@@ -2191,6 +2191,9 @@ class Session:
         if summary is None:
             return False
         if not summary:
+            most = self.config.max_cost_usd
+            if most is not None and self.config.price and self.cost_usd >= most:
+                return False  # the first try used up the budget
             summary = await self._summary_call(replace(request, tools=[]), emit)
             if not summary:
                 return False

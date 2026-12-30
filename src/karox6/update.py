@@ -54,7 +54,14 @@ _PEP440 = re.compile(
 )
 _PRE = {"a": 0, "alpha": 0, "b": 1, "beta": 1, "c": 2, "rc": 2}
 
-_NO_LOGIN = re.compile(r"(\b[a-zA-Z][\w+.-]*://)[^/\s@]+@")
+_LOGIN = re.compile(r"(\b[a-zA-Z][\w+.-]*://)[^/\s@]+@")
+_QUERY = re.compile(r"(\bhttps?://[^\s?#'\"]+)[?#][^\s'\"]*")
+
+
+def _no_secrets(text: str) -> str:
+    """``text`` with the addresses in it cut down: no name, password, query or fragment."""
+    return _QUERY.sub(r"\1", _LOGIN.sub(r"\1", text))
+
 
 Out = Callable[[str], None]
 
@@ -72,7 +79,7 @@ class Source:
     def shown(self) -> str:
         """The repository without a name and password in its address: what is printed and
         kept in files."""
-        return _NO_LOGIN.sub(r"\1", self.repo)
+        return _no_secrets(self.repo)
 
     @classmethod
     def from_settings(
@@ -685,7 +692,7 @@ def _tail(proc: subprocess.CompletedProcess[str], lines: int = 15) -> str:
     text = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip().splitlines()
     # git/pip stderr lands in UpdateError text that is painted raw — no CSI/OSC through.
     return (
-        "\n".join(f"  {_NO_LOGIN.sub(r'\1', _plain_text(line))}" for line in text[-lines:])
+        "\n".join(f"  {_no_secrets(_plain_text(line))}" for line in text[-lines:])
         or "  (no output)"
     )
 

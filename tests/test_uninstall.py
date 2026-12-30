@@ -181,7 +181,7 @@ def test_the_shell_script_never_deletes_the_home_folder(tmp_path):
 def test_the_windows_script_takes_brackets_in_a_path_as_they_are(tmp_path):
     # Only the statements that delete run here: the whole script looks for running KaroX.
     script = (ROOT / "uninstall.ps1").read_text(encoding="ascii")
-    lines = [line for line in script.splitlines() if "Remove-Item" in line]
+    lines = [line for line in script.splitlines() if "Remove-Item" in line and "$mark" not in line]
     assert len(lines) == 3
     for name, line in zip(("venv", "exe", "data"), lines, strict=True):
         base = tmp_path / name

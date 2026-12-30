@@ -93,6 +93,9 @@
 - `karox update`: a name and password inside `KAROX_UPDATE_REPO` are not printed or written to files.
 - A reply of several calls repeated as a whole is stopped like a single repeated call.
 - Long conversations: a task message larger than the compaction threshold no longer costs a checkpoint at every step; the cost, time and step limits hold right after a checkpoint; a checkpoint refused for its pictures is asked again without them; `/redo` after a compaction tells the model that the files are back.
+- `browser`: a space or Enter typed without naming a field asks first when a frame of another site has the focus, as pressing Enter did.
+- A call shown as an example in a code block is not run when a real call left in the text (DeepSeek's markup) stands before it.
+- `/bridge stop` still says when the public route could not be removed; a second try for a checkpoint is not paid for once `--max-cost` is reached.
 
 ## [6.0.0b10] - 2026-12-27
 

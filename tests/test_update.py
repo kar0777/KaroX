@@ -604,5 +604,7 @@ def test_a_login_in_the_repository_address_is_not_shown_or_kept(tmp_path):
     assert update.Source("git@github.com:a/b.git").shown == "git@github.com:a/b.git"
     update.check_cached(tmp_path, secret, fetch=lambda _source: ("1.0", "abc"))
     assert "s3cret" not in (tmp_path / update.STATE_FILE).read_text(encoding="utf-8")
+    token = update.Source("https://git.example.com/k.git?access_token=s3cret#x")
+    assert token.shown == "https://git.example.com/k.git"
     failed = subprocess.CompletedProcess([], 1, "", f"fatal: unable to access '{secret.repo}'")
     assert "s3cret" not in update._tail(failed)

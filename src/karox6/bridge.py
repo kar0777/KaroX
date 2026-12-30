@@ -110,10 +110,12 @@ class Bridge:
             f"the bridge did not start:\n{tail}" if tail else "the bridge did not start"
         )
 
-    def stop(self) -> None:
-        """Ask the server to stop (it removes its Tailscale route); kill it if it hangs."""
+    def stop(self) -> str:
+        """Ask the server to stop (it removes its Tailscale route); kill it if it hangs.
+        Returns what it said about a route it could not remove, or ""."""
         try:
             self._stop()
+            return next((ln for ln in self.activity(5) if "may still be there" in ln), "")
         finally:
             with contextlib.suppress(OSError):  # it names the token
                 self.log_path.unlink(missing_ok=True)

@@ -133,3 +133,14 @@ def test_an_example_in_code_is_no_call():
     tick = call.replace('"b"', '"`b"')  # a backtick in one call says nothing about the next
     _, calls = recover_leaked_calls(tick + call, ["write"])
     assert len(calls) == 2
+
+
+def test_a_dsml_example_after_a_call_is_no_call():
+    def call(name):
+        path = (
+            f'<{B}DSML{B} parameter name="file_path" string="true">`{name}</{B}DSML{B} parameter>'
+        )
+        return f'<{B}DSML{B} invoke name="read">\n{path}\n</{B}DSML{B} invoke>'
+
+    _, calls = recover_leaked_calls(f"{call('a')}\nSo:\n```\n{call('b')}\n```\n{call('c')}", TOOLS)
+    assert [args(c)["file_path"] for c in calls] == ["`a", "`c"]

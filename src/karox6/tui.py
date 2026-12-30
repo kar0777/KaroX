@@ -2365,9 +2365,8 @@ class ChatApp:
                 self.write("the bridge is not running\n")
                 return
             with self.busy("stopping the bridge"):
-                await asyncio.to_thread(b.stop)
-            left = [line for line in b.activity(5) if "may still be there" in line]
-            route = left[0] if left else "its Tailscale route is removed"
+                left = await asyncio.to_thread(b.stop)
+            route = left or "its Tailscale route is removed"
             self.write(f"bridge stopped ({route})\n")
             return
         if arg in ("url", "log"):

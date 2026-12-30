@@ -802,10 +802,11 @@ class BrowserTool:
                 await chrome.key(tab, "End")
         if text and not ref and len(text) <= KEYS_CHARS:
             # no field was named: the page itself may be listening (a grid, a game)
+            frames: set[str] = set()
             for char in text.replace("\r\n", "\n").replace("\r", "\n"):
                 # Enter or a space presses what has the focus by then (a Tab moves it)
                 act = {"\n": "press Enter", " ": "type a space"}.get(char)
-                if act and (blocked := await self._payment_gate(tab, "", act, ctx)):
+                if act and (blocked := await self._payment_gate(tab, "", act, ctx, frames)):
                     return blocked
                 await chrome.type_key(tab, char)
                 if tab.dialog is not None:
@@ -992,9 +993,15 @@ class BrowserTool:
         )
 
     async def _payment_gate(
-        self, tab: Tab, what: str, action: str, ctx: ToolContext
+        self,
+        tab: Tab,
+        what: str,
+        action: str,
+        ctx: ToolContext,
+        frames: set[str] | None = None,
     ) -> ToolResult | None:
-        """A click that may spend money is the user's decision: ask first."""
+        """A click that may spend money is the user's decision: ask first. ``frames``: the
+        frames already allowed for this text, so that not every space in it asks."""
         if not what:
             with contextlib.suppress(BrowserError):
                 what = await self.chrome.call(tab, _FOCUSED) or ""
@@ -1006,7 +1013,11 @@ class BrowserTool:
                 submitter = await self.chrome.call(tab, _SUBMITTER) or ""
                 if _PAYMENT.search(submitter):
                     what = submitter
-        closed = action.startswith("press ") and what.startswith("frame ")
+        closed = what.startswith("frame ") and not action.startswith("click ")
+        if closed and frames is not None:
+            if what in frames:
+                return None
+            frames.add(what)
         if not _PAYMENT.search(what) and not closed:  # another site's frame: nobody can tell
             return None
         host = urlsplit(tab.url).hostname or tab.url

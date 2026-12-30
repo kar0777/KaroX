@@ -1403,6 +1403,26 @@ def test_a_repeated_reply_of_several_calls_is_stopped(tmp_path):
     events = run(session)
     assert finish(events).status == "loop"
     assert finish(events).steps == 4
+    # the same call twice, written with and without a space by turns
+    turns = []
+    for _ in range(9):
+        turns.append(Turn(calls=[("read", '{"file_path":"a"}'), ("read", '{"file_path":"a"}')]))
+        turns.append(Turn(calls=[("read", '{"file_path":"a"}'), ("read", '{"file_path": "a"}')]))
+    session = Session(config(tmp_path, loop_hard_stop=4), ScriptedProvider(turns))
+    assert finish(run(session)).status == "loop"
+
+
+def test_no_second_try_for_a_checkpoint_after_the_budget(tmp_path):
+    messages = [Message("user", "original")] + [Message("assistant", "x" * 400) for _ in range(9)]
+    costly = Usage(input_tokens=1_000_000)
+    provider = ScriptedProvider([Turn(text="cut", finish_reason="length", usage=costly)] * 3)
+    session = Session(
+        config(tmp_path, compact_at_tokens=100, max_cost_usd=0.5, price=Price(1.0, 1.0, 1.0)),
+        provider,
+        messages=messages,
+    )
+    assert finish(run(session, "continue")).status == "limit"
+    assert len(provider.requests) == 1
 
 
 def test_a_task_over_the_threshold_is_not_summarized_at_every_step(tmp_path):

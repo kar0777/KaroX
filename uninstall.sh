@@ -25,6 +25,7 @@ printf '\n  %sKaroX%s  %suninstaller%s\n\n' "$BRAND$BOLD" "$OFF" "$DIM" "$OFF"
 NL="
 "
 set -f
+unset CDPATH  # with it, cd may go to another folder than the one named
 
 LOCAL_BIN="$HOME/.local/bin"
 UV=$(command -v uv 2>/dev/null || { [ -x "$LOCAL_BIN/uv" ] && echo "$LOCAL_BIN/uv"; } || true)
@@ -62,8 +63,8 @@ DATA="${KAROX_HOME:-$HOME/.karox6}"
 DATA_THERE=0
 if [ -d "$DATA" ]; then
     FULL=$(cd "$DATA" 2>/dev/null && pwd -P)
-    case "$(cd "$HOME" 2>/dev/null && pwd -P)/" in
-        "${FULL%/}"/*)  # KAROX_HOME is the home folder or above it
+    case "${FULL:+$(cd "$HOME" 2>/dev/null && pwd -P)}/" in
+        / | "${FULL%/}"/*)  # KAROX_HOME is the home folder or above it
             warn "KAROX_HOME ($DATA) holds more than KaroX: that folder stays"
             KAROX_KEEP_DATA=1 ;;
     esac

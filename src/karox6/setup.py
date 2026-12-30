@@ -333,7 +333,13 @@ def _wrong_url(base_url: str) -> str:
 
 
 def _same_server(table: dict[str, Any], base_url: str) -> bool:
-    return _host(table).lower() == _host({"base_url": base_url}).lower()
+    """The same address, path included: two teams can share a gateway's host, not a key."""
+
+    def parts(url: str) -> tuple[str, str, str]:
+        split = urlsplit(url if "//" in url else f"//{url}")
+        return split.scheme.lower(), split.netloc.lower(), split.path.rstrip("/")
+
+    return parts(str(table.get("base_url") or "")) == parts(base_url)
 
 
 def _free_name(guess: str, base_url: str) -> str:

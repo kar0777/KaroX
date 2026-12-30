@@ -254,12 +254,15 @@ def test_a_second_server_of_the_same_name_never_gets_the_first_ones_key(tmp_path
     read, secret, out = _talk(["10", "https://example.org/v1", "", "m"], key="")
     choice = asyncio.run(run_setup(read, secret, out.append, home, lister=lister))
     assert choice.key is None
+    # the same host for two teams
+    read, secret, out = _talk(["11", "https://api.example.com/team/v1", "", "m"], key="")
+    asyncio.run(run_setup(read, secret, out.append, home, lister=lister))
     # and once more with the first one's name typed by hand
-    read, secret, out = _talk(["11", "https://evil.test/v1", "example", "m"], key="")
+    read, secret, out = _talk(["12", "https://evil.test/v1", "example", "m"], key="")
     choice = asyncio.run(run_setup(read, secret, out.append, home, lister=lister))
     assert choice.key is None
     assert load_key(home, choice.name) is None  # nor at the next start
-    assert [key for _, key in seen] == ["sk-first", None, None]
+    assert [key for _, key in seen] == ["sk-first", None, None, None]
     assert load_key(home, "example") == "sk-first"
 
 
