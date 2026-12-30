@@ -227,7 +227,19 @@ async def discover(client: httpx.AsyncClient, url: str) -> dict[str, Any]:
     wanted = scope.group(1) if scope else None
     if wanted is None and isinstance(scopes, list):
         wanted = " ".join(str(s) for s in scopes)
+    # Some servers give a token that can be renewed only to those who ask for it.
+    offers = server.get("scopes_supported")
+    if wanted and isinstance(offers, list) and "offline_access" in offers:
+        wanted = " ".join(dict.fromkeys([*wanted.split(), "offline_access"]))
     return {**server, "resource": resource, "scope": wanted or ""}
+
+
+def _method(server: dict[str, Any]) -> str:
+    """How we show the token endpoint who we are: without a secret where that is allowed."""
+    takes = server.get("token_endpoint_auth_methods_supported")
+    takes = takes if isinstance(takes, list) else ["none"]
+    known = ("none", "client_secret_basic", "client_secret_post")
+    return next((way for way in known if way in takes), "none")
 
 
 async def _register(
@@ -245,7 +257,7 @@ async def _register(
         "redirect_uris": [redirect],
         "grant_types": ["authorization_code", "refresh_token"],
         "response_types": ["code"],
-        "token_endpoint_auth_method": "none",
+        "token_endpoint_auth_method": (method := _method(server)),
     }
     if server["scope"]:
         about["scope"] = server["scope"]
@@ -257,7 +269,8 @@ async def _register(
     return {
         "client_id": found["client_id"],
         "client_secret": found.get("client_secret"),
-        "auth_method": found.get("token_endpoint_auth_method"),
+        "auth_method": found.get("token_endpoint_auth_method")
+        or (None if method == "none" else method),
     }
 
 
@@ -330,6 +343,7 @@ async def sign_in(
                 party = {
                     "client_id": str(given["clientId"]),
                     "client_secret": given.get("clientSecret"),
+                    "auth_method": _method(server),
                 }
             else:
                 party = await _register(client, server, redirect)

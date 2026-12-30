@@ -204,3 +204,58 @@ def test_the_user_says_no(tmp_path):
 
     with pytest.raises(SignInError, match="no"):
         Site(tmp_path).run(tmp_path / "home", open_url=browser)
+
+
+@pytest.mark.parametrize(
+    ("takes", "asked"),
+    [
+        (None, "none"),
+        (["client_secret_basic", "none"], "none"),
+        (["client_secret_basic", "client_secret_post"], "client_secret_basic"),  # Figma, Supabase
+        (["private_key_jwt", "client_secret_post"], "client_secret_post"),
+        (["private_key_jwt"], "none"),
+    ],
+)
+def test_registers_the_way_the_server_takes(takes, asked):
+    sent = []
+
+    def answer(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(201, json={"client_id": "c", "client_secret": "s"})
+
+    async def go():
+        server = {"registration_endpoint": "https://tools.test/register", "scope": ""}
+        if takes is not None:
+            server["token_endpoint_auth_methods_supported"] = takes
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+            return await signin._register(client, server, "http://localhost:1/callback")
+
+    party = asyncio.run(go())
+    assert sent[0]["token_endpoint_auth_method"] == asked
+    assert party["auth_method"] == (None if asked == "none" else asked)
+
+
+@pytest.mark.parametrize(
+    ("wanted", "offers", "scope"),
+    [
+        (["openid"], ["openid", "offline_access"], "openid offline_access"),
+        (["openid", "offline_access"], ["offline_access"], "openid offline_access"),
+        (["openid"], None, "openid"),
+        ([], ["offline_access"], ""),  # the server chooses the scope itself
+    ],
+)
+def test_asks_for_a_token_that_can_be_renewed(wanted, offers, scope):
+    def answer(request):
+        if request.url.path == "/mcp":
+            return httpx.Response(401)
+        if "protected-resource" in request.url.path:
+            about = {"resource": URL, "authorization_servers": ["https://tools.test"]}
+            return httpx.Response(200, json={**about, "scopes_supported": wanted})
+        ends = {f"{n}_endpoint": f"https://tools.test/{n}" for n in ("authorization", "token")}
+        return httpx.Response(200, json={**ends, "scopes_supported": offers})
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(answer)) as client:
+            return await signin.discover(client, URL)
+
+    assert asyncio.run(go())["scope"] == scope
