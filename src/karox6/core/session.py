@@ -19,7 +19,7 @@ import shutil
 import time
 import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -403,253 +403,243 @@ class Session:
             )
             if known:
                 self.note_for_model("head start", known)
-        stop_blocks = 0  # times a Stop hook sent the model back to work
-        steps = 0
-        truncations = 0
-        empties = 0  # empty replies answered with EMPTY_REPLY_NOTICE
-        shrinks = 0  # requests made smaller after a server error that kept coming back
-        start_output_tokens = self.usage.output_tokens
-        start_usage = self.usage.to_dict()
-        start_cost = self.cost_usd
-        start_files: dict[str, tuple[int, int] | None] = {}
+        turn = await self._begin_turn(ctx, emit, started)
+        try:
+            while await self._step(turn):
+                pass
+        except ProviderError as exc:
+            turn.end("error", str(exc))
+            emit(ev.ErrorEvent(code=exc.code, message=str(exc)))
+        except asyncio.CancelledError:
+            turn.end("cancelled", "cancelled")
+            raise
+        except Exception as exc:  # a bug in KaroX must still end the run cleanly
+            turn.end("error", f"internal error: {type(exc).__name__}: {exc}")
+            emit(ev.ErrorEvent(code="internal", message=turn.reason))
+        finally:
+            await self._finish_turn(turn)
+
+    async def _begin_turn(
+        self, ctx: ToolContext, emit: Callable[[ev.Event], None], started: float
+    ) -> _Turn:
+        turn = _Turn(ctx, emit, started, self.usage.to_dict(), self.cost_usd)
         with contextlib.suppress(Exception):
-            start_files = await asyncio.to_thread(self._file_stamps, None)
-        monitor: WorkspaceMonitor | None = None
-        progress_guard: ProgressGuard | None = None
+            turn.start_files = await asyncio.to_thread(self._file_stamps, None)
         if self.config.progress_guard:
             monitor = WorkspaceMonitor(self.workspace, self.files.ignore, self.files.changed_files)
             start_diff_hash = await asyncio.to_thread(monitor.initialize)
             if not monitor.disabled:
-                progress_guard = ProgressGuard()
-                progress_guard.reset(start_diff_hash, self.files.read_count, 0)
-        status, reason, final_text = "completed", "", ""
-        tool_events: dict[str, ev.ToolFinished] = {}
+                turn.monitor, turn.guard = monitor, ProgressGuard()
+                turn.guard.reset(start_diff_hash, self.files.read_count, 0)
+        return turn
 
-        def record_tool_events(event: ev.Event) -> None:
-            if isinstance(event, ev.ToolFinished):
-                tool_events[event.call_id] = event
-            emit(event)
-
+    async def _step(self, turn: _Turn) -> bool:
+        """One reply of the model and the calls in it; False when the turn is over."""
+        if limit := self._limit_reached(turn.steps, turn.started):
+            return turn.end("limit", limit)
+        await self._maybe_compact(turn.emit)
+        if limit := self._limit_reached(turn.steps, turn.started):  # a checkpoint costs, too
+            return turn.end("limit", limit)
+        turn.steps += 1
         try:
-            while True:
-                limit = self._limit_reached(steps, started)
-                if limit:
-                    status, reason = "limit", limit
-                    break
-                await self._maybe_compact(emit)
-                limit = self._limit_reached(steps, started)  # a checkpoint costs time and money
-                if limit:
-                    status, reason = "limit", limit
-                    break
-                steps += 1
-                empty_again = overflowed = False
-                for recovery in range(MAX_RECOVERIES + 1):
-                    try:
-                        response = await self._call_model(steps, started, emit)
-                        break
-                    except ProviderError as exc:
-                        if exc.code == "empty_response" and empties < MAX_EMPTY_REPLIES:
-                            empties += 1
-                            self._notice("empty", EMPTY_REPLY_NOTICE, emit)
-                            empty_again = True
-                            break
-                        if recovery == MAX_RECOVERIES:
-                            raise
-                        # The request was refused for something the session can change
-                        # (too many pictures, pictures at all, the conversation outgrew
-                        # what the provider accepts): change it and send again; a
-                        # recovery may meet the next refusal (pictures, then the window).
-                        if (
-                            self._too_many_pictures(exc, emit)
-                            or self._picture_refused(exc, emit)
-                            or self._images_refused(exc, emit)
-                            or self._tool_refused(exc, emit)
-                        ):
-                            recovered = True  # the same request, (fewer) pictures as notes
-                        elif exc.code == "context_window":  # once: twice ends the run
-                            recovered = not overflowed and await self._recover_overflow(emit)
-                            overflowed = True
-                        else:
-                            recovered = shrinks < MAX_SERVER_SHRINKS and (
-                                self._shrink_for_server(exc, emit)
-                            )
-                            shrinks += recovered
-                        if not recovered:
-                            raise
-                if empty_again:
-                    continue
-                if response is None:
-                    status, reason = "limit", f"time limit {self.config.max_seconds:.0f}s"
-                    break
-                self._taken_pictures.update(self._live_pictures(self.messages))
-                message = response.message
-                if (
-                    response.finish_reason == "content_filter"
-                    and is_empty(message)
-                    and self._use_stand_in(emit)
-                ):
-                    continue
-                if not (response.finish_reason == "content_filter" and is_empty(message)):
-                    # An empty refused reply is not kept: replaying an assistant turn with
-                    # no content is itself rejected by the API on the next request.
-                    self._append(message)
-                emit(
-                    ev.AssistantMessage(
-                        step=steps,
-                        text=message.content,
-                        tool_calls=[c.to_dict() for c in message.tool_calls],
-                        finish_reason=response.finish_reason,
-                    )
-                )
-                if response.finish_reason == "length":
-                    truncations += 1
-                    if truncations > 3:
-                        status, reason = "error", "output repeatedly cut off at the token limit"
-                        break
-                    if message.tool_calls:
-                        # Calls cut mid-arguments are answered as errors below; tell the
-                        # model why so it does not resend the same oversized call.
-                        stop = await self._run_calls(message.tool_calls, ctx, emit)
-                        if stop or self._hook_halt:
-                            status, reason = self._stopped(stop)
-                            break
-                    if not message.content.strip() and not message.tool_calls:
-                        self._ease_effort(emit)
-                        self._notice("truncated", THINKING_CUT_NOTICE, emit)
-                    else:
-                        written = len(message.content) + sum(
-                            len(call.arguments) for call in message.tool_calls
-                        )
-                        spent = response.usage.output_tokens
-                        # text has about three characters a token
-                        barely = spent >= ROOMY_REPLY and written < spent
-                        notice = BARELY_BEGUN_NOTICE if barely else TRUNCATION_NOTICE
-                        self._notice("truncated", notice, emit)
-                    continue
-                truncations = 0  # the limit is on consecutive cut-off replies
-                self._effort = None  # a reply came through: back to the configured effort
-                if response.finish_reason == "content_filter":
-                    # The provider cut the reply: neither the final answer nor calls to run.
-                    final_text = message.content
-                    self._close_dangling_calls()
-                    status, reason = "error", "the provider stopped the reply (content_filter)"
-                    break
-                if not message.tool_calls:
-                    final_text = message.content
-                    if (
-                        self.hooks
-                        and self.hooks.has("Stop")
-                        and stop_blocks < MAX_STOP_BLOCKS
-                        and not self._hook_halt
-                    ):
-                        outcome = await self.hooks.run(
-                            "Stop",
-                            {
-                                "stop_hook_active": stop_blocks > 0,
-                                "last_assistant_message": final_text,
-                            },
-                        )
-                        self._hook_warnings(outcome, emit)
-                        if outcome.block and not outcome.halt:
-                            stop_blocks += 1
-                            self._notice(
-                                "hook",
-                                "A Stop hook says the task is not finished yet: "
-                                + (outcome.reason or "(no reason given)"),
-                                emit,
-                            )
-                            final_text = ""
-                            continue
-                    break
-                tool_events.clear()
-                stop = await self._run_calls(message.tool_calls, ctx, record_tool_events)
-                if stop or self._hook_halt:
-                    status, reason = self._stopped(stop)
-                    break
-                if progress_guard is not None and monitor is not None:
-                    diff_hash = await asyncio.to_thread(monitor.diff_hash)
-                    if monitor.disabled:
-                        progress_guard = None
-                    else:
-                        from karox6.tools.shell import ShellTool
-
-                        for call in message.tool_calls:
-                            if isinstance(self._lookup(call.name), ShellTool):
-                                command = _command_text(call.arguments)
-                            elif call.name in _PAGE_TOOLS:  # testing a page in the browser
-                                command = f"{call.name} {canonical_arguments(call.arguments)}"
-                            else:
-                                continue
-                            result = tool_events.get(call.id)
-                            if command:
-                                progress_guard.note_command(
-                                    command,
-                                    success=result is not None and not is_tool_failure(result),
-                                )
-                        progress_notice = progress_guard.observe(
-                            steps,
-                            diff_hash,
-                            self.files.read_count,
-                            self.usage.output_tokens - start_output_tokens,
-                        )
-                        if progress_notice is not None:
-                            self._notice("progress_guard", progress_notice, emit)
+            response = await self._reply(turn)
         except ProviderError as exc:
-            status, reason = "error", str(exc)
-            emit(ev.ErrorEvent(code=exc.code, message=str(exc)))
-        except asyncio.CancelledError:
-            status, reason = "cancelled", "cancelled"
-            raise
-        except Exception as exc:  # a bug in KaroX must still end the run cleanly
-            status, reason = "error", f"internal error: {type(exc).__name__}: {exc}"
-            emit(ev.ErrorEvent(code="internal", message=reason))
-        finally:
-            self._cool_down()
-            if not self.config.chat:  # in a chat a dev server goes on between the turns
-                with contextlib.suppress(Exception):
-                    await self.close()
-            if self._snapshotting is not None:  # nothing was changed: the next turn takes it
-                await self._snapshotting.cancel()
-                self._snapshotting = self._broad_runs = None
-            if self._original is not None:
-                self._original.drop_tree()
-            files_changed: list[str] = []
-            with contextlib.suppress(Exception):
-                files_changed = await asyncio.to_thread(self.files.changed_files)
-            if self.config.snapshot_on_finish:
-                with contextlib.suppress(Exception):
-                    await asyncio.to_thread(
-                        write_snapshot,
-                        self.store.dir,
-                        self.workspace,
-                        files_changed,
-                        step=steps,
-                        status=status,
-                    )
-            run_files: list[str] | None = None
-            with contextlib.suppress(Exception):
-                now_files = await asyncio.to_thread(self._file_stamps, files_changed)
-                run_files = [
-                    p for p, stamp in now_files.items() if start_files.get(p, ...) != stamp
-                ]
-            now_usage = self.usage.to_dict()
-            finished = ev.RunFinished(
-                status=status,
-                reason=reason,
-                final_text=final_text,
-                steps=steps,
-                elapsed_s=round(time.monotonic() - started, 2),
-                usage=self.usage.to_dict(),
-                cost_usd=round(self.cost_usd, 6) if self.config.price else None,
-                files_changed=files_changed,
-                session_id=self.session_id,
-                run_usage={k: v - start_usage.get(k, 0) for k, v in now_usage.items()},
-                run_cost_usd=(round(self.cost_usd - start_cost, 6) if self.config.price else None),
-                run_files=run_files,
+            if not turn.may_ask_again(exc):
+                raise
+            turn.empties += 1
+            self._notice("empty", EMPTY_REPLY_NOTICE, turn.emit)
+            return True
+        if response is None:
+            return turn.end("limit", f"time limit {self.config.max_seconds:.0f}s")
+        self._taken_pictures.update(self._live_pictures(self.messages))
+        message = response.message
+        filtered = response.finish_reason == "content_filter"
+        if not (filtered and is_empty(message)):
+            # An empty refused reply is not kept: replaying an assistant turn with
+            # no content is itself rejected by the API on the next request.
+            self._append(message)
+        elif self._use_stand_in(turn.emit):
+            return True
+        turn.emit(
+            ev.AssistantMessage(
+                step=turn.steps,
+                text=message.content,
+                tool_calls=[c.to_dict() for c in message.tool_calls],
+                finish_reason=response.finish_reason,
             )
+        )
+        if response.finish_reason == "length":
+            return await self._cut_off(turn, response)
+        turn.truncations = 0  # the limit is on consecutive cut-off replies
+        self._effort = None  # a reply came through: back to the configured effort
+        if filtered:
+            # The provider cut the reply: neither the final answer nor calls to run.
+            turn.final_text = message.content
+            self._close_dangling_calls()
+            return turn.end("error", "the provider stopped the reply (content_filter)")
+        if not message.tool_calls:
+            turn.final_text = message.content
+            return await self._sent_back(turn)
+        results: dict[str, ev.ToolFinished] = {}
+
+        def record(event: ev.Event) -> None:
+            if isinstance(event, ev.ToolFinished):
+                results[event.call_id] = event
+            turn.emit(event)
+
+        stop = await self._run_calls(message.tool_calls, turn.ctx, record)
+        if stop or self._hook_halt:
+            return turn.end(*self._stopped(stop))
+        await self._watch_progress(turn, message.tool_calls, results)
+        return True
+
+    async def _reply(self, turn: _Turn) -> ModelResponse | None:
+        """The model's reply (None: out of time). A request refused for something the
+        session can change (too many pictures, pictures at all, the conversation outgrew
+        what the provider accepts) is changed and sent again; a recovery may meet the
+        next refusal (pictures, then the window)."""
+        recoveries, overflowed = 0, False
+        while True:
+            try:
+                return await self._call_model(turn.steps, turn.started, turn.emit)
+            except ProviderError as exc:
+                if recoveries == MAX_RECOVERIES or turn.may_ask_again(exc):
+                    raise
+                if (
+                    self._too_many_pictures(exc, turn.emit)
+                    or self._picture_refused(exc, turn.emit)
+                    or self._images_refused(exc, turn.emit)
+                    or self._tool_refused(exc, turn.emit)
+                ):
+                    recovered = True  # the same request, (fewer) pictures as notes
+                elif exc.code == "context_window":  # once: twice ends the run
+                    recovered = not overflowed and await self._recover_overflow(turn.emit)
+                    overflowed = True
+                else:
+                    recovered = turn.shrinks < MAX_SERVER_SHRINKS and (
+                        self._shrink_for_server(exc, turn.emit)
+                    )
+                    turn.shrinks += recovered
+                if not recovered:
+                    raise
+                recoveries += 1
+
+    async def _cut_off(self, turn: _Turn, response: ModelResponse) -> bool:
+        """After a reply that reached the token limit: tell the model why it was cut."""
+        message = response.message
+        turn.truncations += 1
+        if turn.truncations > 3:
+            return turn.end("error", "output repeatedly cut off at the token limit")
+        if message.tool_calls:
+            # Calls cut mid-arguments are answered as errors below; tell the
+            # model why so it does not resend the same oversized call.
+            stop = await self._run_calls(message.tool_calls, turn.ctx, turn.emit)
+            if stop or self._hook_halt:
+                return turn.end(*self._stopped(stop))
+        if not message.content.strip() and not message.tool_calls:
+            self._ease_effort(turn.emit)
+            self._notice("truncated", THINKING_CUT_NOTICE, turn.emit)
+            return True
+        written = len(message.content) + sum(len(call.arguments) for call in message.tool_calls)
+        spent = response.usage.output_tokens
+        barely = spent >= ROOMY_REPLY and written < spent  # text: about 3 characters a token
+        self._notice("truncated", BARELY_BEGUN_NOTICE if barely else TRUNCATION_NOTICE, turn.emit)
+        return True
+
+    async def _sent_back(self, turn: _Turn) -> bool:
+        """Whether a Stop hook sends the model back to work after its final answer."""
+        hooks = self.hooks
+        if not hooks or not hooks.has("Stop") or self._hook_halt:
+            return False
+        if turn.stop_blocks >= MAX_STOP_BLOCKS:
+            return False
+        asked = {
+            "stop_hook_active": turn.stop_blocks > 0,
+            "last_assistant_message": turn.final_text,
+        }
+        outcome = await hooks.run("Stop", asked)
+        self._hook_warnings(outcome, turn.emit)
+        if not outcome.block or outcome.halt:
+            return False
+        turn.stop_blocks += 1
+        why = outcome.reason or "(no reason given)"
+        self._notice("hook", f"A Stop hook says the task is not finished yet: {why}", turn.emit)
+        turn.final_text = ""
+        return True
+
+    async def _watch_progress(
+        self, turn: _Turn, calls: list[ToolCall], results: dict[str, ev.ToolFinished]
+    ) -> None:
+        """Remind the model to wrap up when its steps have led nowhere for long."""
+        if turn.guard is None or turn.monitor is None:
+            return
+        diff_hash = await asyncio.to_thread(turn.monitor.diff_hash)
+        if turn.monitor.disabled:
+            turn.guard = None
+            return
+        from karox6.tools.shell import ShellTool
+
+        for call in calls:
+            if isinstance(self._lookup(call.name), ShellTool):
+                command = _command_text(call.arguments)
+            elif call.name in _PAGE_TOOLS:  # testing a page in the browser
+                command = f"{call.name} {canonical_arguments(call.arguments)}"
+            else:
+                continue
+            result = results.get(call.id)
+            if command:
+                success = result is not None and not is_tool_failure(result)
+                turn.guard.note_command(command, success=success)
+        written = self.usage.output_tokens - turn.start_usage["output_tokens"]
+        notice = turn.guard.observe(turn.steps, diff_hash, self.files.read_count, written)
+        if notice is not None:
+            self._notice("progress_guard", notice, turn.emit)
+
+    async def _finish_turn(self, turn: _Turn) -> None:
+        self._cool_down()
+        if not self.config.chat:  # in a chat a dev server goes on between the turns
             with contextlib.suppress(Exception):
-                self.store.append("event", event=finished.to_dict())
-            emit(finished)
+                await self.close()
+        if self._snapshotting is not None:  # nothing was changed: the next turn takes it
+            await self._snapshotting.cancel()
+            self._snapshotting = self._broad_runs = None
+        if self._original is not None:
+            self._original.drop_tree()
+        files_changed: list[str] = []
+        with contextlib.suppress(Exception):
+            files_changed = await asyncio.to_thread(self.files.changed_files)
+        if self.config.snapshot_on_finish:
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(
+                    write_snapshot,
+                    self.store.dir,
+                    self.workspace,
+                    files_changed,
+                    step=turn.steps,
+                    status=turn.status,
+                )
+        run_files: list[str] | None = None
+        with contextlib.suppress(Exception):
+            now_files = await asyncio.to_thread(self._file_stamps, files_changed)
+            run_files = [p for p, at in now_files.items() if turn.start_files.get(p, ...) != at]
+        usage, priced = self.usage.to_dict(), bool(self.config.price)
+        finished = ev.RunFinished(
+            status=turn.status,
+            reason=turn.reason,
+            final_text=turn.final_text,
+            steps=turn.steps,
+            elapsed_s=round(time.monotonic() - turn.started, 2),
+            usage=usage,
+            cost_usd=round(self.cost_usd, 6) if priced else None,
+            files_changed=files_changed,
+            session_id=self.session_id,
+            run_usage={k: v - turn.start_usage.get(k, 0) for k, v in usage.items()},
+            run_cost_usd=round(self.cost_usd - turn.start_cost, 6) if priced else None,
+            run_files=run_files,
+        )
+        with contextlib.suppress(Exception):
+            self.store.append("event", event=finished.to_dict())
+        turn.emit(finished)
 
     async def close(self) -> None:
         """Stop what the tools started: background jobs, the browser."""
@@ -1933,6 +1923,35 @@ class Session:
             )
         )
         return True
+
+
+@dataclass
+class _Turn:
+    """One user turn under way: what its steps count and how it ends."""
+
+    ctx: ToolContext
+    emit: Callable[[ev.Event], None]
+    started: float
+    start_usage: dict[str, int]
+    start_cost: float
+    start_files: dict[str, tuple[int, int] | None] = field(default_factory=dict)
+    monitor: WorkspaceMonitor | None = None
+    guard: ProgressGuard | None = None
+    steps: int = 0
+    truncations: int = 0
+    empties: int = 0  # empty replies answered with EMPTY_REPLY_NOTICE
+    shrinks: int = 0  # requests made smaller after a server error that kept coming back
+    stop_blocks: int = 0  # times a Stop hook sent the model back to work
+    status: str = "completed"
+    reason: str = ""
+    final_text: str = ""
+
+    def end(self, status: str, reason: str) -> bool:
+        self.status, self.reason = status, reason
+        return False
+
+    def may_ask_again(self, exc: ProviderError) -> bool:
+        return exc.code == "empty_response" and self.empties < MAX_EMPTY_REPLIES
 
 
 class _CallTiming:
