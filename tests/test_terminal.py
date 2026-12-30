@@ -414,7 +414,7 @@ def test_every_command_answers(launch: Launcher) -> None:
     t = chat.term
     chat.say("/help", "Input & Shortcuts")
     t.key("pageup")  # the help is longer than this window: it scrolls like everything else
-    t.wait("/undo")
+    t.wait("/compact")
     t.key("end")
     chat.say("/clear", "Type a task to start.")
     chat.say("/status", "messages   0")

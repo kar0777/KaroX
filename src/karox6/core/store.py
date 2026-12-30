@@ -6,6 +6,7 @@ compaction), ``event`` (run_finished). Loading replays them in order.
 
 from __future__ import annotations
 
+import contextlib
 import itertools
 import json
 import re
@@ -15,7 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from karox6.core.messages import Message, Usage
+from karox6.core.messages import Message, ToolCall, Usage
 from karox6.settings import default_home as default_home  # noqa: PLC0414
 
 _SESSION_ID = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,199}")
@@ -37,6 +38,18 @@ class LoadedSession:
     messages: list[Message] = field(default_factory=list)
     usage: Usage = field(default_factory=Usage)
     cost_usd: float = 0.0
+
+    def replay(self, record: dict[str, Any]) -> None:
+        kind = record.get("kind")
+        if kind == "meta":
+            self.meta = record
+        elif kind == "message":
+            self.messages.append(Message.from_dict(record["message"]))
+        elif kind == "reset":
+            self.messages = [Message.from_dict(m) for m in record["messages"]]
+        elif kind == "usage":
+            self.usage.add(Usage.from_dict(record.get("usage") or {}))
+            self.cost_usd += float(record.get("cost_usd") or 0.0)
 
 
 class SessionStore:
@@ -93,20 +106,9 @@ class SessionStore:
         for line in path.read_text(encoding="utf-8", errors="replace").split("\n"):
             if not line.strip():
                 continue
-            try:
-                record = json.loads(line)
-            except json.JSONDecodeError:
-                continue  # a torn last line after a crash
-            kind = record.get("kind")
-            if kind == "meta":
-                loaded.meta = record
-            elif kind == "message":
-                loaded.messages.append(Message.from_dict(record["message"]))
-            elif kind == "reset":
-                loaded.messages = [Message.from_dict(m) for m in record["messages"]]
-            elif kind == "usage":
-                loaded.usage.add(Usage.from_dict(record.get("usage") or {}))
-                loaded.cost_usd += float(record.get("cost_usd") or 0.0)
+            # A line torn by a crash, a full disk or a power cut costs that line, not the session.
+            with contextlib.suppress(ValueError, KeyError, TypeError, AttributeError):
+                loaded.replay(json.loads(line))
         # A crash between an assistant tool call and its results leaves dangling calls:
         # answer them (outcome unknown) so providers accept the history. The results that did
         # arrive stay: their effects (edited files) are on disk either way.
@@ -176,31 +178,29 @@ def close_dangling_calls(messages: list[Message]) -> list[Message]:
 
     Every turn, not only the last: a resumed session appends after the repaired turn,
     and the repair itself lives only in memory, so the next load sees the gap mid-history.
+    A result whose call is lost goes too: an API refuses the whole history for it.
     """
     out: list[Message] = []
-    i = 0
-    while i < len(messages):
-        message = messages[i]
-        out.append(message)
-        i += 1
-        if message.role != "assistant" or not message.tool_calls:
-            continue
-        answered: set[str | None] = set()
-        while i < len(messages) and messages[i].role == "tool":
-            answered.add(messages[i].tool_call_id)
-            out.append(messages[i])
-            i += 1
-        out.extend(
-            Message(
-                "tool",
-                UNKNOWN_RESULT,
-                tool_call_id=call.id,
-                name=call.name,
-                is_error=True,
+    waiting: list[ToolCall] = []  # calls of the last assistant turn without a result
+
+    def close() -> None:
+        for call in waiting:
+            out.append(
+                Message("tool", UNKNOWN_RESULT, tool_call_id=call.id, name=call.name, is_error=True)
             )
-            for call in message.tool_calls
-            if call.id not in answered
-        )
+        waiting.clear()
+
+    for message in messages:
+        if message.role == "tool":
+            made = next((c for c in waiting if c.id == message.tool_call_id), None)
+            if made is not None:
+                waiting.remove(made)
+                out.append(message)
+            continue
+        close()
+        out.append(message)
+        waiting.extend(message.tool_calls)
+    close()
     return out
 
 
@@ -235,13 +235,15 @@ def resume_kwargs(
 
 def _task_line(line: str) -> str:
     """The first line the user wrote in this record; a fork has its history in one."""
-    record = json.loads(line)
-    said = record.get("messages") if record.get("kind") == "reset" else [record.get("message")]
-    for message in said or []:
-        if not message or message.get("role") != "user" or (message.get("meta") or {}).get("kind"):
-            continue
-        if text := str(message.get("content") or "").strip():
-            return text.splitlines()[0][:100]
+    with contextlib.suppress(ValueError, TypeError, AttributeError):  # a damaged line has none
+        record = json.loads(line)
+        said = record.get("messages") if record.get("kind") == "reset" else [record.get("message")]
+        for message in said or []:
+            if not message or message.get("role") != "user":
+                continue
+            text = str(message.get("content") or "").strip()
+            if text and not (message.get("meta") or {}).get("kind"):
+                return text.splitlines()[0][:100]
     return ""
 
 
@@ -254,9 +256,11 @@ def recent_sessions(
     for session_id in active_sessions(home, workspace=workspace)[:limit]:
         title = ""
         try:
-            with (root / session_id / "session.jsonl").open(encoding="utf-8") as fh:
+            with (root / session_id / "session.jsonl").open(
+                encoding="utf-8", errors="replace"
+            ) as fh:
                 title = next(filter(None, map(_task_line, itertools.islice(fh, 200))), "")
-        except (OSError, ValueError):
+        except OSError:
             pass
         out.append((session_id, title))
     return out

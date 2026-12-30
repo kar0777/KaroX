@@ -223,7 +223,7 @@ def test_user_mcp_config_wins_over_a_plugin(tmp_path, monkeypatch):
 
     started = []
 
-    async def fake_connect(name, spec):
+    async def fake_connect(name, spec, *_more):
         started.append((name, spec.get("command")))
         raise RuntimeError("not really")
 
