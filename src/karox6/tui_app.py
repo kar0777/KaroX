@@ -1260,6 +1260,15 @@ def _build_style(color: bool, theme: Theme | None = None) -> Style:
     )
 
 
+def _line(text: Callable[[], StyleAndTextTuples]) -> Window:
+    return Window(
+        content=FormattedTextControl(text, show_cursor=False),
+        height=1,
+        wrap_lines=False,
+        always_hide_cursor=True,
+    )
+
+
 class FullScreenTui:
     """Full-screen alternate-screen front end for :class:`karox6.tui.ChatApp`.
 
@@ -1362,145 +1371,11 @@ class FullScreenTui:
         )
         self._search_toolbar = SearchToolbar(ignore_case=True)
 
-        self._transcript_window = _TranscriptWindow(
-            content=self._transcript,
-            wrap_lines=False,
-            get_vertical_scroll=lambda _w: self._transcript.scroll_top,
-            right_margins=[_QuietScrollbar(display_arrows=False)],
-            always_hide_cursor=True,
-        )
-
-        def line(text: Callable[[], StyleAndTextTuples]) -> Window:
-            return Window(
-                content=FormattedTextControl(text, show_cursor=False),
-                height=1,
-                wrap_lines=False,
-                always_hide_cursor=True,
-            )
-
-        self._activity_window = line(self._activity_text)
-        self._status_window = line(self._status_bar_text)
-        self._box_top = line(lambda: self._roles(box_top(self._width(), self._glyph)))
-        self._box_bottom = line(self._box_bottom_text)
-        left, right = box_sides(self._glyph)
-        self._input_window = Window(
-            content=BufferControl(
-                buffer=self._input_buffer,
-                search_buffer_control=self._search_toolbar.control,
-                preview_search=True,
-            ),
-            height=Dimension(min=1, max=6),
-            dont_extend_height=True,
-            wrap_lines=True,
-            get_line_prefix=self._input_line_prefix,
-        )
-        self._answer_window = Window(
-            content=BufferControl(buffer=self._answer_buffer),
-            height=1,
-            wrap_lines=False,
-            get_line_prefix=lambda _ln, _wc: [("class:question-prompt", self._question_prompt)],
-        )
-        self._secret_window = Window(
-            content=BufferControl(
-                buffer=self._secret_buffer,
-                input_processors=[PasswordProcessor()],
-            ),
-            height=1,
-            wrap_lines=False,
-            get_line_prefix=lambda _ln, _wc: [("class:secret-prompt", self._secret_prompt)],
-        )
-        self._question_banner = line(self._question_banner_text)
-        self._pick_window = Window(
-            content=BufferControl(buffer=self._pick_buffer),
-            height=1,
-            wrap_lines=False,
-            get_line_prefix=lambda _ln, _wc: [("class:pick-prompt", "filter › ")],
-        )
-        self._pick_list = Window(
-            content=FormattedTextControl(self._pick_lines, show_cursor=False),
-            height=lambda: Dimension.exact(self._pick.rows() if self._pick else 1),
-            wrap_lines=False,
-            always_hide_cursor=True,
-        )
-        pick_panel = HSplit([line(self._pick_header), self._pick_list])
-        self._secret_banner = line(self._secret_banner_text)
-        self._attach_window = line(self._attach_text)
-
-        in_prompt = Condition(lambda: self._mode == "prompt")
-        in_running = Condition(lambda: self._mode == "running")
-        in_input = in_prompt | in_running
-        in_question = Condition(lambda: self._mode == "question")
-        in_secret = Condition(lambda: self._mode == "secret")
-        in_pick = Condition(lambda: self._mode == "pick")
-        has_attach = Condition(
-            lambda: (
-                self._chat_app is not None
-                and bool(self._chat_app.pending_images or self._chat_app.carried_images)
-            )
-        )
-
-        inside = HSplit(
-            [
-                ConditionalContainer(self._input_window, filter=in_input),
-                ConditionalContainer(self._answer_window, filter=in_question),
-                ConditionalContainer(self._secret_window, filter=in_secret),
-                ConditionalContainer(self._pick_window, filter=in_pick),
-                ConditionalContainer(self._attach_window, filter=in_input & has_attach),
-            ]
-        )
-        box = HSplit(
-            [
-                self._box_top,
-                VSplit(
-                    [
-                        Window(
-                            FormattedTextControl([("class:frame", left)]),
-                            width=cell_width(left),
-                            dont_extend_width=True,
-                        ),
-                        inside,
-                        Window(
-                            FormattedTextControl([("class:frame", right)]),
-                            width=cell_width(right),
-                            dont_extend_width=True,
-                        ),
-                    ]
-                ),
-                self._box_bottom,
-            ]
-        )
-        body = HSplit(
-            [
-                self._transcript_window,
-                self._activity_window,
-                ConditionalContainer(self._search_toolbar, filter=is_searching),
-                ConditionalContainer(self._question_banner, filter=in_question),
-                ConditionalContainer(self._secret_banner, filter=in_secret),
-                ConditionalContainer(pick_panel, filter=in_pick),
-                box,
-                self._status_window,
-            ]
-        )
-        root = FloatContainer(
-            content=body,
-            floats=[
-                Float(
-                    xcursor=True,
-                    ycursor=True,
-                    attach_to_window=self._input_window,
-                    content=CompletionsMenu(
-                        max_height=8,
-                        scroll_offset=1,
-                        display_arrows=True,
-                        extra_filter=in_prompt & ~is_searching,
-                    ),
-                )
-            ],
-        )
+        self._make_windows()
 
         depth = {0: ColorDepth.DEPTH_1_BIT, 4: ColorDepth.DEPTH_4_BIT, 8: ColorDepth.DEPTH_8_BIT}
         self._app: Application[None] = Application(
-            layout=Layout(root, focused_element=self._input_window),
+            layout=Layout(self._screen(), focused_element=self._input_window),
             style=_build_style(color, self._theme),
             color_depth=depth.get(self._theme.depth, ColorDepth.DEPTH_24_BIT)
             if color
@@ -2159,16 +2034,151 @@ class FullScreenTui:
 
     # -- key bindings ------------------------------------------------------------------
 
-    def _build_key_bindings(self) -> KeyBindings:
-        keys = KeyBindings()
+    def _make_windows(self) -> None:
+        self._transcript_window = _TranscriptWindow(
+            content=self._transcript,
+            wrap_lines=False,
+            get_vertical_scroll=lambda _w: self._transcript.scroll_top,
+            right_margins=[_QuietScrollbar(display_arrows=False)],
+            always_hide_cursor=True,
+        )
 
-        in_prompt = Condition(lambda: self._mode == "prompt")
-        completion_running = Condition(lambda: self._input_buffer.completion_running)
-        in_running = Condition(lambda: self._mode == "running")
-        in_input = in_prompt | in_running
-        in_question = Condition(lambda: self._mode == "question")
-        in_secret = Condition(lambda: self._mode == "secret")
-        in_modal = in_question | in_secret
+        self._activity_window = _line(self._activity_text)
+        self._status_window = _line(self._status_bar_text)
+        self._box_top = _line(lambda: self._roles(box_top(self._width(), self._glyph)))
+        self._box_bottom = _line(self._box_bottom_text)
+        self._input_window = Window(
+            content=BufferControl(
+                buffer=self._input_buffer,
+                search_buffer_control=self._search_toolbar.control,
+                preview_search=True,
+            ),
+            height=Dimension(min=1, max=6),
+            dont_extend_height=True,
+            wrap_lines=True,
+            get_line_prefix=self._input_line_prefix,
+        )
+        self._answer_window = Window(
+            content=BufferControl(buffer=self._answer_buffer),
+            height=1,
+            wrap_lines=False,
+            get_line_prefix=lambda _ln, _wc: [("class:question-prompt", self._question_prompt)],
+        )
+        self._secret_window = Window(
+            content=BufferControl(
+                buffer=self._secret_buffer,
+                input_processors=[PasswordProcessor()],
+            ),
+            height=1,
+            wrap_lines=False,
+            get_line_prefix=lambda _ln, _wc: [("class:secret-prompt", self._secret_prompt)],
+        )
+        self._question_banner = _line(self._question_banner_text)
+        self._pick_window = Window(
+            content=BufferControl(buffer=self._pick_buffer),
+            height=1,
+            wrap_lines=False,
+            get_line_prefix=lambda _ln, _wc: [("class:pick-prompt", "filter › ")],
+        )
+        self._pick_list = Window(
+            content=FormattedTextControl(self._pick_lines, show_cursor=False),
+            height=lambda: Dimension.exact(self._pick.rows() if self._pick else 1),
+            wrap_lines=False,
+            always_hide_cursor=True,
+        )
+        self._secret_banner = _line(self._secret_banner_text)
+        self._attach_window = _line(self._attach_text)
+
+    def _screen(self) -> FloatContainer:
+        """The windows in their places, each shown in its modes."""
+        in_input = self._in_mode("prompt", "running")
+        in_question = self._in_mode("question")
+        in_secret = self._in_mode("secret")
+        in_pick = self._in_mode("pick")
+        has_attach = Condition(
+            lambda: (
+                self._chat_app is not None
+                and bool(self._chat_app.pending_images or self._chat_app.carried_images)
+            )
+        )
+
+        inside = HSplit(
+            [
+                ConditionalContainer(self._input_window, filter=in_input),
+                ConditionalContainer(self._answer_window, filter=in_question),
+                ConditionalContainer(self._secret_window, filter=in_secret),
+                ConditionalContainer(self._pick_window, filter=in_pick),
+                ConditionalContainer(self._attach_window, filter=in_input & has_attach),
+            ]
+        )
+        left, right = box_sides(self._glyph)
+        box = HSplit(
+            [
+                self._box_top,
+                VSplit(
+                    [
+                        Window(
+                            FormattedTextControl([("class:frame", left)]),
+                            width=cell_width(left),
+                            dont_extend_width=True,
+                        ),
+                        inside,
+                        Window(
+                            FormattedTextControl([("class:frame", right)]),
+                            width=cell_width(right),
+                            dont_extend_width=True,
+                        ),
+                    ]
+                ),
+                self._box_bottom,
+            ]
+        )
+        pick_panel = HSplit([_line(self._pick_header), self._pick_list])
+        body = HSplit(
+            [
+                self._transcript_window,
+                self._activity_window,
+                ConditionalContainer(self._search_toolbar, filter=is_searching),
+                ConditionalContainer(self._question_banner, filter=in_question),
+                ConditionalContainer(self._secret_banner, filter=in_secret),
+                ConditionalContainer(pick_panel, filter=in_pick),
+                box,
+                self._status_window,
+            ]
+        )
+        return FloatContainer(
+            content=body,
+            floats=[
+                Float(
+                    xcursor=True,
+                    ycursor=True,
+                    attach_to_window=self._input_window,
+                    content=CompletionsMenu(
+                        max_height=8,
+                        scroll_offset=1,
+                        display_arrows=True,
+                        extra_filter=self._in_mode("prompt") & ~is_searching,
+                    ),
+                )
+            ],
+        )
+
+    def _build_key_bindings(self) -> KeyBindings:
+        """The keys of every mode. Of two that match, the one added last wins."""
+        keys = KeyBindings()
+        self._add_scroll_keys(keys)
+        self._add_turn_keys(keys)
+        self._add_dialog_keys(keys)
+        self._add_picker_keys(keys)
+        self._add_prompt_keys(keys)
+        self._add_edit_keys(keys)
+        return keys
+
+    def _in_mode(self, *modes: str) -> Condition:
+        return Condition(lambda: self._mode in modes)
+
+    def _add_scroll_keys(self, keys: KeyBindings) -> None:
+        """The conversation scrolls in every mode."""
 
         def _end_should_scroll() -> bool:
             if self._transcript.follow:
@@ -2177,8 +2187,6 @@ class FullScreenTui:
                 return True
             buf = self._app.current_buffer
             return not buf.text or buf.document.is_cursor_at_the_end_of_line
-
-        # -- conversation scrolling (available in all modes) --
 
         @keys.add("pageup", eager=True)
         def _page_up(event: KeyPressEvent) -> None:
@@ -2210,7 +2218,25 @@ class FullScreenTui:
             if self._transcript.scroll_to_bottom():
                 event.app.invalidate()
 
-        # -- running turn interrupt --
+    def _alt_key(self, event: KeyPressEvent) -> bool:
+        """Alt+Enter and Alt+V arrive as Escape plus the key in one read. Where Escape
+        is eager (a stop must not wait for a possible second key) a two-key binding
+        would never see its second key, so the pair is recognised here."""
+        pending = event.key_processor.input_queue
+        if not pending or is_searching():
+            return False
+        if pending[0].key in (Keys.ControlM, Keys.ControlJ):
+            self._input_buffer.insert_text("\n")
+        elif pending[0].key == "v":
+            self._attach_clipboard_image()
+        else:
+            return False
+        pending.popleft()
+        return True
+
+    def _add_turn_keys(self, keys: KeyBindings) -> None:
+        """Stopping the turn that runs."""
+        in_running = self._in_mode("running")
 
         @keys.add("c-c", eager=True, filter=in_running)
         @keys.add("<sigint>", eager=True, filter=in_running)
@@ -2220,32 +2246,20 @@ class FullScreenTui:
                 self._turn_interrupt_fn()
             event.app.invalidate()
 
-        def alt_key(event: KeyPressEvent) -> bool:
-            """Alt+Enter and Alt+V arrive as Escape plus the key in one read. Where Escape
-            is eager (a stop must not wait for a possible second key) a two-key binding
-            would never see its second key, so the pair is recognised here."""
-            pending = event.key_processor.input_queue
-            if not pending or is_searching():
-                return False
-            if pending[0].key in (Keys.ControlM, Keys.ControlJ):
-                self._input_buffer.insert_text("\n")
-            elif pending[0].key == "v":
-                self._attach_clipboard_image()
-            else:
-                return False
-            pending.popleft()
-            return True
-
         @keys.add("escape", eager=True, filter=in_running)
         def _escape_running(event: KeyPressEvent) -> None:
-            if alt_key(event):
+            if self._alt_key(event):
                 return
             if self._input_buffer.complete_state is not None:
                 self._input_buffer.cancel_completion()  # closes the menu, not the turn
             else:
                 _stop_turn(event)
 
-        # -- inline question & secret dialogs --
+    def _add_dialog_keys(self, keys: KeyBindings) -> None:
+        """A question, or a secret typed unseen."""
+        in_question = self._in_mode("question")
+        in_secret = self._in_mode("secret")
+        in_modal = in_question | in_secret
 
         @keys.add("enter", filter=in_question)
         def _submit_question(event: KeyPressEvent) -> None:
@@ -2284,9 +2298,9 @@ class FullScreenTui:
             if self._question_future is not None and not self._question_future.done():
                 self._question_future.set_exception(EOFError())
 
-        # -- the list picker --
-
-        in_pick = Condition(lambda: self._mode == "pick")
+    def _add_picker_keys(self, keys: KeyBindings) -> None:
+        """The list picker."""
+        in_pick = self._in_mode("pick")
 
         def _move(delta: int) -> Callable[[KeyPressEvent], None]:
             def handler(event: KeyPressEvent) -> None:
@@ -2325,7 +2339,10 @@ class FullScreenTui:
             del event
             self._pick_done(None)
 
-        # -- main prompt editing, history, completions & exit --
+    def _add_prompt_keys(self, keys: KeyBindings) -> None:
+        """The waiting prompt: exit, the queue, completions, a second line."""
+        in_prompt = self._in_mode("prompt")
+        completing = has_completions | Condition(lambda: self._input_buffer.completion_running)
 
         @keys.add("c-c", eager=True, filter=in_prompt)
         @keys.add("<sigint>", eager=True, filter=in_prompt)
@@ -2365,10 +2382,10 @@ class FullScreenTui:
         @keys.add(
             "escape",
             eager=True,  # the command may end any moment: no wait for a second key
-            filter=in_prompt & Condition(_queued) & ~(has_completions | completion_running),
+            filter=in_prompt & Condition(_queued) & ~completing,
         )
         def _clear_queue(event: KeyPressEvent) -> None:
-            if alt_key(event):
+            if self._alt_key(event):
                 return
             # Messages typed while a command waits (a model list, the bridge): Esc
             # takes them back, as it does during a turn.
@@ -2377,7 +2394,7 @@ class FullScreenTui:
             )
             self.invalidate()
 
-        @keys.add("escape", filter=in_prompt & (has_completions | completion_running))
+        @keys.add("escape", filter=in_prompt & completing)
         def _cancel_completion(event: KeyPressEvent) -> None:
             del event
             self._input_buffer.cancel_completion()
@@ -2392,7 +2409,11 @@ class FullScreenTui:
             del event
             self._attach_clipboard_image()  # reading the clipboard must not block typing
 
-        @keys.add(Keys.BracketedPaste, filter=in_input & ~is_searching)
+    def _add_edit_keys(self, keys: KeyBindings) -> None:
+        """Writing, which a running turn does not stop."""
+        writing = self._in_mode("prompt", "running") & ~is_searching
+
+        @keys.add(Keys.BracketedPaste, filter=writing)
         def _bracketed_paste(event: KeyPressEvent) -> None:
             if not event.data:
                 # The Windows Terminal sends an empty bracketed paste when the clipboard
@@ -2404,17 +2425,17 @@ class FullScreenTui:
                 return
             self._insert_paste(event.data)
 
-        @keys.add("c-v", filter=in_input & ~is_searching)
+        @keys.add("c-v", filter=writing)
         def _ctrl_v(event: KeyPressEvent) -> None:
             del event
             self._paste_from_clipboard()
 
-        @keys.add("c-j", filter=in_input & ~is_searching)
+        @keys.add("c-j", filter=writing)
         def _ctrl_j(event: KeyPressEvent) -> None:
             del event
             self._input_buffer.insert_text("\n")
 
-        @keys.add("tab", filter=in_input & ~is_searching)
+        @keys.add("tab", filter=writing)
         def _tab(event: KeyPressEvent) -> None:
             del event
             buf = self._input_buffer
@@ -2423,14 +2444,14 @@ class FullScreenTui:
             else:
                 buf.start_completion(select_first=True)
 
-        @keys.add("s-tab", filter=in_input & ~is_searching)
+        @keys.add("s-tab", filter=writing)
         def _shift_tab(event: KeyPressEvent) -> None:
             del event
             buf = self._input_buffer
             if buf.complete_state:
                 buf.complete_previous()
 
-        @keys.add("enter", filter=in_input & ~is_searching)
+        @keys.add("enter", filter=writing)
         def _enter(event: KeyPressEvent) -> None:
             if self._paste_tasks:
                 # A clipboard read is still running: the message goes out once its
@@ -2438,8 +2459,6 @@ class FullScreenTui:
                 self._enter_waiting = True
                 return
             self._submit(event)
-
-        return keys
 
     def _submit(self, event: KeyPressEvent | None) -> None:
         """Enter: a line end inside a paste, a completion, or the message itself. The
