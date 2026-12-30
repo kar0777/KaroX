@@ -188,31 +188,13 @@ class Session:
             ),
             *(extra_tools or []),
         ]
-        if config.subagents and tools is None:
-            from karox6.tools.agent import AgentTool
-
-            self.tools.append(AgentTool(self._spawn_subagent))
-        if config.final_check and tools is None:
-            from karox6.tools.finalcheck import FinalCheckTool, has_pytest
-
-            if has_pytest(self.workspace):
-                self.tools.append(FinalCheckTool())
         self.skills: list[Any] = []
         self._git_root = _git_root(self.workspace)
-        if config.skills and tools is None:
-            from karox6.skills import SkillTool, discover
-
-            self.skills = discover(self.workspace, config.home, git_root=self._git_root)
-            if any(s.kind == "skill" for s in self.skills):
-                self.tools.append(SkillTool(self.skills))
         self.hooks: Any = None  # karox6.hooks.Hooks when the user or a plugin has some
         self.hook_problems: list[str] = []
-        if config.hooks and tools is None:
-            from karox6.hooks import Hooks, load
-
-            found = load(config.home, self.hook_problems)
-            if found:
-                self.hooks = Hooks(found, session_id="", workspace=self.workspace, shell=self.shell)
+        if tools is None:
+            self._add_optional_tools()
+            self._load_hooks()
         self._session_started = False
         # pictures no longer resent, and why (_recent_pictures, _picture_refused)
         self._retired_pictures: dict[str, str] = {}
@@ -249,24 +231,7 @@ class Session:
         self.before_change: Callable[[], Awaitable[None]] | None = None
         self.guard = LoopGuard(hard_stop=config.loop_hard_stop)
         self.approver = approver
-        append = config.system_append
-        if "skill" in self._tool_map:
-            from karox6.skills import listing
-
-            append = "\n\n".join(p for p in (append, listing(self.skills)) if p)
-        base = config.system_prompt
-        if base is None and "final_check" in self._tool_map:
-            base = FINAL_CHECK_PROMPT
-        if config.chat and config.system_prompt is None:
-            base = with_chat(base or BASE_PROMPT)
-        self.system_prompt = build_system_prompt(
-            self.workspace,
-            self.shell,
-            base=base,
-            append=append,
-            git_root=self._git_root,
-            home=config.home,
-        )
+        self.system_prompt = self._first_prompt()
         if self.resumed:
             self._keep_prompt(self.session_id)
         self._last_input_tokens = 0
@@ -290,6 +255,53 @@ class Session:
                 shell=self.shell.flavor,
                 system_prompt=self.system_prompt,
             )
+
+    def _add_optional_tools(self) -> None:
+        """The tools that depend on the config and on what the workspace holds."""
+        config = self.config
+        if config.subagents:
+            from karox6.tools.agent import AgentTool
+
+            self.tools.append(AgentTool(self._spawn_subagent))
+        if config.final_check:
+            from karox6.tools.finalcheck import FinalCheckTool, has_pytest
+
+            if has_pytest(self.workspace):
+                self.tools.append(FinalCheckTool())
+        if config.skills:
+            from karox6.skills import SkillTool, discover
+
+            self.skills = discover(self.workspace, config.home, git_root=self._git_root)
+            if any(s.kind == "skill" for s in self.skills):
+                self.tools.append(SkillTool(self.skills))
+
+    def _load_hooks(self) -> None:
+        if not self.config.hooks:
+            return
+        from karox6.hooks import Hooks, load
+
+        if found := load(self.config.home, self.hook_problems):
+            self.hooks = Hooks(found, session_id="", workspace=self.workspace, shell=self.shell)
+
+    def _first_prompt(self) -> str:
+        config, append = self.config, self.config.system_append
+        if "skill" in self._tool_map:
+            from karox6.skills import listing
+
+            append = "\n\n".join(p for p in (append, listing(self.skills)) if p)
+        base = config.system_prompt
+        if base is None and "final_check" in self._tool_map:
+            base = FINAL_CHECK_PROMPT
+        if config.chat and config.system_prompt is None:
+            base = with_chat(base or BASE_PROMPT)
+        return build_system_prompt(
+            self.workspace,
+            self.shell,
+            base=base,
+            append=append,
+            git_root=self._git_root,
+            home=config.home,
+        )
 
     def _keep_prompt(self, session_id: str) -> None:
         """Go on with the system prompt a conversation began with when only its snapshot of
