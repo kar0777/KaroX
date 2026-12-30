@@ -19,6 +19,8 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+MAX_DIRTY = 2_000  # files changed before the run that are watched: 60,000 took a second
+
 
 @dataclass(slots=True)
 class FileTracker:
@@ -39,7 +41,8 @@ class FileTracker:
         if status is not None:
             self._in_git = True
             self._git_baseline, self.start_head = status
-            self._dirty = {rel: self._state(rel) for rel in self._git_baseline}
+            if len(self._git_baseline) <= MAX_DIRTY:
+                self._dirty = {rel: self._state(rel) for rel in self._git_baseline}
 
     @property
     def git_base(self) -> str | None:
@@ -115,7 +118,7 @@ class FileTracker:
             out |= {
                 p
                 for p in now & baseline
-                if self._was_written(p) or self._state(p) != self._dirty.get(p)
+                if self._was_written(p) or (p in self._dirty and self._state(p) != self._dirty[p])
             }
             if self._in_git and head != self.start_head:
                 out |= self._ours(_git_committed(self.workspace, self.start_head, head))
