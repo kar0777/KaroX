@@ -2951,4 +2951,9 @@ Asked for: a leap that costs nothing. Looked at first: what KaroX loses in long 
   it and are repaired: tool calls an API refuses to take back, line endings outside an edit, hidden files and brackets in searches. No fault left in the last runs (dev20).
 - MCP servers: an argument schema went to the API as the server wrote it, and one the API refuses failed EVERY request of the conversation (`mcp/schema.py`; the refusals are from bug reports and a survey of 21,812 public tool
   lists). The session also repairs a refusal it does not know (`_tool_refused`). In the situations b10 ends with HTTP 400, dev21 goes on. Not tried with real public servers.
+- `/mcp login SERVER` (`mcp/signin.py`): sign-in to remote MCP servers. The descriptions of 13 of 14 public servers were read correctly (the 14th asks for no sign-in); a whole sign-in at a public server was not tried.
+- Damaged session files (cut lines, lost lines, zero bytes): 4,000 random ones load, and what loads is a history an API takes.
+- Two independent reviews by another model (Codex, read-only, about five minutes each) of the night's changes, of the remote access and of the daily chat: about 25 real faults, repaired with a test each that fails on the
+  old code (17a4db1, 6a06d7c). Worth doing before every release. Left as they are: `/undo` also takes back edits the user made during the turn (the files are listed, `/redo` returns them); an OAuth grant holds for every
+  folder served from the same home; two conversations of one connector share the record of what was read; a helper file git does not know that is missing from the baseline can count as "shows the change".
 - Looked at and not built: see D-032.
