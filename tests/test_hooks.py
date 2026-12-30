@@ -471,8 +471,9 @@ def test_questions_of_one_run_are_numbered_through(tmp_path):
 
     session.approver = yes
     for _ in range(2):
-        asked = [e.request_id for e in _run(session, "go") if isinstance(e, ev.ApprovalRequested)]
-        assert asked == ["approval-1", "approval-2"]
+        events = _run(session, "go")
+        asked = [e.request_id for e in events if isinstance(e, ev.ApprovalRequested)]
+        assert asked == ["approval-1", "approval-2"], [e for e in events if e.type == "notice"]
 
 
 def test_a_session_start_hook_can_end_the_run(tmp_path):

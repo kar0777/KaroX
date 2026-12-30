@@ -313,33 +313,73 @@ class BrowserTool:
 
     async def _run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         action = str(args.get("action") or "")
-        chrome = self.chrome
         if action == "close":
-            await chrome.stop()
+            await self.chrome.stop()
             return ToolResult("The browser is closed.")
         if action in ("show", "hide"):
-            urls = [p.url for p in chrome.pages.values() if p.url] if chrome.running else []
-            await chrome.start(headless=action == "hide", urls=urls or None)
-            tab = await chrome.tab()
-            await chrome.settle(tab, budget=8.0)
-            said = (
-                "The browser window is open on the user's screen: ask them to do the step "
-                "(log in, solve the CAPTCHA, review the payment), then continue here."
-                if action == "show"
-                else "The browser runs in the background again."
-            )
-            return await self._page(tab, said, full_page=True)
+            return await self._window(action)
         if action == "steps":
             return await self._steps(args, ctx)
-        tab = await chrome.tab()
+        tab = await self.chrome.tab()
         if tab.dialog is not None and action not in ("dialog", "tabs", "tab"):
-            return ToolResult(
-                f"Error: a {tab.dialog['type']} dialog is open: {tab.dialog['message']!r}. "
-                "Answer it with action=dialog accept=true|false (text= for a prompt).",
-                is_error=True,
+            return _error(
+                f"a {tab.dialog['type']} dialog is open: {tab.dialog['message']!r}. "
+                "Answer it with action=dialog accept=true|false (text= for a prompt)."
             )
         if action == "open":
             return await self._open(args, ctx)
+        found = await self._with_refs(tab, args)
+        return found if isinstance(found, ToolResult) else await self._act(action, tab, found, ctx)
+
+    async def _act(
+        self, action: str, tab: Tab, args: dict[str, Any], ctx: ToolContext
+    ) -> ToolResult:
+        """One action on the page in ``tab``."""
+        match action:
+            case "snapshot":
+                find, full = str(args.get("find") or ""), bool(args.get("full"))
+                return await self._page(tab, "", full_page=True, find=find, full=full)
+            case "click" | "hover":
+                return await self._click(tab, args, ctx, hover=action == "hover")
+            case "drag":
+                return await self._drag(tab, args, ctx)
+            case "type":
+                return await self._type(tab, args, ctx)
+            case "press":
+                return await self._press(tab, args, ctx)
+            case "select":
+                option = str(args.get("text") or "")
+                blocked = await self._payment_gate(tab, option, f"choose {option!r}", ctx)
+                return blocked or await self._select(tab, args)
+            case "scroll":
+                return await self._scroll(tab, args)
+            case "screenshot":
+                return await self._screenshot(tab, args)
+            case "back" | "forward":
+                return await self._go(tab, action)
+            case "reload":
+                await self.chrome.send(tab, "Page.reload")
+                await self.chrome.settle(tab, budget=15.0)
+                return await self._page(tab, "Reloaded.", full_page=True)
+            case "wait":
+                return await self._wait(tab, args)
+            case "tabs":
+                return ToolResult(self._tab_list())
+            case "tab" | "close_tab":
+                return await self._other_tab(action, args)
+            case "js":
+                return await self._js(tab, args, ctx)
+            case "console":
+                self._console_seen[tab.target_id] = tab.console_total
+                return ToolResult("\n".join(tab.console) or "No errors or warnings on this page.")
+            case "dialog":
+                return await self._answer(tab, args, ctx)
+            case "upload":
+                return await self._upload(tab, args, ctx)
+        return _error(f"unknown action {action!r}; one of: {', '.join(ACTIONS)}")
+
+    async def _with_refs(self, tab: Tab, args: dict[str, Any]) -> dict[str, Any] | ToolResult:
+        """The arguments with a CSS selector given as ``ref`` turned into the ref it means."""
         for name in ("ref", "to_ref"):
             wanted = str(args.get(name) or "").strip()
             if re.fullmatch(r"\[(f\d+)?e\d+\]", wanted):  # as the page text shows it
@@ -348,133 +388,114 @@ class BrowserTool:
             if not wanted or _REF.match(wanted):
                 continue
             css = wanted.removeprefix("css=")
-            found = await chrome.call(tab, f"window.__karox.select({json.dumps(css)})")
+            found = await self.chrome.call(tab, f"window.__karox.select({json.dumps(css)})")
             if found.get("error"):
                 return _error(f"{name}={wanted!r}: {found['error']}")
             args = {**args, name: found["ref"]}
-        if action == "snapshot":
-            return await self._page(
-                tab,
-                "",
-                full_page=True,
-                find=str(args.get("find") or ""),
-                full=bool(args.get("full")),
-            )
-        if action in ("click", "hover"):
-            return await self._click(tab, args, ctx, hover=action == "hover")
-        if action == "drag":
-            return await self._drag(tab, args, ctx)
-        if action == "type":
-            return await self._type(tab, args, ctx)
-        if action == "press":
-            key = str(args.get("key") or "")
-            key = key.strip() or ("Space" if key else "")
-            if not key:
-                return _error("press needs key=, e.g. Enter")
-            if split_keys(key)[1].lower() in ("enter", "space") and (
-                blocked := await self._payment_gate(tab, "", f"press {key}", ctx)
-            ):
-                return blocked
-            await chrome.key(tab, key)
-            await chrome.settle(tab)
-            return await self._page(tab, f"Pressed {key}.")
-        if action == "select":
-            option = str(args.get("text") or "")
-            if blocked := await self._payment_gate(tab, option, f"choose {option!r}", ctx):
-                return blocked
-            return await self._select(tab, args)
-        if action == "scroll":
-            return await self._scroll(tab, args)
-        if action == "screenshot":
-            return await self._screenshot(tab, args)
-        if action in ("back", "forward"):
-            history = await chrome.send(tab, "Page.getNavigationHistory")
-            index = history.get("currentIndex", 0) + (-1 if action == "back" else 1)
-            entries = history.get("entries", [])
-            if not 0 <= index < len(entries):
-                return _error(f"there is no page to go {action} to")
-            await chrome.send(tab, "Page.navigateToHistoryEntry", {"entryId": entries[index]["id"]})
-            await chrome.settle(tab, budget=15.0)
-            return await self._page(tab, f"Went {action}.", full_page=True)
-        if action == "reload":
-            await chrome.send(tab, "Page.reload")
-            await chrome.settle(tab, budget=15.0)
-            return await self._page(tab, "Reloaded.", full_page=True)
-        if action == "wait":
-            return await self._wait(tab, args)
-        if action == "tabs":
-            return ToolResult(self._tab_list())
-        if action in ("tab", "close_tab"):
-            targets = list(chrome.pages)
-            index = args.get("index")
-            if index is None and action == "close_tab" and chrome.current in targets:
-                index = targets.index(chrome.current) + 1
-            if not isinstance(index, int) or not 1 <= index <= len(targets):
-                return _error(f"index must be 1..{len(targets)}\n{self._tab_list()}")
-            target = targets[index - 1]
-            if action == "close_tab":
-                await chrome.close_tab(target)
-                return ToolResult(f"Closed tab {index}.\n{self._tab_list()}")
-            tab = await chrome.switch(target)
-            return await self._page(tab, f"Switched to tab {index}.", full_page=True)
-        if action == "js":
-            code = str(args.get("code") or "")
-            if not code.strip():
-                return _error("js needs code=")
-            host = urlsplit(tab.url).hostname or tab.url
-            if blocked := await self._js_gate(tab, ctx):
-                return blocked
-            if (urlsplit(tab.url).hostname or tab.url) != host:
-                return _error("the page moved to another site meanwhile; read it again")
-            try:
-                value = await chrome.evaluate(tab, code, timeout=30.0)
-            except BrowserError as exc:
-                if not _LEFT.search(str(exc)):
-                    raise
-                await chrome.settle(tab, budget=8.0)
-                said = "The page was loaded again, or left, before the script gave a value."
-                return await self._page(tab, said, full_page=True)
-            text = (
-                value
-                if isinstance(value, str)
-                else json.dumps(value, ensure_ascii=False, default=str)
-            )
-            if len(text) > JS_RESULT_CHARS:
-                text = text[:JS_RESULT_CHARS] + f"... ({len(text)} chars in all)"
-            if LEAVES.search(code):  # `location.reload()` returns before the page is gone
-                await asyncio.sleep(0.1)
-                if tab.loading:
-                    await chrome.settle(tab, budget=8.0)
-            note = MADE_EVENTS_NOTE if MADE_EVENTS.search(code) else ""
-            return ToolResult(f"Result: {text}" + self._extras(tab) + note)
-        if action == "console":
-            lines = list(tab.console)
-            self._console_seen[tab.target_id] = tab.console_total
-            return ToolResult("\n".join(lines) if lines else "No errors or warnings on this page.")
-        if action == "dialog":
-            if tab.dialog is None:
-                return _error("no dialog is open")
-            message = str(tab.dialog.get("message") or "")
-            if (
-                args.get("accept")
-                and _PAYMENT.search(message)
-                and (
-                    blocked := await self._payment_gate(
-                        tab, message[:120], "accept the dialog", ctx
-                    )
-                )
-            ):
-                return blocked
-            await chrome.answer_dialog(
-                tab, accept=bool(args.get("accept")), text=str(args.get("text") or "")
-            )
-            await chrome.settle(tab)
-            return await self._page(tab, "Answered the dialog.")
-        if action == "upload":
-            return await self._upload(tab, args, ctx)
-        return _error(f"unknown action {action!r}; one of: {', '.join(ACTIONS)}")
+        return args
 
     # -- actions ---------------------------------------------------------------------
+
+    async def _window(self, action: str) -> ToolResult:
+        chrome = self.chrome
+        urls = [p.url for p in chrome.pages.values() if p.url] if chrome.running else []
+        await chrome.start(headless=action == "hide", urls=urls or None)
+        tab = await chrome.tab()
+        await chrome.settle(tab, budget=8.0)
+        said = (
+            "The browser window is open on the user's screen: ask them to do the step "
+            "(log in, solve the CAPTCHA, review the payment), then continue here."
+            if action == "show"
+            else "The browser runs in the background again."
+        )
+        return await self._page(tab, said, full_page=True)
+
+    async def _press(self, tab: Tab, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        chrome = self.chrome
+        key = str(args.get("key") or "")
+        key = key.strip() or ("Space" if key else "")
+        if not key:
+            return _error("press needs key=, e.g. Enter")
+        if split_keys(key)[1].lower() in ("enter", "space") and (
+            blocked := await self._payment_gate(tab, "", f"press {key}", ctx)
+        ):
+            return blocked
+        await chrome.key(tab, key)
+        await chrome.settle(tab)
+        return await self._page(tab, f"Pressed {key}.")
+
+    async def _go(self, tab: Tab, action: str) -> ToolResult:
+        chrome = self.chrome
+        history = await chrome.send(tab, "Page.getNavigationHistory")
+        index = history.get("currentIndex", 0) + (-1 if action == "back" else 1)
+        entries = history.get("entries", [])
+        if not 0 <= index < len(entries):
+            return _error(f"there is no page to go {action} to")
+        await chrome.send(tab, "Page.navigateToHistoryEntry", {"entryId": entries[index]["id"]})
+        await chrome.settle(tab, budget=15.0)
+        return await self._page(tab, f"Went {action}.", full_page=True)
+
+    async def _other_tab(self, action: str, args: dict[str, Any]) -> ToolResult:
+        chrome = self.chrome
+        targets = list(chrome.pages)
+        index = args.get("index")
+        if index is None and action == "close_tab" and chrome.current in targets:
+            index = targets.index(chrome.current) + 1
+        if not isinstance(index, int) or not 1 <= index <= len(targets):
+            return _error(f"index must be 1..{len(targets)}\n{self._tab_list()}")
+        target = targets[index - 1]
+        if action == "close_tab":
+            await chrome.close_tab(target)
+            return ToolResult(f"Closed tab {index}.\n{self._tab_list()}")
+        tab = await chrome.switch(target)
+        return await self._page(tab, f"Switched to tab {index}.", full_page=True)
+
+    async def _js(self, tab: Tab, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        chrome = self.chrome
+        code = str(args.get("code") or "")
+        if not code.strip():
+            return _error("js needs code=")
+        host = urlsplit(tab.url).hostname or tab.url
+        if blocked := await self._js_gate(tab, ctx):
+            return blocked
+        if (urlsplit(tab.url).hostname or tab.url) != host:
+            return _error("the page moved to another site meanwhile; read it again")
+        try:
+            value = await chrome.evaluate(tab, code, timeout=30.0)
+        except BrowserError as exc:
+            if not _LEFT.search(str(exc)):
+                raise
+            await chrome.settle(tab, budget=8.0)
+            said = "The page was loaded again, or left, before the script gave a value."
+            return await self._page(tab, said, full_page=True)
+        text = (
+            value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, default=str)
+        )
+        if len(text) > JS_RESULT_CHARS:
+            text = text[:JS_RESULT_CHARS] + f"... ({len(text)} chars in all)"
+        if LEAVES.search(code):  # `location.reload()` returns before the page is gone
+            await asyncio.sleep(0.1)
+            if tab.loading:
+                await chrome.settle(tab, budget=8.0)
+        note = MADE_EVENTS_NOTE if MADE_EVENTS.search(code) else ""
+        return ToolResult(f"Result: {text}" + self._extras(tab) + note)
+
+    async def _answer(self, tab: Tab, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        chrome = self.chrome
+        if tab.dialog is None:
+            return _error("no dialog is open")
+        message = str(tab.dialog.get("message") or "")
+        if (
+            args.get("accept")
+            and _PAYMENT.search(message)
+            and (blocked := await self._payment_gate(tab, message[:120], "accept the dialog", ctx))
+        ):
+            return blocked
+        await chrome.answer_dialog(
+            tab, accept=bool(args.get("accept")), text=str(args.get("text") or "")
+        )
+        await chrome.settle(tab)
+        return await self._page(tab, "Answered the dialog.")
 
     async def _steps(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         """Several actions in one call, each through its own checks; the first that fails
