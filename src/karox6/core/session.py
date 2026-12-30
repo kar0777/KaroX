@@ -289,6 +289,7 @@ class Session:
         self._effort: str | None = None  # eased reasoning effort after an all-thinking cut
         self._deadline: float | None = None  # monotonic end of the current run
         self._learned_window: int | None = None  # from a context-window error
+        self._still_big = 0  # tokens left by a compaction that could not get under the threshold
         self._stand_in: tuple[str, str] | None = None  # (configured model, the one asked instead)
         self._model_facts: tuple[str, ModelInfo] | None = None  # (model, what is known)
         if not self.resumed:
@@ -453,6 +454,10 @@ class Session:
                     status, reason = "limit", limit
                     break
                 await self._maybe_compact(emit)
+                limit = self._limit_reached(steps, started)  # a checkpoint costs time and money
+                if limit:
+                    status, reason = "limit", limit
+                    break
                 steps += 1
                 empty_again = overflowed = False
                 for recovery in range(MAX_RECOVERIES + 1):
@@ -1093,13 +1098,9 @@ class Session:
             raise
 
         stop: str | None = None
-        for call, result in zip(calls, results, strict=True):
-            assert result is not None
-            if self.guard.observe(call.name, call.arguments) and stop is None:
-                stop = (
-                    f"the same {call.name} call was repeated {self.config.loop_hard_stop} times "
-                    "in a row"
-                )
+        if self.guard.observe_step([(call.name, call.arguments) for call in calls]):
+            what = " + ".join(dict.fromkeys(call.name for call in calls))
+            stop = f"the same {what} call was repeated {self.config.loop_hard_stop} times in a row"
         notes = self.jobs.drain_finished()
         last = results[-1]
         if notes and last is not None:
@@ -1830,6 +1831,7 @@ class Session:
         signatures, encrypted reasoning items, the reasoning field's name) is dropped,
         since another API rejects or misreads it. The conversation itself stays."""
         self._learned_window = None
+        self._still_big = 0
         self._model_facts = None
         self._last_input_tokens = 0
         self._last_cached_tokens = 0
@@ -1953,8 +1955,17 @@ class Session:
     async def _maybe_compact(self, emit: Callable[[ev.Event], None]) -> None:
         threshold = self._threshold()
         before = self.context_tokens()
-        if before < threshold:
+        if before < max(threshold, self._still_big * 1.2):
             return
+        self._still_big = 0
+        await self._compact(before, threshold, emit)
+        after = self.context_tokens()
+        if after >= threshold:
+            # What must stay (a very long task message) is over the threshold by itself:
+            # the next checkpoint waits until there is something new to shorten.
+            self._still_big = after
+
+    async def _compact(self, before: int, threshold: int, emit: Callable[[ev.Event], None]) -> None:
         # Cutting the middle out of old tool results costs no model call, but it rewrites
         # early messages, so a provider with a prompt cache reads the whole conversation
         # again at the full price (measured: 0-6k of 250-300k tokens cached on the call
@@ -2163,10 +2174,20 @@ class Session:
                 f"shortened: {keep.strip()}"
             )
         ask = Message("user", wanted, meta={"kind": "compaction_request"})
-        request.messages = self._wire([*head, ask])  # the same pictures rule as every step
         # Tool schemas stay in the first try so the cached prefix is reused; a model that
         # answers with a tool call instead of text gets one retry without tools.
-        summary = await self._summary_call(request, emit)
+        for recovery in range(MAX_RECOVERIES + 1):
+            request.messages = self._wire([*head, ask])  # the same pictures rule as every step
+            try:
+                summary = await self._summary_call(request, emit)
+                break
+            except ProviderError as exc:
+                if recovery == MAX_RECOVERIES or not (
+                    self._too_many_pictures(exc, emit)
+                    or self._picture_refused(exc, emit)
+                    or self._images_refused(exc, emit)
+                ):
+                    raise
         if summary is None:
             return False
         if not summary:

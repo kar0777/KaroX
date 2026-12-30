@@ -2,7 +2,7 @@
 chat, so ChatGPT (web), Claude and other hosted clients can use KaroX on this machine.
 
 The server runs as a child process (its own process group, so it can be stopped politely
-and remove its Tailscale route); its output goes to <home>/mcp/bridge.log, from which the
+and remove its Tailscale route); its output goes to <home>/mcp/bridge-<pid>.log, from which the
 connector URL is read. The bridge stops with the chat.
 """
 
@@ -34,7 +34,9 @@ class BridgeError(Exception):
 class Bridge:
     def __init__(self, home: Path) -> None:
         self.home = home
-        self.log_path = home / "mcp" / "bridge.log"
+        # One per KaroX: with a shared file a second chat showed the address and the approval
+        # code of the first one's bridge.
+        self.log_path = home / "mcp" / f"bridge-{os.getpid()}.log"
         self.process: subprocess.Popen[bytes] | None = None
         self.url: str | None = None
         self.where = ""
@@ -110,6 +112,13 @@ class Bridge:
 
     def stop(self) -> None:
         """Ask the server to stop (it removes its Tailscale route); kill it if it hangs."""
+        try:
+            self._stop()
+        finally:
+            with contextlib.suppress(OSError):  # it names the token
+                self.log_path.unlink(missing_ok=True)
+
+    def _stop(self) -> None:
         process, self.process, self.url = self.process, None, None
         if process is None or process.poll() is not None:
             return

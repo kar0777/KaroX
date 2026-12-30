@@ -1393,3 +1393,51 @@ def test_the_end_of_a_run_closes_what_its_tools_opened(tmp_path):
     tool.description, tool.parameters = "", {"type": "object", "properties": {}}
     run(Session(config(tmp_path), ScriptedProvider([Turn(text="x")]), extra_tools=[tool]))
     assert closed == [1]
+
+
+def test_a_repeated_reply_of_several_calls_is_stopped(tmp_path):
+    both = [("read", {"file_path": "a"}), ("read", {"file_path": "b"})]
+    session = Session(
+        config(tmp_path, loop_hard_stop=4), ScriptedProvider([Turn(calls=both) for _ in range(9)])
+    )
+    events = run(session)
+    assert finish(events).status == "loop"
+    assert finish(events).steps == 4
+
+
+def test_a_task_over_the_threshold_is_not_summarized_at_every_step(tmp_path):
+    messages = [Message("user", "a very long task " * 400)]
+    messages += [Message("assistant", "x" * 400) for _ in range(9)]
+    steps = [Turn(calls=[("glob", {"pattern": f"*.{i}"})]) for i in range(6)]
+    provider = ScriptedProvider([Turn(text="checkpoint"), *steps, Turn(text="done")])
+    session = Session(config(tmp_path, compact_at_tokens=1_000), provider, messages=messages)
+    events = run(session, "continue")
+    assert finish(events).status == "completed"
+    asked = [r for r in provider.requests if r.messages[-1].content == COMPACTION_INSTRUCTION]
+    assert len(asked) == 1
+
+
+def test_a_cost_limit_reached_by_the_checkpoint_ends_the_run(tmp_path):
+    messages = [Message("user", "original")] + [Message("assistant", "x" * 400) for _ in range(9)]
+    costly = Usage(input_tokens=1_000_000)
+    provider = ScriptedProvider([Turn(text="checkpoint", usage=costly), Turn(text="done")])
+    session = Session(
+        config(tmp_path, compact_at_tokens=100, max_cost_usd=0.5, price=Price(1.0, 1.0, 1.0)),
+        provider,
+        messages=messages,
+    )
+    assert finish(run(session, "continue")).status == "limit"
+    assert len(provider.requests) == 1
+
+
+def test_a_checkpoint_refused_for_its_pictures_is_asked_without_them(tmp_path):
+    picture = tmp_path / "p.png"
+    picture.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 50)
+    shown = [{"path": str(picture), "media_type": "image/png"}]
+    messages = [Message("user", "original"), Message("user", "look", images=shown)]
+    messages += [Message("assistant", "x" * 400) for _ in range(9)]
+    refused = ProviderError("bad_request", "this model does not support image input", status=400)
+    provider = ScriptedProvider([Turn(error=refused), Turn(text="checkpoint"), Turn(text="done")])
+    session = Session(config(tmp_path, compact_at_tokens=100), provider, messages=messages)
+    assert finish(run(session, "continue")).status == "completed"
+    assert not any(m.images for m in provider.requests[1].messages)

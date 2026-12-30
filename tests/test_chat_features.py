@@ -734,3 +734,21 @@ def test_a_picture_pasted_while_the_answer_streams_is_told_after_it(tmp_path, mo
     asyncio.run(app.paste_image())
     assert "goes with your" not in term.text
     assert "goes with your" in "".join(app._held)
+
+
+@needs_git
+def test_a_redo_after_a_compaction_tells_the_model_the_files_are_back(tmp_path):
+    turns = [Turn(text="hello " * 9000), *write_turn("a.txt", "x\n"), Turn(text="long " * 9000)]
+    turns += [Turn(text="checkpoint"), Turn(text="ok")]
+    _, provider, _, ws = chat(
+        tmp_path,
+        turns,
+        ["hi", "make a.txt", "tell", "/compact", "/undo", "/undo", "/redo", "go on", "/quit"],
+        snapshots=True,
+    )
+    assert (ws / "a.txt").exists()
+    said = [m.content for m in provider.requests[-1].messages]
+    undone = [i for i, text in enumerate(said) if "undid the last turn" in text]
+    back = [i for i, text in enumerate(said) if "put that turn back" in text]
+    assert undone
+    assert back > undone

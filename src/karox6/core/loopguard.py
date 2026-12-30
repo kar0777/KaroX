@@ -62,6 +62,14 @@ class LoopGuard:
     _count: int = 0
     _pending: list[str] = field(default_factory=list)
 
+    def observe_step(self, calls: list[tuple[str, str]]) -> bool:
+        """Record the calls of one reply. Several different ones count as one call, so that
+        a reply repeated as a whole is noticed too."""
+        if len(set(calls)) > 1:
+            names = " + ".join(name for name, _ in calls)
+            return self.observe(names, " ".join(canonical_arguments(raw) for _, raw in calls))
+        return any([self.observe(name, raw) for name, raw in calls])
+
     def observe(self, tool: str, raw_arguments: str) -> bool:
         """Record one executed call. Returns True when the hard stop is reached."""
         canonical = canonical_arguments(raw_arguments)

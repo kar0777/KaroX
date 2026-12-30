@@ -596,3 +596,13 @@ def test_cleaning_up_leaves_other_programs_alone(
         (tmp_path / name).touch()
     update._cleanup_old_launchers("python")
     assert [p.name for p in tmp_path.iterdir()] == ["other.exe.backup.old"]
+
+
+def test_a_login_in_the_repository_address_is_not_shown_or_kept(tmp_path):
+    secret = update.Source("https://me:s3cret@git.example.com/k.git", "main")
+    assert secret.shown == "https://git.example.com/k.git"
+    assert update.Source("git@github.com:a/b.git").shown == "git@github.com:a/b.git"
+    update.check_cached(tmp_path, secret, fetch=lambda _source: ("1.0", "abc"))
+    assert "s3cret" not in (tmp_path / update.STATE_FILE).read_text(encoding="utf-8")
+    failed = subprocess.CompletedProcess([], 1, "", f"fatal: unable to access '{secret.repo}'")
+    assert "s3cret" not in update._tail(failed)

@@ -224,15 +224,18 @@ async def _new(talk: _Talk, preset: Preset) -> Choice | None:
     base_url = preset.base_url
     if not base_url:
         base_url = (await talk.read_line("Server URL (e.g. http://127.0.0.1:11434/v1): ")).strip()
+        while base_url and (wrong := _wrong_url(base_url)):
+            base_url = (await talk.read_line(f"  {wrong}\nServer URL: ")).strip()
         if not base_url:
             write("setup cancelled\n")
             return None
     name = preset.name
     if not name:  # the user's own server: they say what to call it
-        guess = _name_for(base_url)
+        guess = _free_name(_name_for(base_url), base_url)
         typed = (await talk.read_line(f"Name for this provider [{guess}]: ")).strip()
         name = _clean_name(typed) or guess
-    old = load_key(home, name)
+    key_name = _key_name(home, name, base_url, preset=bool(preset.name))
+    old = load_key(home, key_name)
     key = old
     if not preset.keyless:
         ask = "API key (hidden; Enter keeps the saved one): "
@@ -245,14 +248,14 @@ async def _new(talk: _Talk, preset: Preset) -> Choice | None:
     if model is None:
         return None
     if key and key != old:
-        where = save_key(home, key, name)
+        where = save_key(home, key, key_name)
         write(f"key saved (encrypted for your user) in {where}\n")
     # Always its own key name, also with no key yet: the unnamed key (another provider's,
     # from an older setup) must never be sent here.
     values = {"provider": preset.provider, "base_url": base_url, "model": model}
-    save_provider(name, {**values, "saved_key": name})
+    save_provider(name, {**values, "saved_key": key_name})
     write(f"saved: {name}, model {model}. Next time just run: karox\n\n")
-    return Choice(preset.provider, base_url, model, key, name)
+    return Choice(preset.provider, base_url, model, key, key_name)
 
 
 async def _model(
@@ -317,6 +320,47 @@ def _on_this_computer(base_url: str) -> bool:
     """A server on this computer (Ollama, LM Studio): it takes no key."""
     host = urlsplit(base_url if "//" in base_url else f"//{base_url}").hostname or ""
     return host.lower() in ("localhost", "127.0.0.1", "::1")
+
+
+def _wrong_url(base_url: str) -> str:
+    """What is wrong with a typed address, or ""."""
+    try:
+        parts = urlsplit(base_url if "//" in base_url else f"//{base_url}")
+        _ = parts.port
+    except ValueError as exc:
+        return f"not a server address: {exc}"
+    return "" if parts.hostname else "not a server address: it names no host"
+
+
+def _same_server(table: dict[str, Any], base_url: str) -> bool:
+    return _host(table).lower() == _host({"base_url": base_url}).lower()
+
+
+def _free_name(guess: str, base_url: str) -> str:
+    """``guess``, numbered when another server is saved under that name."""
+    saved = saved_providers()
+    name, number = guess, 1
+    while name in saved and not _same_server(saved[name], base_url):
+        number += 1
+        name = f"{guess}-{number}"
+    return name
+
+
+def _key_name(home: Path, name: str, base_url: str, *, preset: bool) -> str:
+    """The name the key of this server is kept under: never one that holds the key of
+    another server, which would then be sent here."""
+    saved = saved_providers()
+    own = saved.get(name)
+    if own is not None and _same_server(own, base_url):
+        return str(own.get("saved_key") or name)
+    if own is None and preset:
+        return name
+    used = {str(table.get("saved_key") or other) for other, table in saved.items()}
+    key_name, number = name, 1
+    while key_name in used or load_key(home, key_name):
+        number += 1
+        key_name = f"{name}-{number}"
+    return key_name
 
 
 def _host(table: dict[str, Any]) -> str:

@@ -925,7 +925,7 @@ async def _chat_async(args: argparse.Namespace, splash: Any = None) -> int:
 
             raise asyncio.CancelledError from None
         if typed:
-            save_key(home, typed, getattr(args, "saved_key", None) or "")
+            save_key(home, typed, app.key_name)
             app.provider.api_key = typed
             app.bridge_agent_args += ["--api-key-env", "KAROX_BRIDGE_API_KEY"]
             app.bridge_env = {"KAROX_BRIDGE_API_KEY": typed}

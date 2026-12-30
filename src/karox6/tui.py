@@ -23,6 +23,7 @@ from collections.abc import Awaitable, Callable, Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any, Protocol
+from urllib.parse import urlsplit
 
 from karox6 import __version__
 from karox6.chat_features import (
@@ -1404,7 +1405,12 @@ class ChatApp:
             return
         record, dropped = self._undone.pop()
         files = await self._move_files(record, back=False)
-        self.session.extend(dropped)
+        if dropped:
+            self.session.extend(dropped)
+        else:  # the undo left a note instead (_undo): it no longer holds
+            self.session.note_for_model(
+                "redo", "[The user put that turn back: the files hold its changes again.]"
+            )
         self._turns.append(record)
         title = clip(_plain_text(record.prompt), 70)
         self.write(f"redid: {self.paint('bold', title)}\n")
@@ -2580,7 +2586,9 @@ class ChatApp:
             lines.append(f"cost       ${s.cost_usd:.4f}")
         bridge = self._bridge_instance
         if bridge is not None and bridge.running():
-            lines.append(f"bridge     {bridge.mode} {bridge.url}")
+            # not the whole address: it ends with the key to this computer
+            host = urlsplit(bridge.url or "").hostname or "starting"
+            lines.append(f"bridge     {bridge.mode} {host} (/bridge url shows the address)")
         self.write("\n".join(lines) + "\n")
 
     def _show_cost(self) -> None:

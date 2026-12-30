@@ -54,6 +54,8 @@ _PEP440 = re.compile(
 )
 _PRE = {"a": 0, "alpha": 0, "b": 1, "beta": 1, "c": 2, "rc": 2}
 
+_NO_LOGIN = re.compile(r"(\b[a-zA-Z][\w+.-]*://)[^/\s@]+@")
+
 Out = Callable[[str], None]
 
 
@@ -65,6 +67,12 @@ class UpdateError(RuntimeError):
 class Source:
     repo: str = DEFAULT_REPO
     branch: str = DEFAULT_BRANCH
+
+    @property
+    def shown(self) -> str:
+        """The repository without a name and password in its address: what is printed and
+        kept in files."""
+        return _NO_LOGIN.sub(r"\1", self.repo)
 
     @classmethod
     def from_settings(
@@ -193,7 +201,7 @@ def run_update(
     old = installed(python)
     temp = Path(tempfile.mkdtemp(prefix="karox6-update-", dir=workdir))
     try:
-        out(f"fetching {source.branch} from {source.repo} ...")
+        out(f"fetching {source.branch} from {source.shown} ...")
         repo = temp / "repo"
         _git(
             temp,
@@ -205,7 +213,7 @@ def run_update(
             source.branch,
             source.repo,
             str(repo),
-            what=f"cannot fetch {source.branch} from {source.repo}",
+            what=f"cannot fetch {source.branch} from {source.shown}",
             timeout=600,
         )
         head = _git(repo, "rev-parse", "HEAD").strip()
@@ -218,7 +226,7 @@ def run_update(
         _cleanup_old_launchers(python)
         (repo / "src" / "karox6" / "_build.py").write_text(
             '"""Written by `karox update`: where this build came from."""\n\n'
-            f"REPO = {source.repo!r}\nBRANCH = {source.branch!r}\nCOMMIT = {head!r}\n",
+            f"REPO = {source.shown!r}\nBRANCH = {source.branch!r}\nCOMMIT = {head!r}\n",
             encoding="utf-8",
             newline="\n",
         )
@@ -467,7 +475,7 @@ def check_cached(
     # right after installing something newer), so a different build asks again.
     fresh = (
         isinstance(state, dict)
-        and state.get("repo") == source.repo
+        and state.get("repo") == source.shown
         and state.get("branch") == source.branch
         and state.get("installed", "") == mine.commit
         and 0 <= now - checked < CHECK_EVERY_S
@@ -478,7 +486,7 @@ def check_cached(
         except Exception:
             version, commit = "", ""
         state = {
-            "repo": source.repo,
+            "repo": source.shown,
             "branch": source.branch,
             "checked": now,
             "version": version,
@@ -676,7 +684,10 @@ def _git_ok(cwd: Path, *args: str) -> bool:
 def _tail(proc: subprocess.CompletedProcess[str], lines: int = 15) -> str:
     text = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip().splitlines()
     # git/pip stderr lands in UpdateError text that is painted raw — no CSI/OSC through.
-    return "\n".join(f"  {_plain_text(line)}" for line in text[-lines:]) or "  (no output)"
+    return (
+        "\n".join(f"  {_NO_LOGIN.sub(r'\1', _plain_text(line))}" for line in text[-lines:])
+        or "  (no output)"
+    )
 
 
 def _remove_tree(path: Path) -> None:

@@ -87,6 +87,12 @@
 - `browser`: a wait for a text that never comes ends the list of steps, Enter on a payment button inside a frame asks first, a file downloaded in one page test is not given to the next. `desktop`: a click by position presses what is there now.
 - `final_check` runs a test file that was named although pytest would not find it in its folder by itself. `job_kill` on Windows says when a process may be left.
 - Sign-in to MCP servers and other secrets: a token goes only over https (or to this computer), also one that was saved before; a client description that was withdrawn no longer counts.
+- Uninstall: a path with spaces (macOS, Linux) or brackets (Windows) could delete another folder; `KAROX_HOME` pointing at the home folder is never deleted.
+- `/setup`: a second server with the same suggested name was sent the first one's saved key; a wrong server address ended the setup with an error; a key typed at the first message is kept for the provider in use.
+- `/status` no longer shows the bridge's address with its token; two chats of one user no longer read each other's bridge log (address, approval code).
+- `karox update`: a name and password inside `KAROX_UPDATE_REPO` are not printed or written to files.
+- A reply of several calls repeated as a whole is stopped like a single repeated call.
+- Long conversations: a task message larger than the compaction threshold no longer costs a checkpoint at every step; the cost, time and step limits hold right after a checkpoint; a checkpoint refused for its pictures is asked again without them; `/redo` after a compaction tells the model that the files are back.
 
 ## [6.0.0b10] - 2026-12-27
 

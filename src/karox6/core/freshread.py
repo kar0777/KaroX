@@ -170,4 +170,6 @@ def claims(reply: str, none: str = "no faults") -> str:
     for line in text.splitlines()[:1] + text.splitlines()[-1:]:
         if re.fullmatch(rf"[\W_]*{none}[\W_]*", line, re.IGNORECASE):
             return ""
-    return text[:12_000]
+    if len(text) > 12_000:
+        return text[:12_000] + "\n[the report was longer: its end is left out here]"
+    return text

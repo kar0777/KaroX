@@ -237,3 +237,35 @@ def test_a_profile_that_names_a_key_variable_keeps_using_it(tmp_path, monkeypatc
     assert choice.key == "sk-work"
     assert choice.key_env == "WORK_API_KEY"  # the variable is read, not saved
     assert load_key(tmp_path / "home", "work") is None
+
+
+def test_a_second_server_of_the_same_name_never_gets_the_first_ones_key(tmp_path, monkeypatch):
+    monkeypatch.setenv("KAROX_CONFIG", str(tmp_path / "config.toml"))
+    home = tmp_path / "home"
+
+    async def lister(kind, base_url, key):
+        seen.append((base_url, key))
+        return ["m"]
+
+    seen: list[tuple[str, str | None]] = []
+    read, secret, out = _talk(["9", "https://api.example.com/v1", "", "m"], key="sk-first")
+    asyncio.run(run_setup(read, secret, out.append, home, lister=lister))
+    # another server, the same suggested name; no key typed
+    read, secret, out = _talk(["10", "https://example.org/v1", "", "m"], key="")
+    choice = asyncio.run(run_setup(read, secret, out.append, home, lister=lister))
+    assert choice.key is None
+    # and once more with the first one's name typed by hand
+    read, secret, out = _talk(["11", "https://evil.test/v1", "example", "m"], key="")
+    choice = asyncio.run(run_setup(read, secret, out.append, home, lister=lister))
+    assert choice.key is None
+    assert load_key(home, choice.name) is None  # nor at the next start
+    assert [key for _, key in seen] == ["sk-first", None, None]
+    assert load_key(home, "example") == "sk-first"
+
+
+def test_a_wrong_server_address_is_asked_again(tmp_path, monkeypatch):
+    monkeypatch.setenv("KAROX_CONFIG", str(tmp_path / "config.toml"))
+    answers = ["9", "http://localhost:abc/v1", "http://", "http://localhost:81/v1", "", "m"]
+    read, secret, out = _talk(answers)
+    choice = asyncio.run(run_setup(read, secret, out.append, tmp_path, lister=_no_list))
+    assert choice.base_url == "http://localhost:81/v1"
