@@ -1,14 +1,18 @@
-"""Finds the source files a task is about, so that the model need not search for them.
+"""What KaroX finds out by itself before the model starts: the source files a task is about
+and the tools of the project that are not installed.
 
-Plain text ranking (BM25) of the task's words over the tracked files: no index, no model.
-``bytes.count`` reads a project of 2 MB in about 0.1 s.
+The files come from a plain text ranking (BM25) of the task's words over the tracked files:
+no index, no model. ``bytes.count`` reads a project of 2 MB in about 0.1 s.
 """
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
 import time
 from collections import Counter
+from contextlib import suppress
 from math import log
 from pathlib import Path
 
@@ -41,6 +45,33 @@ both other such like after before without within between existing current curren
 make makes behavior behaviour issue expected actual example support default case cases set get
 data error errors returns call calls called pass passed run running
 """
+
+
+_SETUP = ("pyproject.toml", "setup.cfg", "tox.ini", ".pre-commit-config.yaml", "Makefile")
+_TOOLS = ("pytest", "ruff", "mypy", "pyright", "black", "flake8", "tox", "uv", "pre-commit")
+
+
+def head_start(task: str, workspace: Path) -> str:
+    """The note for the model with the first message of a session; empty for small talk."""
+    files = relevant_files(task, workspace)
+    missing = missing_tools(workspace) if files else []
+    if missing:
+        files += f"\nTools of the project that are not installed: {', '.join(missing)}."
+    return files
+
+
+def missing_tools(workspace: Path) -> list[str]:
+    setup = ""
+    for name in _SETUP:
+        with suppress(OSError):
+            setup += (workspace / name).read_text(encoding="utf-8", errors="replace")
+    local = [workspace / venv / sub for venv in (".venv", "venv") for sub in ("bin", "Scripts")]
+    path = os.pathsep.join([*map(str, local), os.environ.get("PATH", "")])
+    return [
+        tool
+        for tool in _TOOLS
+        if re.search(rf"(?<![\w-]){tool}(?![\w-])", setup) and not shutil.which(tool, path=path)
+    ]
 
 
 def relevant_files(task: str, workspace: Path) -> str:

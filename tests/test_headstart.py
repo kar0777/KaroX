@@ -1,7 +1,7 @@
 import asyncio
 import subprocess
 
-from karox6.core.relevant import relevant_files
+from karox6.core.headstart import head_start, missing_tools, relevant_files
 from karox6.core.session import Session, SessionConfig
 from karox6.providers.scripted import ScriptedProvider, Turn
 
@@ -40,7 +40,7 @@ def test_nothing_is_said_without_words_files_or_time(tmp_path, monkeypatch):
     project(tmp_path, app__auth_py=AUTH)
     assert relevant_files("fix the error", tmp_path) == ""
     assert relevant_files("Zebra giraffe antelope elephant", tmp_path) == ""
-    monkeypatch.setattr("karox6.core.relevant.SECONDS", -1)
+    monkeypatch.setattr("karox6.core.headstart.SECONDS", -1)
     assert relevant_files(TASK, tmp_path) == ""
 
 
@@ -48,7 +48,7 @@ def test_only_the_first_message_of_a_session_gets_the_files(tmp_path):
     work = tmp_path / "work"
     project(work, app__auth_py=AUTH)
     provider = ScriptedProvider([Turn(text="one"), Turn(text="two")])
-    config = SessionConfig(model="m", workspace=work, home=tmp_path / "home", find_files=True)
+    config = SessionConfig(model="m", workspace=work, home=tmp_path / "home", head_start=True)
     session = Session(config, provider)
 
     async def talk():
@@ -61,3 +61,12 @@ def test_only_the_first_message_of_a_session_gets_the_files(tmp_path):
     assert len(notes) == 1
     assert "app/auth.py" in notes[0].content
     assert session.messages.index(notes[0]) == 1
+
+
+def test_tools_of_the_project_that_are_missing_are_named(tmp_path, monkeypatch):
+    project(tmp_path, app__auth_py=AUTH)
+    (tmp_path / "pyproject.toml").write_text("[tool.ruff]\n[tool.mypy]\n[tool.tox-uv]\n")
+    monkeypatch.setattr("shutil.which", lambda tool, path: "/bin/mypy" if tool == "mypy" else None)
+    assert missing_tools(tmp_path) == ["ruff"]
+    assert head_start(TASK, tmp_path).endswith("not installed: ruff.")
+    assert head_start("hello", tmp_path) == ""

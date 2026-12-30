@@ -53,7 +53,7 @@ class SessionConfig:
     fresh_look: bool = False  # the same with pictures of a newly built page (A/B)
     fresh_early: bool = False  # both as soon as the agent begins to test, not at the end (A/B)
     page_tests: bool = False  # the browser tool runs a file of page tests again and again (A/B)
-    find_files: bool = False  # name the files a task is about with its first message (A/B)
+    head_start: bool = False  # the files a task is about, told with its first message (A/B)
     progress_guard: bool = True  # wrap-up notice after prolonged steps without progress
     retry: RetryPolicy = field(default_factory=RetryPolicy)
 
