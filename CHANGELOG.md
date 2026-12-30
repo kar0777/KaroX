@@ -5,6 +5,7 @@
 ### Added
 
 - `/compact what to keep`: the shortened conversation holds on to it in full detail.
+- `/mcp login SERVER` signs in to a remote MCP server in the browser (OAuth with PKCE); the token is kept like the API key, sent to that address only and renewed by itself. `/mcp logout SERVER` removes it. The descriptions of 13 public servers (Linear, Notion, GitHub, Figma and others) are read correctly; a whole sign-in was tried only on a server of our own.
 
 ### Changed
 
@@ -61,7 +62,6 @@
 - Config files that start with a byte order mark (Windows PowerShell writes one) are read.
 - When a model's API still refuses the schema of an MCP tool, KaroX tells that tool's arguments in words and goes on, instead of ending the conversation.
 - A conversation that is too long for the model is shortened also when Z.ai, Moonshot, Alibaba, Groq or GitHub Copilot say so, and when a gateway wraps the reason in a long text. Before, the run ended with an error.
-- `/mcp login SERVER` signs in to a remote MCP server in the browser (OAuth with PKCE); the token is kept like the API key, sent to that address only and renewed by itself. `/mcp logout SERVER` removes it. The descriptions of 13 public servers (Linear, Notion, GitHub, Figma and others) are read correctly; a whole sign-in was tried only on a server of our own.
 - A saved session with damaged lines (a power cut, a full disk) can be continued: the damaged lines are left out, and so is a tool result whose call was lost, for which an API refused every further request.
 - MCP config: the arguments of a server may be one line (`"args": "-y some-server"`, before every letter became an argument) and the command a list with its arguments.
 
