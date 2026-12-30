@@ -2966,6 +2966,8 @@ Asked for: a leap that costs nothing. Looked at first: what KaroX loses in long 
   that fails only after another one is named as "passed on its own" and does not stop the verdict; a background process that outlives its shell is reported with the shell's exit code; without ripgrep a search pattern
   that backtracks badly holds the tool up; a git filter that hangs holds up the snapshot at the start.
 - Review nine (the repairs of seven and eight: 10 remarks, 9 repaired, most of them rare). Kept: a `SessionStart` hook that ends with code 2 adds nothing and does not stop the chat; only `"continue": false` does.
+- State at 51cf432 (2026-12-30, 04:50): 2,603 tests, 0 failures on Windows, the same suite without a failure on Linux; start 156 to 193 ms and 31 MiB idle, as b10. Nothing is pushed: a release of the repairs alone waits for the
+  user's word, as `lean1` showed no gain on single tasks and `evo5` is half done.
 - Situations (71 now) with dev27 and dev29: none failed on Linux, Windows and macOS, `/undo` without git in containers; b10 fails 21, 24 and 20.
 - Random games with the interface found a click on suggestions that had just closed: prompt_toolkit raised, and the chat stopped at "Press ENTER to continue". Repaired; 960 games afterwards are clean.
 - Corrected: the Linux suite noted as passed on 17a4db1 had one failing test (a wrong import in the test itself, which only runs where named pipes exist). "ok" in that log only says that the packages are there.
