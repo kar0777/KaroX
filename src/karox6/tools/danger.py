@@ -296,6 +296,42 @@ def _flags(args: list[str]) -> tuple[bool, bool]:
 _SAYS = {"echo", "printf", "write-output"}
 
 
+_WHOLE_DRIVE = re.compile(r"[a-z]:", re.I)
+_WRAPPERS = frozenset(
+    "sudo doas env command builtin exec nice nohup time timeout xargs".split()  # noqa: SIM905
+)
+_WITH_VALUE = {
+    "-u",
+    "--user",
+    "-g",
+    "--group",
+    "-n",
+    "-P",
+    "-I",
+    "-d",
+    "--max-args",
+    "--max-procs",
+    "--signal",
+    "-s",
+    "-k",
+    "--kill-after",
+}
+
+
+@dataclass(frozen=True)
+class _Call:
+    """One command as a rule sees it."""
+
+    args: list[str]
+    name: str
+    shell: str
+    cwd: str
+    depth: int
+    producer: list[str]  # the command whose output it reads
+    outputs: Sequence[str]
+    herestrings: Sequence[str]
+
+
 class _Checker:
     def __init__(self, cwd: Path, workspace: Path, home: Path) -> None:
         self.cwd = str(cwd).replace("\\", "/")
@@ -371,221 +407,254 @@ class _Checker:
             )
             if found:
                 return found
-        name = _basename(args[0])
-        if name in {
-            "sudo",
-            "doas",
-            "env",
-            "command",
-            "builtin",
-            "exec",
-            "nice",
-            "nohup",
-            "time",
-            "timeout",
-            "xargs",
-        }:
-            index = 1
-            while index < len(args):
-                arg = args[index]
-                if _ASSIGN.match(arg):
-                    index += 1
-                elif arg in {
-                    "-u",
-                    "--user",
-                    "-g",
-                    "--group",
-                    "-n",
-                    "-P",
-                    "-I",
-                    "-d",
-                    "--max-args",
-                    "--max-procs",
-                    "--signal",
-                    "-s",
-                    "-k",
-                    "--kill-after",
-                }:
-                    index += 2
-                elif arg.startswith("-"):
-                    index += 1
-                else:
-                    break
-            if name == "timeout" and index < len(args):
+        call = _Call(args, _basename(args[0]), shell, cwd, depth, producer, outputs, herestrings)
+        if call.name in _WRAPPERS:
+            return self._wrapped(call)
+        rules = (
+            self._inner_shell,
+            self._find,
+            self._rm,
+            self._remove_item,
+            self._cmd_delete,
+            self._disk,
+            self._force_push,
+            self._drop_database,
+        )
+        return next(filter(None, (rule(call) for rule in rules)), None)
+
+    def _wrapped(self, call: _Call) -> DangerMatch | None:
+        """``sudo``, ``timeout``, ``xargs``...: the command they run."""
+        args = call.args
+        index = 1
+        while index < len(args):
+            arg = args[index]
+            if _ASSIGN.match(arg):
                 index += 1
-            if (
-                name == "xargs"
-                and index < len(args)
-                and producer
-                and _basename(producer[0]) in {"echo", "printf"}
-            ):
-                targets = [
-                    target
-                    for target in producer[1:]
-                    if (path := _path(target, cwd, self.home)) and _root(path, self.home)
-                ]
-                args = [*args[index:], *targets]
+            elif arg in _WITH_VALUE:
+                index += 2
+            elif arg.startswith("-"):
+                index += 1
             else:
-                args = args[index:]
-            return (
-                self.simple(
-                    args,
-                    shell,
-                    cwd,
-                    depth + 1,
-                    [] if name == "xargs" else producer,
-                    outputs=outputs,
-                    herestrings=herestrings,
-                )
-                if depth < 8
-                else None
-            )
-        if name in {"bash", "sh", "zsh", "dash", "ksh", "pwsh", "powershell", "cmd"}:
-            inner_shell = (
-                "pwsh" if name in {"pwsh", "powershell"} else "cmd" if name == "cmd" else "bash"
-            )
-            options = all(arg.startswith(("-", "/")) for arg in args[1:])
-            if options or re.match(r"-\w*s$", next(iter(args[1:]), "")):  # it reads its commands
-                said = producer[1:] if producer and _basename(producer[0]) in _SAYS else []
-                for text in (*said, " ".join(said), *herestrings):
-                    if found := self.scan(text, inner_shell, cwd, depth + 1):
-                        return found
-            for i, arg in enumerate(args[1:], 1):
-                if arg.lower() in {"-c", "-lc", "-command", "/c"} and i + 1 < len(args):
-                    found = self.scan(" ".join(args[i + 1 :]), inner_shell, cwd, depth + 1)
-                    if found:
-                        return found
-                    break
-        if name == "eval" and (found := self.scan(" ".join(args[1:]), shell, cwd, depth + 1)):
-            return found
-        if name == "find":
-            destructive = "-delete" in args or any(
-                args[i] in {"-exec", "-execdir"}
-                and i + 1 < len(args)
-                and _basename(args[i + 1]) == "rm"
-                for i in range(len(args))
-            )
-            if destructive:
-                for target in args[1:]:
-                    if target.startswith("-"):
-                        break
-                    path = _path(target, cwd, self.home)
-                    if _git(target):
-                        return _match("find.delete-git-metadata", target)
-                    if path and _root(path, self.home):
-                        return _match("find.delete-root-or-home", target)
-            for i, arg in enumerate(args):
-                if arg in {"-exec", "-execdir"}:
-                    command = [arg for arg in args[i + 1 :] if arg not in {"\\", ";", "+"}]
-                    found = self.simple(command, shell, cwd, depth + 1, []) if depth < 8 else None
-                    if found:
-                        return found
-        if name == "rm" and shell == "bash":
-            recursive, force = _flags(args[1:])
-            for target in args[1:]:
-                if target.startswith("-"):
-                    continue
-                path = _path(target, cwd, self.home)
-                if path is not None and (recursive or force) and _git(target):
-                    return _match("rm.git-metadata", target)
-                if not recursive:
-                    continue
-                if path is None:
-                    # An unset variable expands to nothing: `rm -rf $DIR/` deletes `/`.
-                    empty = _path(target, cwd, self.home, unset_empty=True)
-                    if empty and _root(_glob_base(empty), self.home):
-                        return _match("rm.recursive-force-root-or-home", target)
-                    continue
-                stripped = target.replace("\\", "/").rstrip("/")
-                base = _glob_base(path)
-                if _root(base, self.home):
-                    return _match("rm.recursive-force-root-or-home", target)
-                if stripped in {".", "*", "./*", "..", "$PWD", "${PWD}"} or path == self.workspace:
-                    return _match("rm.recursive-force-cwd-self", target)
-                # Judge the resolved path, however it was spelled (~/x, $HOME/x, ../x, /x).
-                if self.foreign(path, cwd):
-                    return _match("rm.recursive-force-outside-cwd", target)
-        if shell == "pwsh" and name in {"remove-item", "rm", "del", "rd", "rmdir", "ri"}:
-            recursive = any(a.lower() in {"-recurse", "-r"} for a in args)
-            for target in args[1:]:
-                if target.startswith("-"):
-                    continue
-                path = _path(target, cwd, self.home, shell=shell)
-                if path is not None and _git(target):
-                    return _match("powershell.remove-item-git-metadata", target)
-                special = target.lower() in {"$home", "${home}", "$env:userprofile", "~"}
-                if recursive and (
-                    special
-                    or (
-                        path
-                        and (_root(path, self.home) or path.lower() in {"c:/windows", "c:/users"})
-                    )
-                ):
-                    return _match("powershell.remove-item-root-or-home", target)
-                if recursive and (
-                    target.replace("\\", "/").rstrip("/") in {".", "*", "./*"}
-                    or path == self.workspace
-                ):
-                    return _match("powershell.remove-item-cwd-self", target)
-                if recursive and path and self.foreign(path, cwd):
-                    return _match("powershell.remove-item-outside-cwd", target)
+                break
+        if call.name == "timeout" and index < len(args):
+            index += 1
         if (
-            shell == "cmd"
-            and name in {"rmdir", "rd", "del"}
-            and any(a.lower() == "/s" for a in args)
+            call.name == "xargs"
+            and index < len(args)
+            and call.producer
+            and _basename(call.producer[0]) in {"echo", "printf"}
         ):
-            for target in args[1:]:
-                if target.lower() in {"/s", "/q", "/f"}:
-                    continue
-                if _git(target) and name != "del":
-                    return _match("cmd.recursive-delete-git-metadata", target)
-                path = _path(target, cwd, self.home, shell=shell)
-                if target.lower() == "%userprofile%" or (path and _root(path, self.home)):
-                    return _match("cmd.recursive-delete-root-or-home", target)
-                if path and self.foreign(path, cwd):
-                    return _match("cmd.recursive-delete-outside-cwd", target)
-        if name == "dd" and any(a.startswith("of=") and _DEVICE.match(a[3:]) for a in args):
+            targets = [
+                target
+                for target in call.producer[1:]
+                if (path := _path(target, call.cwd, self.home)) and _root(path, self.home)
+            ]
+            rest = [*args[index:], *targets]
+        else:
+            rest = args[index:]
+        if call.depth >= 8:
+            return None
+        return self.simple(
+            rest,
+            call.shell,
+            call.cwd,
+            call.depth + 1,
+            [] if call.name == "xargs" else call.producer,
+            outputs=call.outputs,
+            herestrings=call.herestrings,
+        )
+
+    def _inner_shell(self, call: _Call) -> DangerMatch | None:
+        """``bash -c``, ``cmd /c``, a shell that reads its commands, ``eval``."""
+        if call.name == "eval":
+            return self.scan(" ".join(call.args[1:]), call.shell, call.cwd, call.depth + 1)
+        if call.name not in {"bash", "sh", "zsh", "dash", "ksh", "pwsh", "powershell", "cmd"}:
+            return None
+        inner_shell = (
+            "pwsh"
+            if call.name in {"pwsh", "powershell"}
+            else "cmd"
+            if call.name == "cmd"
+            else "bash"
+        )
+        options = all(arg.startswith(("-", "/")) for arg in call.args[1:])
+        if options or re.match(r"-\w*s$", next(iter(call.args[1:]), "")):  # it reads its commands
+            said = (
+                call.producer[1:] if call.producer and _basename(call.producer[0]) in _SAYS else []
+            )
+            for text in (*said, " ".join(said), *call.herestrings):
+                if found := self.scan(text, inner_shell, call.cwd, call.depth + 1):
+                    return found
+        for i, arg in enumerate(call.args[1:], 1):
+            if arg.lower() in {"-c", "-lc", "-command", "/c"} and i + 1 < len(call.args):
+                found = self.scan(
+                    " ".join(call.args[i + 1 :]), inner_shell, call.cwd, call.depth + 1
+                )
+                if found:
+                    return found
+                break
+        return None
+
+    def _find(self, call: _Call) -> DangerMatch | None:
+        """``find -delete`` and ``find -exec``."""
+        if call.name != "find":
+            return None
+        destructive = "-delete" in call.args or any(
+            call.args[i] in {"-exec", "-execdir"}
+            and i + 1 < len(call.args)
+            and _basename(call.args[i + 1]) == "rm"
+            for i in range(len(call.args))
+        )
+        if destructive:
+            for target in call.args[1:]:
+                if target.startswith("-"):
+                    break
+                path = _path(target, call.cwd, self.home)
+                if _git(target):
+                    return _match("find.delete-git-metadata", target)
+                if path and _root(path, self.home):
+                    return _match("find.delete-root-or-home", target)
+        for i, arg in enumerate(call.args):
+            if arg in {"-exec", "-execdir"}:
+                command = [arg for arg in call.args[i + 1 :] if arg not in {"\\", ";", "+"}]
+                found = (
+                    self.simple(command, call.shell, call.cwd, call.depth + 1, [])
+                    if call.depth < 8
+                    else None
+                )
+                if found:
+                    return found
+        return None
+
+    def _rm(self, call: _Call) -> DangerMatch | None:
+        if call.name != "rm" or call.shell != "bash":
+            return None
+        recursive, force = _flags(call.args[1:])
+        for target in call.args[1:]:
+            if target.startswith("-"):
+                continue
+            path = _path(target, call.cwd, self.home)
+            if path is not None and (recursive or force) and _git(target):
+                return _match("rm.git-metadata", target)
+            if not recursive:
+                continue
+            if path is None:
+                # An unset variable expands to nothing: `rm -rf $DIR/` deletes `/`.
+                empty = _path(target, call.cwd, self.home, unset_empty=True)
+                if empty and _root(_glob_base(empty), self.home):
+                    return _match("rm.recursive-force-root-or-home", target)
+                continue
+            stripped = target.replace("\\", "/").rstrip("/")
+            base = _glob_base(path)
+            if _root(base, self.home):
+                return _match("rm.recursive-force-root-or-home", target)
+            if stripped in {".", "*", "./*", "..", "$PWD", "${PWD}"} or path == self.workspace:
+                return _match("rm.recursive-force-cwd-self", target)
+            # Judge the resolved path, however it was spelled (~/x, $HOME/x, ../x, /x).
+            if self.foreign(path, call.cwd):
+                return _match("rm.recursive-force-outside-cwd", target)
+        return None
+
+    def _remove_item(self, call: _Call) -> DangerMatch | None:
+        if call.shell != "pwsh" or call.name not in {
+            "remove-item",
+            "rm",
+            "del",
+            "rd",
+            "rmdir",
+            "ri",
+        }:
+            return None
+        recursive = any(a.lower() in {"-recurse", "-r"} for a in call.args)
+        for target in call.args[1:]:
+            if target.startswith("-"):
+                continue
+            path = _path(target, call.cwd, self.home, shell=call.shell)
+            if path is not None and _git(target):
+                return _match("powershell.remove-item-git-metadata", target)
+            special = target.lower() in {"$home", "${home}", "$env:userprofile", "~"}
+            if recursive and (
+                special
+                or (path and (_root(path, self.home) or path.lower() in {"c:/windows", "c:/users"}))
+            ):
+                return _match("powershell.remove-item-root-or-home", target)
+            if recursive and (
+                target.replace("\\", "/").rstrip("/") in {".", "*", "./*"} or path == self.workspace
+            ):
+                return _match("powershell.remove-item-cwd-self", target)
+            if recursive and path and self.foreign(path, call.cwd):
+                return _match("powershell.remove-item-outside-cwd", target)
+        return None
+
+    def _cmd_delete(self, call: _Call) -> DangerMatch | None:
+        if call.shell != "cmd" or call.name not in {"rmdir", "rd", "del"}:
+            return None
+        if not any(a.lower() == "/s" for a in call.args):
+            return None
+        for target in call.args[1:]:
+            if target.lower() in {"/s", "/q", "/f"}:
+                continue
+            if _git(target) and call.name != "del":
+                return _match("cmd.recursive-delete-git-metadata", target)
+            path = _path(target, call.cwd, self.home, shell=call.shell)
+            if target.lower() == "%userprofile%" or (path and _root(path, self.home)):
+                return _match("cmd.recursive-delete-root-or-home", target)
+            if path and self.foreign(path, call.cwd):
+                return _match("cmd.recursive-delete-outside-cwd", target)
+        return None
+
+    def _disk(self, call: _Call) -> DangerMatch | None:
+        """Commands and redirections that write to a disk itself."""
+        if call.name == "dd" and any(
+            a.startswith("of=") and _DEVICE.match(a[3:]) for a in call.args
+        ):
             return _match("dd.device-write", "disk device")
         if (
-            name == "mkfs"
-            or name.startswith("mkfs.")
-            or name in {"mke2fs", "mkswap", "wipefs", "fdisk", "sfdisk", "parted", "sgdisk"}
-        ) and any(a.startswith("/dev/") for a in args[1:]):
+            call.name == "mkfs"
+            or call.name.startswith("mkfs.")
+            or call.name in {"mke2fs", "mkswap", "wipefs", "fdisk", "sfdisk", "parted", "sgdisk"}
+        ) and any(a.startswith("/dev/") for a in call.args[1:]):
             return _match("mkfs.device", "device")
         if (
             (
-                name == "diskutil"
+                call.name == "diskutil"
                 and any(
                     a.lower()
                     in {"erasedisk", "erasevolume", "zerodisk", "randomdisk", "secureerase"}
-                    for a in args[1:]
+                    for a in call.args[1:]
                 )
             )
-            or (name == "format" and any(re.fullmatch(r"[a-z]:", a, re.I) for a in args[1:]))
-            or name in {"diskpart", "format-volume", "clear-disk", "initialize-disk"}
+            or (call.name == "format" and any(_WHOLE_DRIVE.fullmatch(a) for a in call.args[1:]))
+            or call.name in {"diskpart", "format-volume", "clear-disk", "initialize-disk"}
         ):
             return _match("disk.erase", "disk")
-        if any(_DEVICE.match(t) for t in outputs) or (
-            name == "tee" and any(_DEVICE.match(a) for a in args[1:])
+        if any(_DEVICE.match(t) for t in call.outputs) or (
+            call.name == "tee" and any(_DEVICE.match(a) for a in call.args[1:])
         ):
             return _match("redirect.block-device", "disk device")
-        if name == "git" and "push" in args[1:]:
-            index = args.index("push")
+        return None
+
+    def _force_push(self, call: _Call) -> DangerMatch | None:
+        if call.name == "git" and "push" in call.args[1:]:
+            index = call.args.index("push")
             if any(
                 a in {"--force", "--force-with-lease", "--force-if-includes", "--mirror"}
                 or (a.startswith("-") and not a.startswith("--") and "f" in a[1:])  # -f, -uf
                 or a.startswith("--force-with-lease=")
                 or a.startswith("+")
-                for a in args[index + 1 :]
+                for a in call.args[index + 1 :]
             ):
                 return _match("git.push-force", "remote repository")
-        if name in _DATABASES and (
-            _SQL.search(" ".join(args[1:]))
-            or _SQL.search(" ".join(herestrings))
+        return None
+
+    def _drop_database(self, call: _Call) -> DangerMatch | None:
+        if call.name in _DATABASES and (
+            _SQL.search(" ".join(call.args[1:]))
+            or _SQL.search(" ".join(call.herestrings))
             or (
-                producer
-                and _basename(producer[0]) in {"echo", "printf"}
-                and _SQL.search(" ".join(producer[1:]))
+                call.producer
+                and _basename(call.producer[0]) in {"echo", "printf"}
+                and _SQL.search(" ".join(call.producer[1:]))
             )
         ):
             return _match("sql.drop-database", "database or schema")
