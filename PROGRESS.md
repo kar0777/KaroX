@@ -2992,3 +2992,5 @@ Asked for: a leap that costs nothing. Looked at first: what KaroX loses in long 
 - Clean-up on branch `cleanup` (tag `before-cleanup` holds the state before): fresh read, fresh look, early look and page tests are gone (switched off, never proven; 2,450 lines with their tests). Split into short
   methods: the main loop (366 lines), the danger rules (245; 366,000 commands judged as before), the browser actions (162), the chat start (286, now `chat_start.py`). Full suite: 2,575 tests, 0 failures.
 - The runner of the full suite collected only 1,919 tests when PYTHONPATH was not set; it now refuses to start below 2,000.
+- `start1` result: NOT useful. 31 pairs, price 1.08 (needed 0.80). The model opens the right file with its first call instead of the third, but the money goes into understanding the code. The file search and the list of
+  missing tools are taken out again (tag `head-start-tried`). What stays is `core/memory.py` (`--memory`, off): the last five sessions in the project; not proven either way. It sends the first line of earlier tasks to the model.

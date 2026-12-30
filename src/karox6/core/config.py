@@ -49,7 +49,7 @@ class SessionConfig:
     skills: bool = False  # list installed skills and offer the `skill` tool (CLI: on)
     hooks: bool = False  # run the user's and plugins' hooks (karox6.hooks; CLI: on)
     final_check: bool = False  # offer final_check: the last verification in one call (CLI: on)
-    head_start: bool = False  # the files a task is about, told with its first message (A/B)
+    memory: bool = False  # the project's last sessions, told with the first message (A/B)
     progress_guard: bool = True  # wrap-up notice after prolonged steps without progress
     retry: RetryPolicy = field(default_factory=RetryPolicy)
 

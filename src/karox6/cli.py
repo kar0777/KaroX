@@ -438,9 +438,10 @@ def _add_session_args(p: argparse.ArgumentParser, settings: dict[str, Any] | Non
         "shell (default: on)",
     )
     p.add_argument(
-        "--head-start",
+        "--memory",
         action="store_true",
-        help="tell the model with its first message which files the task is about (experimental)",
+        help="tell the model with its first message about the project's last sessions "
+        "(experimental)",
     )
     p.add_argument(
         "--progress-guard",
@@ -885,7 +886,7 @@ def _session_config(
         skills=_skills_on(args),
         hooks=_hooks_on(args),
         final_check=args.final_check,
-        head_start=args.head_start,
+        memory=args.memory,
     )
 
 

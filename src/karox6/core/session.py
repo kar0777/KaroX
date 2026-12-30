@@ -35,13 +35,13 @@ from karox6.context.spill import limit_output
 from karox6.core import events as ev
 from karox6.core.config import SessionConfig as SessionConfig  # noqa: PLC0414
 from karox6.core.digest import is_tool_failure
-from karox6.core.headstart import head_start
 from karox6.core.loopguard import (
     LoopGuard,
     ProgressGuard,
     WorkspaceMonitor,
     canonical_arguments,
 )
+from karox6.core.memory import earlier_work
 from karox6.core.messages import (
     IMAGE_TOKENS,
     IMAGE_TYPES,
@@ -391,13 +391,13 @@ class Session:
                 return
         self._append(Message("user", prompt, images=list(images)))
         first = len(_user_turns(self.messages)) == 1
-        if self.config.head_start and first:
+        if self.config.memory and first:
             with contextlib.suppress(Exception):  # a help, not a condition
                 known = await asyncio.to_thread(
-                    head_start, prompt, self.workspace, self.config.home, self.session_id
+                    earlier_work, self.config.home, self.workspace, self.session_id
                 )
                 if known:
-                    self.note_for_model("head start", known)
+                    self.note_for_model("memory", known)
         turn = await self._begin_turn(ctx, emit, started)
         try:
             while await self._step(turn):
@@ -1320,7 +1320,7 @@ class Session:
         config = replace(
             cfg,
             subagents=False,
-            head_start=False,
+            memory=False,
             chat=False,
             progress_guard=False,
             snapshot_on_finish=False,
