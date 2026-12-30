@@ -57,7 +57,7 @@ def test_only_the_first_message_of_a_session_gets_the_files(tmp_path):
                 pass
 
     asyncio.run(talk())
-    notes = [m for m in session.messages if m.meta.get("kind") == "files"]
+    notes = [m for m in session.messages if m.meta.get("kind") == "head start"]
     assert len(notes) == 1
     assert "app/auth.py" in notes[0].content
     assert session.messages.index(notes[0]) == 1
@@ -68,5 +68,26 @@ def test_tools_of_the_project_that_are_missing_are_named(tmp_path, monkeypatch):
     (tmp_path / "pyproject.toml").write_text("[tool.ruff]\n[tool.mypy]\n[tool.tox-uv]\n")
     monkeypatch.setattr("shutil.which", lambda tool, path: "/bin/mypy" if tool == "mypy" else None)
     assert missing_tools(tmp_path) == ["ruff"]
-    assert head_start(TASK, tmp_path).endswith("not installed: ruff.")
-    assert head_start("hello", tmp_path) == ""
+    assert head_start(TASK, tmp_path, tmp_path / "home", "x").endswith("not installed: ruff.")
+    assert head_start("hello", tmp_path, tmp_path / "home", "x") == ""
+
+
+def test_a_new_session_knows_what_the_last_one_in_the_project_did(tmp_path):
+    work, home = tmp_path / "work", tmp_path / "home"
+    work.mkdir()
+    write = ("write", {"file_path": "notes.md", "content": "x"})
+
+    def session(workspace, *turns):
+        config = SessionConfig(model="m", workspace=workspace, home=home, head_start=True)
+        return Session(config, ScriptedProvider(list(turns)))
+
+    async def talk(session, text):
+        async for _ in session.run(text):
+            pass
+        return [m.content for m in session.messages if m.meta.get("kind") == "head start"]
+
+    first = session(work, Turn(calls=[write]), Turn(text="done"))
+    assert asyncio.run(talk(first, "Write the notes\nin markdown")) == []
+    (note,) = asyncio.run(talk(session(work, Turn(text="ok")), "go on"))
+    assert note.endswith("'Write the notes', changed notes.md")
+    assert asyncio.run(talk(session(tmp_path, Turn(text="ok")), "go on")) == []

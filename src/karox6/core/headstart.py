@@ -1,5 +1,5 @@
-"""What KaroX finds out by itself before the model starts: the source files a task is about
-and the tools of the project that are not installed.
+"""What KaroX finds out by itself before the model starts: the source files a task is about,
+the tools of the project that are not installed and the earlier sessions in the project.
 
 The files come from a plain text ranking (BM25) of the task's words over the tracked files:
 no index, no model. ``bytes.count`` reads a project of 2 MB in about 0.1 s.
@@ -7,6 +7,7 @@ no index, no model. ``bytes.count`` reads a project of 2 MB in about 0.1 s.
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -17,7 +18,10 @@ from math import log
 from pathlib import Path
 
 from karox6.core.prompt import _git
+from karox6.core.rules import touched
+from karox6.core.store import recent_sessions
 
+SESSIONS = 5
 SHOWN, TERMS, MIN_TERMS, SECONDS, MAX_BYTES = 8, 60, 4, 3.0, 1_000_000
 _SOURCE = re.compile(
     r"\.(pyi?|[mc]?[jt]sx?|go|rs|java|kt|scala|rb|php|cs|swift|vue|svelte|sql|c|cc|cpp|hh?|hpp)$"
@@ -51,13 +55,38 @@ _SETUP = ("pyproject.toml", "setup.cfg", "tox.ini", ".pre-commit-config.yaml", "
 _TOOLS = ("pytest", "ruff", "mypy", "pyright", "black", "flake8", "tox", "uv", "pre-commit")
 
 
-def head_start(task: str, workspace: Path) -> str:
-    """The note for the model with the first message of a session; empty for small talk."""
-    files = relevant_files(task, workspace)
-    missing = missing_tools(workspace) if files else []
-    if missing:
-        files += f"\nTools of the project that are not installed: {', '.join(missing)}."
-    return files
+def head_start(task: str, workspace: Path, home: Path, session_id: str) -> str:
+    """The note for the model with the first message of a session."""
+    notes = [relevant_files(task, workspace), earlier_work(home, workspace, session_id)]
+    if notes[0] and (missing := missing_tools(workspace)):
+        notes.insert(1, f"Tools of the project that are not installed: {', '.join(missing)}.")
+    return "\n".join(filter(None, notes))
+
+
+def earlier_work(home: Path, workspace: Path, session_id: str) -> str:
+    """The project's last sessions: the day, the task and the files they changed."""
+    lines = []
+    for name, asked in recent_sessions(home, SESSIONS + 1, workspace):
+        path = home / "sessions" / name / "session.jsonl"
+        if name == session_id or not asked:
+            continue
+        files = ", ".join(_changed(path)[:6])
+        lines.append(f"- {name[:8]} {asked!r}" + (f", changed {files}" if files else ""))
+    title = f"Earlier sessions in this project, newest first (whole: {home / 'sessions'}):"
+    return "\n".join([title, *lines[:SESSIONS]]) if lines else ""
+
+
+def _changed(session: Path) -> list[str]:
+    files: dict[str, None] = {}
+    with session.open(encoding="utf-8", errors="replace") as lines:
+        for line in lines:
+            if '"tool_calls"' in line:
+                with suppress(ValueError, KeyError, TypeError, AttributeError):
+                    for call in json.loads(line)["message"]["tool_calls"]:
+                        if call["name"] in ("edit", "write", "apply_patch"):
+                            paths = touched(call["name"], json.loads(call["arguments"]))
+                            files.update(dict.fromkeys(Path(p).name for p in paths))
+    return list(files)
 
 
 def missing_tools(workspace: Path) -> list[str]:

@@ -408,9 +408,11 @@ class Session:
         self._append(Message("user", prompt, images=list(images)))
         first = len(_user_turns(self.messages)) == 1
         if self.config.head_start and first:
-            files = await asyncio.to_thread(head_start, prompt, self.workspace)
-            if files:
-                self.note_for_model("files", files)
+            known = await asyncio.to_thread(
+                head_start, prompt, self.workspace, self.config.home, self.session_id
+            )
+            if known:
+                self.note_for_model("head start", known)
         stop_blocks = 0  # times a Stop hook sent the model back to work
         steps = 0
         truncations = 0
