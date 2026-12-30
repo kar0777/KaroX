@@ -2970,8 +2970,9 @@ Asked for: a leap that costs nothing. Looked at first: what KaroX loses in long 
   user's word, as `lean1` showed no gain on single tasks.
 - `evo5` is complete (07:00, four conversations, DeepSeek V4 Flash) and its condition is not met: output 0.99 of b10 (0.90 needed), requirements missed or broken 18 against 10, rounds passed whole 19 and 19 of 31, input 0.65,
   seconds 0.95. So the candidate with the short checking text is not better than b10 and is not released; that text stays on `lean-tests`.
-- Open before any release of `finalcheck`: conversations are shortened at 200k tokens instead of 320k (d014ad0), chosen from recorded cost and never checked for quality. In `evo5` that happened 17 times against 4, in the arm that
-  missed more; the cause cannot be told apart there. Proposed to the user: release the repairs with the old limit, and ask the new limit in a run of its own.
+- The limit of a conversation is 400k tokens again (shortened at 320k), as in b10. It was the user's decision of 2026-11-17; d014ad0 had lowered it to 250k without asking, from recorded cost alone. In `evo5` the arm with the lower
+  limit shortened 17 times against 4 and missed more; the cause cannot be told apart there. The user decided again on 2026-12-30: 400k stays. The comparison `ctx1` was stopped before a run ended. Do not lower it without asking.
+  Haiku 5.5 (at 90k, as in b10) and GPT-5.4 and later (at about 245k, new) are still shortened earlier, because their price steps up at 100k and 272k.
 - Situations (71 now) with dev27 and dev29: none failed on Linux, Windows and macOS, `/undo` without git in containers; b10 fails 21, 24 and 20.
 - Random games with the interface found a click on suggestions that had just closed: prompt_toolkit raised, and the chat stopped at "Press ENTER to continue". Repaired; 960 games afterwards are clean.
 - Corrected: the Linux suite noted as passed on 17a4db1 had one failing test (a wrong import in the test itself, which only runs where named pipes exist). "ok" in that log only says that the packages are there.

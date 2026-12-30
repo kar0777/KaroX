@@ -545,8 +545,8 @@ def test_step_limits_by_command(tmp_path):
 
 def test_context_limit_caps_the_model_window(tmp_path):
     cfg = config(tmp_path, context_window=1_048_576)
-    assert cfg.effective_window() == 250_000
-    assert cfg.compaction_threshold() == 200_000
+    assert cfg.effective_window() == 400_000
+    assert cfg.compaction_threshold() == 320_000
     assert config(tmp_path, context_window=1_048_576, context_limit=200_000).effective_window() == (
         200_000
     )
@@ -644,8 +644,8 @@ def test_context_estimate_counts_a_reply_once(tmp_path):
 
 
 def test_unknown_model_window_uses_the_user_limit(tmp_path):
-    assert config(tmp_path).effective_window() == 250_000
-    assert config(tmp_path, context_limit=0).effective_window() == 250_000
+    assert config(tmp_path).effective_window() == 400_000
+    assert config(tmp_path, context_limit=0).effective_window() == 400_000
     assert config(tmp_path, context_window=64_000, context_limit=0).effective_window() == 64_000
 
 

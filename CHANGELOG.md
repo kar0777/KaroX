@@ -9,7 +9,7 @@
 
 ### Changed
 
-- A conversation is shortened at 200,000 tokens instead of 320,000 (`--context-limit` is 250000 by default): every step reads all of it again. For GPT-5.4 and later KaroX also stays below the 272,000 tokens where the price doubles.
+- With GPT-5.4 and later a conversation stays below the 272,000 tokens where the price doubles.
 
 ### Fixed
 
@@ -39,7 +39,7 @@
 - `read` and `edit` work on UTF-16 text files (what `>` writes in Windows PowerShell) and keep their encoding. On Windows the same holds for old files in the system's code page (a CSV of Excel in cp1251). Editing `Readme.md` as `README.md` no longer renames it on Windows and macOS. `edit` refuses a file over 64 MB at once; before, a failed search in a 300 MB log took more than a minute. A PDF is reported as a binary file.
 - `karox run ... | head` and other broken outputs end the run. Before, it could hang for good when the output closed while a command was starting.
 - On Windows, output in the system's code page (Russian messages and file names from `ping`, `dir`, Windows PowerShell, compilers) is read correctly. Before, the model saw `����` instead. `wsl` output is readable too.
-- An empty reply of the model to the request for a checkpoint (at 200k tokens) no longer ends the run: KaroX asks once more without tools and otherwise shortens the conversation without the model.
+- An empty reply of the model to the request for a checkpoint no longer ends the run: KaroX asks once more without tools and otherwise shortens the conversation without the model.
 - `/bridge` beside another site on the same address: the sign-in (OAuth) pages are also published where Claude looks for them, at the root of the host. Adding the connector failed with "could not register" when the other site did not answer.
 - `grep` on a computer without ripgrep left out every file over 4 MB and said "No matches found.". Such files are searched too, and what a minute was not enough for is named.
 - `git commit` without a message (also `git commit --amend`, `git merge`, `git rebase -i`) opened vim on Windows, where nobody can type, and waited until the time limit. No editor is opened now: git goes on with its default or says what is missing.

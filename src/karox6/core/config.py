@@ -10,10 +10,9 @@ from karox6.core.messages import Price
 from karox6.providers.base import RetryPolicy
 from karox6.settings import default_home
 
-# Models take far more, but every step reads the whole conversation again: over 203 recorded
-# long sessions (99,000 requests) shortening it at 200k (80% of this) instead of 320k costs
-# 10-16% less.
-CONTEXT_LIMIT = 250_000
+# The user's decision (2026-11-17, again 2026-12-30). A conversation is shortened at 80% of it;
+# doing so at 200k costs 10-16% less, but what that does to the work was never measured.
+CONTEXT_LIMIT = 400_000
 
 
 @dataclass(slots=True)

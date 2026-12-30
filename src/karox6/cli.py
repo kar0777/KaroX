@@ -384,9 +384,9 @@ def _add_session_args(p: argparse.ArgumentParser, settings: dict[str, Any] | Non
     p.add_argument(
         "--context-limit",
         type=int,
-        default=250_000,
+        default=400_000,
         help="working context budget in tokens; history is compacted near the smaller of this "
-        "and --context-window (default: 250000)",
+        "and --context-window (default: 400000)",
     )
     p.add_argument("--max-output-tokens", type=int, default=None)
     p.add_argument("--compact-at", type=int, default=None, help="tokens")
@@ -735,7 +735,7 @@ def _chat(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
 def _initial_window(args: argparse.Namespace) -> int:
     """The context budget shown before the session exists (as SessionConfig derives it)."""
     known = [v for v in (args.context_window, args.context_limit) if v]
-    return min(known) if known else 250_000
+    return min(known) if known else 400_000
 
 
 def _first_frame(args: argparse.Namespace) -> Any:
