@@ -112,6 +112,33 @@ default. Where KaroX does not know the levels it keeps accepting values as typed
 working budget. History is compacted near the smaller of the two, so a 1M-token model
 still works in 400k unless you raise the limit.
 
+### A model on this computer
+
+```bash
+karox local                        # finds the server and the model, opens the chat
+karox local qwen3.5:9b             # this model (Ollama downloads it when it is missing)
+karox local run "fix the failing test"
+```
+
+No key, no account, nothing leaves the computer. KaroX looks for Ollama, LM Studio (port
+1234), llama.cpp (8080) and vLLM (8000). When Ollama runs but has no model, KaroX offers one
+that fits: `qwen3.5:4b` (3.3 GB) for small computers, `qwen3.5:9b` (6.6 GB) from 8 GB of
+graphics memory or 16 GB of main memory, `qwen4:35b-a3b` (37 GB) for large ones. The first
+start of `karox` lists what it finds at the top as well.
+
+**The window.** On most computers Ollama gives a model 4,096 tokens and silently cuts off
+the beginning of a longer conversation: the agent forgets its task after a few steps.
+KaroX asks for 32,768, or for 16,384 or 8,192 when that would push the model off the graphics
+card or does not fit the memory. A larger `num_ctx` of your own model is kept, and
+`--context-window 65536` asks for more. Nothing has to be set up in Ollama.
+
+The other servers set the window when they start. KaroX reads it and says what to change when
+it is too small to work in; 32,768 is a good size (LM Studio: *Context Length* of the loaded
+model; llama.cpp: `-c 32768`; vLLM: `--max-model-len`).
+
+A model of 4 to 9 billion parameters does small, clear tasks: one bug, one function, one
+file. Name the file and the test, and check the result.
+
 ### What KaroX knows about the model
 
 `/status` and `/model` show whether the model takes pictures and how large its window is.
