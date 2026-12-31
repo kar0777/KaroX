@@ -786,7 +786,7 @@ def _start_update_check(args: argparse.Namespace, home: Path, app: Any) -> None:
     # /update installs from this source even when the background check below is off.
     settings = {k: getattr(args, k, None) for k in ("update_repo", "update_branch")}
     source = update.Source.from_settings(settings)
-    app.update_source = source
+    app.updates.source = source
 
     wanted = os.environ.get("KAROX_UPDATE_CHECK", "")
     if wanted == "0" or (
@@ -799,7 +799,7 @@ def _start_update_check(args: argparse.Namespace, home: Path, app: Any) -> None:
         with contextlib.suppress(Exception):
             found = update.check_cached(home, source)
             if found:
-                loop.call_soon_threadsafe(app.notice_update, found)
+                loop.call_soon_threadsafe(app.updates.notice, found)
 
     threading.Thread(target=check, name="karox-update-check", daemon=True).start()
 

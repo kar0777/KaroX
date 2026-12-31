@@ -152,7 +152,7 @@ def test_approval_flow(tmp_path):
         # inject the approval-asking tool into the session the manager builds
         run, _ = manager.start("do it")
         run.session.tools.append(ApprovalTool())
-        run.session._tool_map["danger"] = run.session.tools[-1]
+        run.session.tool_map["danger"] = run.session.tools[-1]
         pending, since = [], 0
         for _ in range(50):
             status = await manager.status(run.run_id, since=since, wait_s=1)

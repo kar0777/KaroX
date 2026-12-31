@@ -730,8 +730,8 @@ def test_a_picture_never_replaces_an_earlier_one(tmp_path):
 def test_a_picture_pasted_while_the_answer_streams_is_told_after_it(tmp_path, monkeypatch):
     monkeypatch.setattr(clipboard, "grab_image", lambda target: png(target, 4, 4))
     app, _, term, _ = chat(tmp_path, [], ["/quit"])
-    app._turn_running, app._stream = True, "text"
-    asyncio.run(app.paste_image())
+    app._turn_running, app.view.stream = True, "text"
+    asyncio.run(app.images.paste())
     assert "goes with your" not in term.text
     assert "goes with your" in "".join(app._held)
 

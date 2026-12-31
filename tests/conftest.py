@@ -1,6 +1,7 @@
 import threading
 
 import pytest
+from tests.finalcheck_kit import repo  # noqa: F401
 
 from karox6.tools.base import ToolContext
 from karox6.tools.files import FileTracker

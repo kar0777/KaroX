@@ -11,7 +11,8 @@ from karox6.tui_text import _box
 
 if TYPE_CHECKING:
     from karox6.bridge import Bridge
-    from karox6.tui import ChatApp, Job
+    from karox6.chat_jobs import Job
+    from karox6.tui import ChatApp
 
 
 class ChatBridge:
@@ -108,7 +109,7 @@ class ChatBridge:
 
         async def yes(question: str) -> bool:
             try:
-                answer = await self.chat.read_answer(question + " [Y/n] ")
+                answer = await self.chat.questions.read_answer(question + " [Y/n] ")
             except (EOFError, KeyboardInterrupt):
                 return False
             return answer.strip().lower() in ("", "y", "yes", "д", "да")

@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 import pytest
-from tests.test_finalcheck import FIXED, LIB, NEW, PY, TESTS, fix, git, repo  # noqa: F401
+from tests.finalcheck_kit import FIXED, NEW, PY, TESTS, fix
 
 from karox6.tools.broadrun import BroadRuns, cut, parse
 from karox6.tools.finalcheck import FinalCheckTool
@@ -188,12 +188,12 @@ def shell(ctx, command, **args):
 
 
 @pytest.fixture
-def gate(ctx, repo):  # noqa: F811
+def gate(ctx, repo):
     ctx.broad_runs = BroadRuns()
     return ctx.broad_runs
 
 
-def test_the_answer_names_a_call_that_works(ctx, repo, gate):  # noqa: F811
+def test_the_answer_names_a_call_that_works(ctx, repo, gate):
     fix(repo)
     said = shell(ctx, f'"{PY}" -m pytest tests -q -p no:cacheprovider | tail -3')
     assert said.startswith("[not run,")
@@ -212,14 +212,14 @@ def test_the_answer_names_a_call_that_works(ctx, repo, gate):  # noqa: F811
     assert "passed" in shell(ctx, f'"{PY}" -m pytest . -q -p no:cacheprovider')
 
 
-def test_sent_again_it_runs(ctx, repo, gate):  # noqa: F811
+def test_sent_again_it_runs(ctx, repo, gate):
     fix(repo)
     command = f'"{PY}" -m pytest tests -q -p no:cacheprovider'
     assert "[not run," in shell(ctx, command)
     assert "passed" in shell(ctx, command + " 2>&1 | tail -3")  # the same tests
 
 
-def test_before_the_code_changes_a_broad_run_is_a_look_around(ctx, repo, gate):  # noqa: F811
+def test_before_the_code_changes_a_broad_run_is_a_look_around(ctx, repo, gate):
     command = f'"{PY}" -m pytest tests -q -p no:cacheprovider'
     assert "passed" in shell(ctx, command)
     (repo / "tests" / "test_lib.py").write_text(TESTS + NEW)
@@ -228,7 +228,7 @@ def test_before_the_code_changes_a_broad_run_is_a_look_around(ctx, repo, gate): 
     assert "[not run," in shell(ctx, command)
 
 
-def test_a_model_that_insists_is_left_alone(ctx, repo, gate):  # noqa: F811
+def test_a_model_that_insists_is_left_alone(ctx, repo, gate):
     fix(repo)
     (repo / "more").mkdir()
     for i in range(3):
@@ -237,7 +237,7 @@ def test_a_model_that_insists_is_left_alone(ctx, repo, gate):  # noqa: F811
     assert ["[not run," in s for s in said] == [True, True, False]
 
 
-def test_another_directory_is_named(ctx, repo, gate):  # noqa: F811
+def test_another_directory_is_named(ctx, repo, gate):
     (repo / "pkg" / "tests").mkdir(parents=True)
     (repo / "pkg" / "tests" / "test_p.py").write_text("def test_p():\n    pass\n")
     fix(repo)
@@ -247,14 +247,14 @@ def test_another_directory_is_named(ctx, repo, gate):  # noqa: F811
     assert args["workdir"].endswith("/pkg")
 
 
-def test_a_glob_becomes_the_files_it_means(ctx, repo, gate):  # noqa: F811
+def test_a_glob_becomes_the_files_it_means(ctx, repo, gate):
     fix(repo)
     said = shell(ctx, "pytest tests/test_*")
     args = json.loads(re.search(r"\{.*?\}", said)[0])
     assert args["related_tests"] == ["tests/test_lib.py"]
 
 
-def test_calls_side_by_side_answer_a_command_once(ctx, repo, gate):  # noqa: F811
+def test_calls_side_by_side_answer_a_command_once(ctx, repo, gate):
     from concurrent.futures import ThreadPoolExecutor
 
     fix(repo)
@@ -263,7 +263,7 @@ def test_calls_side_by_side_answer_a_command_once(ctx, repo, gate):  # noqa: F81
     assert sum(s is not None for s in said) == 1
 
 
-def test_without_final_check_nothing_is_answered(ctx, repo):  # noqa: F811
+def test_without_final_check_nothing_is_answered(ctx, repo):
     fix(repo)
     assert ctx.broad_runs is None
     assert "passed" in shell(ctx, f'"{PY}" -m pytest tests -q -p no:cacheprovider')
@@ -279,7 +279,7 @@ def test_without_final_check_nothing_is_answered(ctx, repo):  # noqa: F811
         "source .venv/bin/activate 2>/dev/null; pytest tests",  # there is none
     ],
 )
-def test_no_answer_when_the_call_would_not_work(ctx, repo, gate, command):  # noqa: F811
+def test_no_answer_when_the_call_would_not_work(ctx, repo, gate, command):
     fix(repo)
     (repo / "tests" / ".venv" / "bin").mkdir(parents=True)
     (repo / "tests" / ".venv" / "bin" / "python").write_text("")
@@ -287,7 +287,7 @@ def test_no_answer_when_the_call_would_not_work(ctx, repo, gate, command):  # no
     assert gate.answer("pytest tests", ctx, repo) is not None
 
 
-def test_the_environment_is_the_one_of_the_place_it_was_entered(ctx, repo, gate):  # noqa: F811
+def test_the_environment_is_the_one_of_the_place_it_was_entered(ctx, repo, gate):
     fix(repo)
     (repo / ".venv" / "bin").mkdir(parents=True)
     (repo / ".venv" / "bin" / "python").write_text("")
@@ -343,7 +343,7 @@ def test_a_command_is_not_cut(command):
     assert cut(command) is None
 
 
-def test_what_stands_before_the_broad_tests_runs(ctx, repo, gate):  # noqa: F811
+def test_what_stands_before_the_broad_tests_runs(ctx, repo, gate):
     fix(repo)
     said = shell(ctx, f'echo one > one.txt; echo two && "{PY}" -m pytest tests -q; echo three')
     assert (repo / "one.txt").exists()
@@ -365,7 +365,7 @@ def test_what_stands_before_the_broad_tests_runs(ctx, repo, gate):  # noqa: F811
     assert not (repo / "x").exists()
 
 
-def test_a_background_command_is_not_cut(ctx, repo, gate):  # noqa: F811
+def test_a_background_command_is_not_cut(ctx, repo, gate):
     fix(repo)
 
     async def start():

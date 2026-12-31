@@ -122,9 +122,9 @@ def test_one_bad_picture_is_left_out_and_the_model_keeps_its_eyes(tmp_path, mess
 
 
 def test_a_request_too_large_for_its_pictures_keeps_the_newest(tmp_path, monkeypatch):
-    from karox6.core import session as session_mod
+    from karox6.core import pictures
 
-    monkeypatch.setattr(session_mod, "BIG_PICTURES", 1)
+    monkeypatch.setattr(pictures, "BIG_PICTURES", 1)
     refused = ProviderError("bad_request", "Request exceeds the maximum size", status=413)
     provider = ScriptedProvider(
         [Turn(calls=[("shot", {})] * 3), Turn(error=refused), Turn(text="done")]
@@ -144,10 +144,10 @@ def test_the_type_of_a_picture_comes_from_its_bytes(tmp_path):
 
 
 def test_a_picture_limit_resends_fewer_and_learns_nothing(tmp_path):
-    from karox6.core import session as session_mod
+    from karox6.core import pictures
 
     limit = ProviderError("bad_request", "Total number of images exceeds the maximum allowed of 6.")
-    calls = [("shot", {})] * session_mod.MAX_TOOL_PICTURES
+    calls = [("shot", {})] * pictures.MAX_TOOL_PICTURES
     provider = ScriptedProvider(
         [Turn(calls=calls), Turn(calls=calls), Turn(error=limit), Turn(text="done")]
     )
@@ -289,7 +289,7 @@ def test_a_conversation_is_shortened_below_the_models_price_step(tmp_path):
 
     def threshold(model, **config):
         cfg = SessionConfig(model=model, workspace=tmp_path, home=tmp_path / "home", **config)
-        return Session(cfg, ScriptedProvider([]))._threshold()
+        return Session(cfg, ScriptedProvider([])).context.threshold()
 
     for name in ("claude-haiku-5-5", "anthropic/claude-haiku-5.5"):
         assert model_info(name).price_step == 100_000

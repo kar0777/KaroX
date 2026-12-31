@@ -3,8 +3,9 @@
 import random
 import time
 
-from karox6.tui_app import MAX_LOGICAL_LINES, _runs, _TranscriptControl, _wrap_complete
+from karox6.tui_runs import _runs, _wrap_complete
 from karox6.tui_text import Palette, cell_width
+from karox6.tui_transcript import MAX_LOGICAL_LINES, _TranscriptControl
 
 
 def frame(control, width=40, height=10):

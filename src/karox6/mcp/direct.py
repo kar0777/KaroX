@@ -18,8 +18,8 @@ from pathlib import Path
 from typing import Any
 
 from karox6.context.spill import limit_output
-from karox6.core.session import GENERIC_TOOL_CAP
 from karox6.core.store import new_session_id
+from karox6.core.tool_calls import GENERIC_TOOL_CAP
 from karox6.tools.base import ApprovalRequest, Tool, ToolArgsError, ToolContext, parse_arguments
 from karox6.tools.desktop import DesktopTool
 from karox6.tools.files import FileTracker

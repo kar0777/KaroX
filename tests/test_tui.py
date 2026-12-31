@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 from tests.scripted import ScriptedProvider, Turn
 
-from karox6 import chat_input, cli, tui
+from karox6 import chat_input, chat_render, cli
 from karox6.chat_input import _plain_read
 from karox6.core import events as ev
 from karox6.core.digest import brief
@@ -302,20 +302,22 @@ def test_diff(tmp_path):
 def test_render_stream_and_events(tmp_path):
     term = FakeTerm()
     app, _ = make_app(tmp_path, [], term)
-    app.render(ev.TextDelta("hel"))
-    app.render(ev.TextDelta("lo"))
-    app.render(ev.AssistantMessage(step=1, text="hello"))
+    app.view.show(ev.TextDelta("hel"))
+    app.view.show(ev.TextDelta("lo"))
+    app.view.show(ev.AssistantMessage(step=1, text="hello"))
     assert term.text == "hello\n"  # streamed text is not printed twice
     app.show_reasoning = True
-    app.render(ev.ReasoningDelta("hmm"))
-    app.render(ev.ToolStarted(call_id="1", name="bash", arguments='{"command": "ls -la"}'))
-    app.render(
+    app.view.show(ev.ReasoningDelta("hmm"))
+    app.view.show(ev.ToolStarted(call_id="1", name="bash", arguments='{"command": "ls -la"}'))
+    app.view.show(
         ev.ToolFinished(
             call_id="1", name="bash", is_error=True, output="a\nboom\n", duration_ms=1500
         )
     )
-    app.render(ev.ToolStarted(call_id="a:1", name="agent-1/read", arguments='{"file_path": "x"}'))
-    app.render(
+    app.view.show(
+        ev.ToolStarted(call_id="a:1", name="agent-1/read", arguments='{"file_path": "x"}')
+    )
+    app.view.show(
         ev.ToolFinished(
             call_id="a:1",
             name="agent-1/read",
@@ -324,8 +326,8 @@ def test_render_stream_and_events(tmp_path):
             duration_ms=10,
         )
     )
-    app.render(ev.Retry(attempt=2, delay_s=4, error="429"))
-    app.render(ev.ErrorEvent(code="x", message="bad"))
+    app.view.show(ev.Retry(attempt=2, delay_s=4, error="429"))
+    app.view.show(ev.ErrorEvent(code="x", message="bad"))
     text = term.text
     assert "thinking: hmm\n" in text
     assert "● bash ls -la  ✗ boom · 1.5s\n" in text
@@ -343,7 +345,7 @@ def test_system_notice_is_shown_in_full_not_cut_at_200_chars(tmp_path):
         "Do not start a broad rewrite or repeat the same exploration. "
         + "the end of this notice must stay visible"
     )
-    app.render(ev.Notice(kind="progress_guard", text=text))
+    app.view.show(ev.Notice(kind="progress_guard", text=text))
     assert f"[progress_guard] {text}" in term.text
 
 
@@ -351,12 +353,12 @@ def test_progress_follows_parallel_calls_and_keeps_output_compact(tmp_path):
     term = FakeTerm()
     app, _ = make_app(tmp_path, [], term)
     app._turn_started = 0
-    app.render(ev.ToolStarted("a", "grep", "{}"))
-    app.render(ev.ToolStarted("b", "read", "{}"))
+    app.view.show(ev.ToolStarted("a", "grep", "{}"))
+    app.view.show(ev.ToolStarted("b", "read", "{}"))
     assert "Running grep, read" in app._progress()
-    app.render(ev.ToolFinished("a", "grep", False, "x" * 50_000 + "\nsecond line", 10))
+    app.view.show(ev.ToolFinished("a", "grep", False, "x" * 50_000 + "\nsecond line", 10))
     assert "Running read" in app._progress()
-    app.render(ev.ToolFinished("b", "read", False, "one\ntwo\n", 10))
+    app.view.show(ev.ToolFinished("b", "read", False, "one\ntwo\n", 10))
     assert "Model thinking" in app._progress()
     assert len(term.text) < 240
     assert "second line" not in term.text
@@ -366,15 +368,15 @@ def test_progress_follows_parallel_calls_and_keeps_output_compact(tmp_path):
 def test_stream_retains_deltas_and_ignores_non_printed_events(tmp_path):
     term = FakeTerm()
     app, _ = make_app(tmp_path, [], term)
-    app.render(ev.TextDelta("hello "))
+    app.view.show(ev.TextDelta("hello "))
     assert term.text == "hello "
-    app.render(ev.UsageUpdate(1, {}, {}, None, None))
-    app.render(ev.TextDelta("world\n"))
-    app.render(ev.AssistantMessage(step=1, text="hello world\n"))
+    app.view.show(ev.UsageUpdate(1, {}, {}, None, None))
+    app.view.show(ev.TextDelta("world\n"))
+    app.view.show(ev.AssistantMessage(step=1, text="hello world\n"))
     assert term.text == "hello world\n"
-    app.render(ev.TextDelta("partial response"))
-    app.render(ev.Retry(attempt=2, delay_s=1, error="retry"))
-    app.render(ev.AssistantMessage(step=2, text="complete response"))
+    app.view.show(ev.TextDelta("partial response"))
+    app.view.show(ev.Retry(attempt=2, delay_s=1, error="retry"))
+    app.view.show(ev.AssistantMessage(step=2, text="complete response"))
     assert term.text.endswith("complete response\n")
 
 
@@ -687,7 +689,7 @@ def test_quit_aborts_a_running_update(tmp_path, monkeypatch):
     monkeypatch.setattr(update, "abort", lambda: aborted.append(True))
     term = FakeTerm()
     app, _ = make_app(tmp_path, [], term)
-    app._updating = True  # /update is running in its executor thread
+    app.updates.running = True  # /update is running in its executor thread
     asyncio.run(app.close())
     assert aborted == [True]
 
@@ -939,10 +941,10 @@ def test_the_same_retry_reason_is_written_once(tmp_path):
     term = FakeTerm([])
     app, _ = make_app(tmp_path, [], term)
     for attempt in (1, 2, 3):
-        app.render(ev.Retry(attempt=attempt, delay_s=10, error="HTTP 429 busy"))
-    app.render(ev.Retry(attempt=4, delay_s=10, error="HTTP 503 down"))
-    app.render(ev.UsageUpdate(step=1, usage={}, total={}, cost_usd=None, total_cost_usd=None))
-    app.render(ev.Retry(attempt=1, delay_s=10, error="HTTP 503 down"))
+        app.view.show(ev.Retry(attempt=attempt, delay_s=10, error="HTTP 429 busy"))
+    app.view.show(ev.Retry(attempt=4, delay_s=10, error="HTTP 503 down"))
+    app.view.show(ev.UsageUpdate(step=1, usage={}, total={}, cost_usd=None, total_cost_usd=None))
+    app.view.show(ev.Retry(attempt=1, delay_s=10, error="HTTP 503 down"))
     text = term.text
     assert text.count("HTTP 429 busy") == 1
     assert text.count("HTTP 503 down") == 2  # a reply came between: news again
@@ -1156,5 +1158,5 @@ def test_a_model_cannot_write_control_codes_through_a_job_or_a_server(tmp_path):
 
 
 def test_an_exit_code_of_five_thousand_digits_can_be_shown():
-    assert not tui._EXIT_CODE.findall("[exit code: " + "9" * 5000 + "]")
-    assert tui._EXIT_CODE.findall("[exit code: 3]") == ["3"]
+    assert not chat_render._EXIT_CODE.findall("[exit code: " + "9" * 5000 + "]")
+    assert chat_render._EXIT_CODE.findall("[exit code: 3]") == ["3"]

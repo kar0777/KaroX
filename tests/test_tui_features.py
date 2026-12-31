@@ -427,8 +427,8 @@ def test_compact_tool_output_exit_codes_parallel_and_answer_separation(tmp_path)
     app, _ = make_app(tmp_path, [], term, color=True)
 
     # Non-zero shell exit code (is_error=False in ShellTool) renders as failure in red.
-    app.render(ev.ToolStarted(call_id="1", name="bash", arguments='{"command": "pytest -q"}'))
-    app.render(
+    app.view.show(ev.ToolStarted(call_id="1", name="bash", arguments='{"command": "pytest -q"}'))
+    app.view.show(
         ev.ToolFinished(
             call_id="1",
             name="bash",
@@ -439,14 +439,14 @@ def test_compact_tool_output_exit_codes_parallel_and_answer_separation(tmp_path)
         )
     )
     # Edit shows coloured +N -M diff stats on one line.
-    app.render(
+    app.view.show(
         ev.ToolStarted(
             call_id="2",
             name="edit",
             arguments='{"file_path": "a.py", "old_string": "x = 1", "new_string": "x = 2\\ny = 3"}',
         )
     )
-    app.render(
+    app.view.show(
         ev.ToolFinished(
             call_id="2",
             name="edit",
@@ -456,9 +456,9 @@ def test_compact_tool_output_exit_codes_parallel_and_answer_separation(tmp_path)
         )
     )
     # Parallel reads each get one clean line.
-    app.render(ev.ToolStarted(call_id="3", name="read", arguments='{"file_path": "a.py"}'))
-    app.render(ev.ToolStarted(call_id="4", name="read", arguments='{"file_path": "b.py"}'))
-    app.render(
+    app.view.show(ev.ToolStarted(call_id="3", name="read", arguments='{"file_path": "a.py"}'))
+    app.view.show(ev.ToolStarted(call_id="4", name="read", arguments='{"file_path": "b.py"}'))
+    app.view.show(
         ev.ToolFinished(
             call_id="3",
             name="read",
@@ -468,7 +468,7 @@ def test_compact_tool_output_exit_codes_parallel_and_answer_separation(tmp_path)
             meta={"lines": [1, 10], "total_lines": 10},
         )
     )
-    app.render(
+    app.view.show(
         ev.ToolFinished(
             call_id="4",
             name="read",
@@ -479,8 +479,8 @@ def test_compact_tool_output_exit_codes_parallel_and_answer_separation(tmp_path)
         )
     )
     # Final answer is separated by a blank line after tools.
-    app.render(ev.TextDelta("All fixed."))
-    app.render(ev.AssistantMessage(step=2, text="All fixed."))
+    app.view.show(ev.TextDelta("All fixed."))
+    app.view.show(ev.AssistantMessage(step=2, text="All fixed."))
 
     plain = term.text
     assert "\x1b[31m✗\x1b[0m" in plain

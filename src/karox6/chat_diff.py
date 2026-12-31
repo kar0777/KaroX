@@ -39,7 +39,7 @@ async def show_diff(chat: ChatApp) -> None:
     if text.strip():
         files, added, removed = diff_summary(text)
         label = f"{files} file{'s' if files != 1 else ''} changed"
-        chat.write(f"{chat.paint('dim', label)}  {chat._paint_diff_stats(added, removed)}\n")
+        chat.write(f"{chat.paint('dim', label)}  {chat.view.diff_stats(added, removed)}\n")
     shown = text[:DIFF_CAP]
     in_hunk = False
     for line in shown.splitlines():

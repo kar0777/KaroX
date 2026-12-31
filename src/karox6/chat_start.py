@@ -48,8 +48,8 @@ class ChatStart:
         self.theme, self.legacy = cli._look(args, self.color)
         self.ui = self._full_screen()
         if self.ui is not None:
-            self.read_line, self.read_answer = self.ui.read_line, self.ui.read_answer
-            self.read_secret, self.write = self.ui.read_secret, self.ui.write
+            self.read_line, self.read_answer = self.ui.read_line, self.ui.dialogs.answer
+            self.read_secret, self.write = self.ui.dialogs.secret, self.ui.write
             return
         if splash is not None:
             splash.close()
@@ -147,7 +147,7 @@ class ChatStart:
                 self.read_secret,
                 self.write,
                 self.home,
-                picker=self.ui.pick if self.ui is not None else None,
+                picker=self.ui.dialogs.pick if self.ui is not None else None,
                 offer_bridge=True,
             )
         except KeyboardInterrupt:  # Esc in a step after the list
@@ -207,7 +207,7 @@ class ChatStart:
         )
         if ui is not None:
             ui.attach_app(app)
-            app.picker = ui.pick
+            app.picker = ui.dialogs.pick
         app.replay_on_start = bool(args.resume)
         app.key_name = getattr(args, "saved_key", None) or ""
         return app
@@ -274,7 +274,7 @@ class ChatStart:
 
         app.write("No API key for this model yet.\n")
         try:
-            typed = (await app.read_secret("API key (hidden; Enter to skip): ")).strip()
+            typed = (await app.questions.read_secret("API key (hidden; Enter to skip): ")).strip()
         except EOFError:
             raise asyncio.CancelledError from None
         if typed:

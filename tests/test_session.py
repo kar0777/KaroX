@@ -321,7 +321,9 @@ def test_reasoning_replay(tmp_path, mode, expected):
     session = Session(
         config(tmp_path, replay_reasoning=mode), ScriptedProvider([]), messages=messages
     )
-    assert [m.reasoning for m in session._request().messages if m.role == "assistant"] == expected
+    assert [
+        m.reasoning for m in session.requests.build().messages if m.role == "assistant"
+    ] == expected
 
 
 def test_compaction_prune_and_summary(tmp_path):
@@ -630,13 +632,13 @@ def test_context_estimate_counts_a_reply_once(tmp_path):
     provider = ScriptedProvider([reply, Turn(text="done")])
     session = Session(config(tmp_path), provider)
     seen = []
-    original = session._maybe_compact
+    original = session.context.keep_below_threshold
 
     async def spy(emit):
-        seen.append((session._last_input_tokens, session._chars_since_measure))
+        seen.append((session.context.input_tokens, session.context.chars_since))
         await original(emit)
 
-    session._maybe_compact = spy
+    session.context.keep_below_threshold = spy
     run(session)
     args = len(json.dumps({"pattern": "*.none"}))
     result = next(m for m in session.messages if m.role == "tool")
@@ -665,8 +667,8 @@ def test_context_overflow_without_summary_drops_the_head(tmp_path):
     assert session.messages[0].content == "original"
     assert "No summary" in session.messages[1].content
     assert session.config.context_window is None  # the configured value is untouched
-    assert session._learned_window is not None
-    assert session._learned_window < before
+    assert session.context.learned_window is not None
+    assert session.context.learned_window < before
 
 
 def test_background_finish_notice_carries_the_unread_output(tmp_path):
@@ -946,7 +948,7 @@ def test_an_empty_refused_reply_ends_the_run_and_is_not_kept(tmp_path):
 
 
 def test_only_the_newest_pictures_are_resent(tmp_path):
-    from karox6.core import session as session_mod
+    from karox6.core import pictures
 
     ws = tmp_path / "ws"
     ws.mkdir()
@@ -971,22 +973,22 @@ def test_only_the_newest_pictures_are_resent(tmp_path):
         )
 
     def sent() -> list[str]:
-        request = session._request()
+        request = session.requests.build()
         return [i["path"].rsplit("shot", 1)[1] for m in request.messages for i in m.images]
 
     session.messages.append(Message("user", "build it"))
-    for n in range(session_mod.MAX_LIVE_PICTURES):
+    for n in range(pictures.MAX_LIVE_PICTURES):
         add_shot(n)
-    assert len(sent()) == session_mod.MAX_LIVE_PICTURES  # all, up to the limit
+    assert len(sent()) == pictures.MAX_LIVE_PICTURES  # all, up to the limit
     add_shot(98)
     after_trim = sent()
-    assert len(after_trim) == session_mod.KEEP_PICTURES
+    assert len(after_trim) == pictures.KEEP_PICTURES
     assert after_trim[-1] == "98.png"
     add_shot(99)
     assert sent()[:-1] == after_trim  # the prefix stays put until the next trim
-    notes = [m.content for m in session._request().messages if "not resent" in m.content]
+    notes = [m.content for m in session.requests.build().messages if "not resent" in m.content]
     assert notes  # the model is told an older picture was left out
-    assert sum(len(m.images) for m in session.messages) == session_mod.MAX_LIVE_PICTURES + 2
+    assert sum(len(m.images) for m in session.messages) == pictures.MAX_LIVE_PICTURES + 2
 
 
 @pytest.mark.parametrize(
@@ -1042,7 +1044,7 @@ def test_the_snapshot_is_taken_beside_the_first_request(tmp_path, monkeypatch, l
 
     asyncio.run(talk())
     assert (ws / "b.py").exists()
-    original = session._original
+    original = session.original
     if limit < 1:
         assert "listed" not in order  # stopped there, or in a git command before it
         assert original is None  # and the session went on without it
@@ -1060,7 +1062,7 @@ def test_a_turn_without_changes_leaves_no_snapshot_running(tmp_path):
     subprocess.run(["git", "add", "."], cwd=ws, check=True, capture_output=True)
     session = Session(config(ws, final_check=True), ScriptedProvider([Turn("hi")]))
     run(session)
-    assert session._snapshotting is None
+    assert session.snapshotting is None
     assert session._broad_runs is None  # the next turn records it
 
 
@@ -1088,9 +1090,9 @@ def test_switching_models_forgets_what_the_old_one_taught(tmp_path):
             ),
         ],
     )
-    session._learned_window = 1000
+    session.context.learned_window = 1000
     session.forget_model_state(provider_changed=False)
-    assert session._learned_window is None
+    assert session.context.learned_window is None
     assert session.messages[1].extra  # same provider: signatures stay
     session.forget_model_state(provider_changed=True)
     assert session.messages[1].extra == {}
@@ -1133,8 +1135,8 @@ def test_nothing_is_summarized_when_nothing_would_go(tmp_path):
     session.messages = list(before)
 
     async def go():
-        assert not await session._summarize(1000, lambda e: None, retain_tokens=10)
-        assert not await session._drop_head(1000, lambda e: None, retain_tokens=10)
+        assert not await session.context.summarize(1000, lambda e: None, retain_tokens=10)
+        assert not await session.context.drop_head(1000, lambda e: None, retain_tokens=10)
 
     asyncio.run(go())
     assert session.messages == before
@@ -1192,7 +1194,7 @@ def test_a_declined_request_goes_on_with_the_stand_in_model(tmp_path):
     # the declined reply is not kept: an empty turn would be refused by the API
     assert [m.role for m in session.messages] == ["user", "assistant", "tool", "assistant"]
     session.config.model = "another"  # /model: the user's choice counts again
-    assert session._request().model == "another"
+    assert session.requests.build().model == "another"
 
 
 def test_a_request_every_model_declines_ends_the_run(tmp_path):
@@ -1251,7 +1253,7 @@ def test_a_new_message_only_adds_to_the_conversation(tmp_path):
     for message in session.messages:
         if message.role == "assistant":
             message.reasoning = "because"
-    before = [m.to_dict() for m in session._request().messages]
+    before = [m.to_dict() for m in session.requests.build().messages]
     run(session, "second")
     after = [m.to_dict() for m in provider.requests[-1].messages]
     assert after[: len(before)] == before
@@ -1260,7 +1262,7 @@ def test_a_new_message_only_adds_to_the_conversation(tmp_path):
 
 @pytest.mark.parametrize(("cached", "asked"), [(900, 2), (0, 1)])
 def test_a_long_command_keeps_the_prompt_cache_alive(tmp_path, monkeypatch, cached, asked):
-    from karox6.core import session as module
+    from karox6.core import requests as module
 
     class Caching(ScriptedProvider):
         kept: list = []
@@ -1283,7 +1285,7 @@ def test_a_long_command_keeps_the_prompt_cache_alive(tmp_path, monkeypatch, cach
     assert done.status == "completed"
     assert len(provider.kept) == asked
     assert provider.kept[0].messages == provider.requests[0].messages
-    assert session._warmer is None
+    assert session.requests.warmer is None
     assert done.usage["cached_tokens"] == cached * asked
 
 
@@ -1345,8 +1347,8 @@ def test_an_empty_reply_is_counted(tmp_path):
 def test_an_id_used_twice_gets_both_results(tmp_path):
     session = Session(config(tmp_path), ScriptedProvider([]))
     calls = [ToolCall(id="c", name="bash", arguments="{}") for _ in range(2)]
-    session._append(Message("assistant", "", tool_calls=calls))
-    session._append(Message("tool", "ran", tool_call_id="c", name="bash"))
+    session.append(Message("assistant", "", tool_calls=calls))
+    session.append(Message("tool", "ran", tool_call_id="c", name="bash"))
     session._close_dangling_calls()
     session._close_dangling_calls()
     assert len(results(session)) == 2
@@ -1363,7 +1365,7 @@ def test_a_run_stopped_in_a_hook_keeps_what_the_tool_did(tmp_path):
         in_hook.set()
         await asyncio.sleep(60)
 
-    session._post_tool_hook = slow_hook
+    session.gate.after_tool = slow_hook
 
     async def go():
         async def collect():

@@ -7,11 +7,12 @@ import pytest
 
 from karox6.chat_commands import rank_commands
 from karox6.chat_completer import match_workspace_files
-from karox6.tui_app import _runs, _TranscriptControl
 from karox6.tui_highlight import highlight, language
 from karox6.tui_markdown import Markdown
+from karox6.tui_runs import _runs
 from karox6.tui_text import _ANSI, Palette, _glyphs, cell_width, legacy_console, narrow
 from karox6.tui_theme import Theme, color_depth, theme_name, xterm256, xterm_hex
+from karox6.tui_transcript import _TranscriptControl
 
 GLYPH = _glyphs("utf-8")
 
@@ -316,8 +317,8 @@ def test_blocks_fold_and_unfold_in_place() -> None:
 
 
 def test_a_block_that_makes_the_transcript_drop_old_lines_still_unfolds(monkeypatch) -> None:
-    monkeypatch.setattr("karox6.tui_app.MAX_LOGICAL_LINES", 20)
-    monkeypatch.setattr("karox6.tui_app._TRIM_BATCH", 10)
+    monkeypatch.setattr("karox6.tui_transcript.MAX_LOGICAL_LINES", 20)
+    monkeypatch.setattr("karox6.tui_transcript._TRIM_BATCH", 10)
     pane = _TranscriptControl()
     for n in range(18):
         pane.append(f"line {n}\n")

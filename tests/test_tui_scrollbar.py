@@ -3,7 +3,7 @@
 from prompt_toolkit.data_structures import Point
 from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
 
-from karox6.tui_app import _TranscriptControl
+from karox6.tui_transcript import _TranscriptControl
 
 
 def mouse(

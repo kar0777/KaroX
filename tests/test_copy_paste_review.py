@@ -20,10 +20,11 @@ from prompt_toolkit.mouse_events import MouseButton, MouseEventType
 from tests.scripted import Turn
 
 from clip_tools import FakeWin32, restore, snapshot
-from karox6 import clipboard, tui_app, tui_input
-from karox6.tui_app import FullScreenTui, _mark_selection, _TranscriptControl
+from karox6 import clipboard, tui_input
+from karox6.tui_app import FullScreenTui
 from karox6.tui_paste import PasteChunks
 from karox6.tui_text import Palette
+from karox6.tui_transcript import _mark_selection, _TranscriptControl
 from test_chat_features import chat
 from test_tui_fullscreen import (
     ScreenOutput,
@@ -513,7 +514,7 @@ def test_an_empty_bracketed_paste_reads_the_clipboard_only_on_windows(
     slow = SlowClipboard("never read")
     slow.gate.set()
     monkeypatch.setattr(clipboard, "grab_text", slow)
-    monkeypatch.setattr(tui_app, "_windows_terminal", lambda: False)
+    monkeypatch.setattr("karox6.tui_keys._windows_terminal", lambda: False)
 
     async def go() -> None:
         with create_pipe_input() as keys:

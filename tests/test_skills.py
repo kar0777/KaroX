@@ -114,14 +114,14 @@ def test_a_session_offers_skills_only_when_there_are_some(tmp_path, user_home):
     ws.mkdir()
     config = SessionConfig(model="m", workspace=ws, home=tmp_path / "h", skills=True)
     session = Session(config, ScriptedProvider([Turn(text="ok")]))
-    assert "skill" not in session._tool_map
+    assert "skill" not in session.tool_map
     assert "Skills:" not in session.system_prompt
     _skill(ws / ".karox" / "skills", "fix", "fix things")
     session = Session(config, ScriptedProvider([Turn(text="ok")]))
-    assert "skill" in session._tool_map
+    assert "skill" in session.tool_map
     assert "- fix: fix things" in session.system_prompt
     off = SessionConfig(model="m", workspace=ws, home=tmp_path / "h")  # the default: off
-    assert "skill" not in Session(off, ScriptedProvider([Turn(text="ok")]))._tool_map
+    assert "skill" not in Session(off, ScriptedProvider([Turn(text="ok")])).tool_map
 
 
 def test_commands_are_for_the_user_not_the_model(tmp_path, user_home):

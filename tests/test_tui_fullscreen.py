@@ -139,8 +139,8 @@ def make_full_app(
         config=cfg,
         provider=provider,
         read_line=ui.read_line,
-        read_answer=ui.read_answer,
-        read_secret=ui.read_secret,
+        read_answer=ui.dialogs.answer,
+        read_secret=ui.dialogs.secret,
         write=ui.write,
         display_factory=ui.turn_display,
         color=True,
@@ -358,8 +358,8 @@ def test_scrollbar_drag_track_click_and_wheel_scroll_transcript(tmp_path: Path) 
                 complete_in_thread=False,
             )
             async with ui:
-                await eventually(lambda: ui._transcript_window.render_info is not None)
-                info = ui._transcript_window.render_info
+                await eventually(lambda: ui.layout.transcript_window.render_info is not None)
+                info = ui.layout.transcript_window.render_info
                 assert info is not None
                 height = info.window_height
                 for i in range(height * 10):
@@ -369,7 +369,7 @@ def test_scrollbar_drag_track_click_and_wheel_scroll_transcript(tmp_path: Path) 
                 assert ui.transcript.scroll_top == ui.transcript.max_scroll
                 assert ui.transcript.max_scroll > 0
 
-                info = ui._transcript_window.render_info
+                info = ui.layout.transcript_window.render_info
                 assert info is not None
                 x = info._x_offset + info.window_width  # the right-margin column
                 y0 = info._y_offset
@@ -444,8 +444,8 @@ def test_scrollbar_drag_into_content_uses_the_frames_scroll_until_a_redraw(
                 complete_in_thread=False,
             )
             async with ui:
-                await eventually(lambda: ui._transcript_window.render_info is not None)
-                info = ui._transcript_window.render_info
+                await eventually(lambda: ui.layout.transcript_window.render_info is not None)
+                info = ui.layout.transcript_window.render_info
                 assert info is not None
                 height = info.window_height
                 for i in range(height * 10):
@@ -453,7 +453,7 @@ def test_scrollbar_drag_into_content_uses_the_frames_scroll_until_a_redraw(
                 last = f"line-{height * 10 - 1:02d}"
                 await eventually(lambda: any(last in row for row in rendered_rows(ui)))
 
-                info = ui._transcript_window.render_info
+                info = ui.layout.transcript_window.render_info
                 assert info is not None
                 content = info.content_height
                 thumb_height = int(min(height, max(1, height * height / content)))
@@ -983,8 +983,8 @@ def test_resize_and_sanitization_of_model_control_sequences(tmp_path: Path) -> N
             )
             app, _ = make_full_app(tmp_path, [], ui)
             async with ui:
-                app.render(ev.TextDelta("\x1b[2J\x1b]0;pwn\x07Кириллица и 界 тест " * 10))
-                app.render(ev.AssistantMessage(step=1, text="ignored"))
+                app.view.show(ev.TextDelta("\x1b[2J\x1b]0;pwn\x07Кириллица и 界 тест " * 10))
+                app.view.show(ev.AssistantMessage(step=1, text="ignored"))
                 await eventually(lambda: "Кириллица" in ui.transcript.plain_text)
                 assert "\x1b[2J" not in ui.transcript.plain_text
                 assert "pwn" not in ui.transcript.plain_text
@@ -1013,7 +1013,7 @@ def _install_cli_timeout(monkeypatch: pytest.MonkeyPatch, timeout: float = 15.0)
 def test_cli_fullscreen_default_prints_exit_summary_after_leaving_alt_screen(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from karox6 import chat_input, tui_app
+    from karox6 import chat_input
 
     ws = tmp_path / "ws"
     ws.mkdir()
@@ -1113,7 +1113,7 @@ def test_cli_fullscreen_default_prints_exit_summary_after_leaving_alt_screen(
 def test_cli_inline_flag_forces_inline_mode_even_on_tty(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from karox6 import chat_input, tui_app
+    from karox6 import chat_input
 
     ws = tmp_path / "ws"
     ws.mkdir()
@@ -1154,7 +1154,7 @@ def test_cli_inline_flag_forces_inline_mode_even_on_tty(
 def test_cli_non_tty_falls_back_to_inline_without_fullscreen(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from karox6 import chat_input, tui_app
+    from karox6 import chat_input
 
     ws = tmp_path / "ws"
     ws.mkdir()
@@ -1376,7 +1376,7 @@ def test_a_paste_over_two_mb_asks_before_it_sends(tmp_path: Path) -> None:
 def test_ctrl_v_pastes_clipboard_text_and_an_image_only_clipboard_attaches(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from karox6 import clipboard, tui_app
+    from karox6 import clipboard
 
     clip: dict[str, object] = {"text": "clipboard text here", "image": False}
     monkeypatch.setattr(clipboard, "grab_text", lambda: clip["text"])  # type: ignore[return-value]
@@ -1418,9 +1418,9 @@ def test_ctrl_v_pastes_clipboard_text_and_an_image_only_clipboard_attaches(
                 assert len(provider.requests[1].messages[-1].images) == 1
 
                 # A Windows Terminal sends an empty bracketed paste for the same.
-                monkeypatch.setattr(tui_app, "_windows_terminal", lambda: True)
+                monkeypatch.setattr("karox6.tui_keys._windows_terminal", lambda: True)
                 keys.send_text("\x1b[200~\x1b[201~")
-                await eventually(lambda: len(app.pending_images) == 1)
+                await eventually(lambda: len(app.images.pending) == 1)
                 await eventually(
                     lambda: ui.transcript.plain_text.count("goes with your next message") == 2
                 )
@@ -1537,12 +1537,12 @@ def test_type_ahead_keeps_alt_enter_and_each_message_its_own_pictures(
 
                 # A picture, then the message is queued: the picture goes with it.
                 keys.send_text("\x16")
-                await eventually(lambda: len(app.pending_images) == 1)
+                await eventually(lambda: len(app.images.pending) == 1)
                 keys.send_text("\r")
-                await eventually(lambda: not app.pending_images)
+                await eventually(lambda: not app.images.pending)
                 # The next draft gets its own picture and is not sent yet.
                 keys.send_text("\x1bv")  # Alt+V while running attaches too
-                await eventually(lambda: len(app.pending_images) == 1)
+                await eventually(lambda: len(app.images.pending) == 1)
                 keys.send_text("second")
 
                 release.set()
@@ -1550,7 +1550,7 @@ def test_type_ahead_keeps_alt_enter_and_each_message_its_own_pictures(
                 first = provider.requests[2].messages[-1]
                 assert "first\nline" in str(first.content)
                 assert len(first.images) == 1
-                assert len(app.pending_images) == 1  # still waiting with "second"
+                assert len(app.images.pending) == 1  # still waiting with "second"
                 keys.send_text("\r")
                 await eventually(lambda: "answer B" in ui.transcript.plain_text)
                 assert len(provider.requests[3].messages[-1].images) == 1
@@ -1558,9 +1558,9 @@ def test_type_ahead_keeps_alt_enter_and_each_message_its_own_pictures(
                 # Ctrl+C clears the draft and the pictures whose chips sat in it.
                 await eventually(lambda: ui.mode == "prompt")
                 keys.send_text("\x16")
-                await eventually(lambda: len(app.pending_images) == 1)
+                await eventually(lambda: len(app.images.pending) == 1)
                 keys.send_text("third\x03")
-                await eventually(lambda: not app.pending_images)
+                await eventually(lambda: not app.images.pending)
                 keys.send_text("/quit\r")
                 assert await asyncio.wait_for(running, 3) == 0
 
@@ -1606,15 +1606,15 @@ def test_commands_that_only_look_or_set_answer_while_the_turn_runs(
 
                 def send(line: str) -> None:
                     ui.input_buffer.text = line
-                    ui._submit(None)
+                    ui.draft.submit(None)
 
                 # A picture waiting for the next message is not the command's.
                 keys.send_text("\x16")
-                await eventually(lambda: len(app.pending_images) == 1)
+                await eventually(lambda: len(app.images.pending) == 1)
                 send("/effort")
                 await eventually(lambda: "reasoning effort: provider default" in text.plain_text)
                 assert "/effort" in text.plain_text
-                assert len(app.pending_images) == 1
+                assert len(app.images.pending) == 1
                 send("/effort high")
                 await eventually(lambda: "reasoning effort: high" in text.plain_text)
                 send("/status")
@@ -1687,12 +1687,12 @@ def test_two_quick_enters_and_a_queued_paste_keep_pictures_with_the_right_messag
                 running = asyncio.create_task(app.run())
                 await eventually(lambda: ui.mode == "prompt")
                 keys.send_text("\x16")
-                await eventually(lambda: len(app.pending_images) == 1)
+                await eventually(lambda: len(app.images.pending) == 1)
                 # Two Enters before the chat loop has taken the first line (two reads;
                 # in one read the second is a pasted line end).
                 for line in ("A", "B"):
                     ui.input_buffer.text = line
-                    ui._submit(None)
+                    ui.draft.submit(None)
                 await eventually(lambda: len(provider.requests) == 2 and ui.mode == "prompt")
                 assert len(provider.requests[0].messages[-1].images) == 1
                 assert provider.requests[1].messages[-1].images == []
@@ -1703,10 +1703,10 @@ def test_two_quick_enters_and_a_queued_paste_keep_pictures_with_the_right_messag
                 await eventually(lambda: ui.mode == "running")
                 for line in ("/paste", "what is it?"):
                     ui.input_buffer.text = line
-                    ui._submit(None)
+                    ui.draft.submit(None)
                 assert len(ui._queued_inputs) == 2
-                ui._insert_paste("\n".join(f"pasted {n}" for n in range(40)))
-                ui._submit(None)
+                ui.draft.insert_paste("\n".join(f"pasted {n}" for n in range(40)))
+                ui.draft.submit(None)
                 release.set()
                 await eventually(lambda: "\nd" in ui.transcript.plain_text)
                 assert "pasted 39" in str(provider.requests[-1].messages[-1].content)
@@ -1725,7 +1725,7 @@ def test_a_question_waits_for_a_pause_in_typing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """ "data" typed as the question came up: its last letter and Enter were "always"."""
-    monkeypatch.setattr(tui_app, "TYPING_PAUSE_S", 0.4)
+    monkeypatch.setattr("karox6.tui_dialogs.TYPING_PAUSE_S", 0.4)
 
     async def go() -> None:
         with create_pipe_input() as keys:
@@ -1739,7 +1739,7 @@ def test_a_question_waits_for_a_pause_in_typing(
             async with ui:
                 ui._set_mode("running")
                 ui._input_buffer.insert_text("dat")
-                asked = asyncio.create_task(ui.read_answer("Run it? "))
+                asked = asyncio.create_task(ui.dialogs.answer("Run it? "))
                 await asyncio.sleep(0.1)
                 assert ui._mode == "running"
                 ui._input_buffer.insert_text("a")

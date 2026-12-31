@@ -327,9 +327,9 @@ def test_update_source_is_set_when_the_check_is_off(tmp_path, monkeypatch):
             "update_check": False,
         }
     ).parse_args(["chat", "--model", "m"])
-    app = types.SimpleNamespace(update_source=None)
+    app = types.SimpleNamespace(updates=types.SimpleNamespace(source=None))
     cli._start_update_check(args, tmp_path, app)
-    assert app.update_source == update.Source("https://example.test/mine.git", "mine/main")
+    assert app.updates.source == update.Source("https://example.test/mine.git", "mine/main")
 
 
 def test_update_check_env_one_overrides_a_config_false(tmp_path, monkeypatch):
@@ -343,14 +343,14 @@ def test_update_check_env_one_overrides_a_config_false(tmp_path, monkeypatch):
     monkeypatch.delenv("KAROX_UPDATE_REPO", raising=False)
     monkeypatch.delenv("KAROX_UPDATE_BRANCH", raising=False)
     args = cli._parser({"update_check": False}).parse_args(["chat", "--model", "m"])
-    app = types.SimpleNamespace(update_source=None)
+    app = types.SimpleNamespace(updates=types.SimpleNamespace(source=None))
 
     async def start():
         cli._start_update_check(args, tmp_path, app)
 
     asyncio.run(start())
     assert done.wait(timeout=10)  # the daemon thread fetched despite update_check=false
-    assert app.update_source == update.Source()  # no repo/branch in config or env
+    assert app.updates.source == update.Source()  # no repo/branch in config or env
 
 
 def test_headless_tool_line_skips_closing_tags_and_brackets(capsys):

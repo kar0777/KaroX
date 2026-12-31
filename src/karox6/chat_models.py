@@ -27,7 +27,9 @@ class ModelChoice:
 
         try:
             key = (
-                await self.chat.read_secret("API key (hidden; Enter keeps the current one): ")
+                await self.chat.questions.read_secret(
+                    "API key (hidden; Enter keeps the current one): "
+                )
             ).strip()
         except (EOFError, KeyboardInterrupt):
             self.chat.write("key unchanged\n")
@@ -74,8 +76,8 @@ class ModelChoice:
         from karox6.setup import run_setup
 
         return await run_setup(
-            self.chat.read_answer,
-            self.chat.read_secret,
+            self.chat.questions.read_answer,
+            self.chat.questions.read_secret,
             self.chat.write,
             self.chat.config.home,
             picker=self.chat.picker,
