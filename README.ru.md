@@ -18,6 +18,7 @@
 
 <p align="center">
   <a href="#install">Установка</a> ·
+  <a href="#local">Локальные модели</a> ·
   <a href="#chatgpt">ChatGPT и Claude</a> ·
   <a href="#how-it-compares">Бенчмарки</a> ·
   <a href="docs/guide.ru.md">Руководство</a> ·
@@ -36,7 +37,8 @@
 
 - **Решает столько же, сколько Claude Code и OpenCode**, на той же модели и тех же задачах ([цифры](#how-it-compares)).
 - **Лёгкий:** около 540 МБ на задачу, у Claude Code 1,3 ГБ, у OpenCode 2,6 ГБ.
-- **Любая модель:** OpenAI, Anthropic, Gemini, DeepSeek, GLM, OpenRouter или локальная Ollama.
+- **Любая модель:** OpenAI, Anthropic, Gemini, DeepSeek, GLM, OpenRouter.
+- **И для локальных моделей:** `karox local` работает с Ollama, LM Studio, llama.cpp и vLLM ([подробнее](#local)).
 - **Можно без API-ключа:** через подписку ChatGPT или Claude, которая у вас уже есть.
 - **Работает с сайтами и программами:** через ваш Chrome или Edge и с программами Windows в фоне, не забирая мышь.
 - **Спрашивает перед рискованным:** оплаты, отправка файлов, опасные команды.
@@ -77,6 +79,32 @@ karox
   <a href="https://github.com/kar0777/KaroX/releases/download/v6.0.0b1/karox-demo.mp4"><img src="docs/assets/karox-demo-preview.webp" alt="KaroX в терминале" width="860"></a><br>
   <sub>KaroX в терминале. <a href="https://github.com/kar0777/KaroX/releases/download/v6.0.0b1/karox-demo.mp4">Смотреть со звуком (52 с)</a></sub>
 </p>
+
+<a id="local"></a>
+
+## <img src="docs/assets/icons/bolt.svg" width="24" height="24" alt=""> Модель на вашем компьютере
+
+```bash
+karox local
+```
+
+Без ключа, аккаунта и счетов, а код остаётся на вашем компьютере. KaroX сам находит Ollama, LM Studio, llama.cpp или vLLM. Если модели ещё нет, предложит подходящую по памяти.
+
+Маленькая модель тонет в том, что агент рассказывает ей ещё до вашей задачи. Вот первый запрос каждого агента, инструкции вместе с инструментами:
+
+| | токенов |
+|---|---:|
+| pi | 1 314 |
+| **KaroX** | **2 892** |
+| OpenCode | 7 149 |
+| Qwen Code | 7 685 |
+| Codex | 9 050 |
+| Claude Code | 12 069 |
+
+- **Не забывает задачу.** На большинстве компьютеров Ollama даёт модели 4096 токенов и молча отрезает начало. KaroX просит окно, которого хватает агенту и которое помещается в вашу видеокарту.
+- **Не заставляет ждать.** Модель загружается и читает инструкции, пока вы печатаете. На четырёх ядрах процессора без видеокарты первый ответ пришёл через 8 секунд, а не через 39.
+
+Подробнее: [руководство](docs/guide.ru.md#модель-на-этом-компьютере).
 
 <a id="chatgpt"></a>
 

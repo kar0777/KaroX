@@ -18,6 +18,7 @@
 
 <p align="center">
   <a href="#install">Install</a> ·
+  <a href="#local">Local models</a> ·
   <a href="#chatgpt">ChatGPT & Claude</a> ·
   <a href="#how-it-compares">Benchmarks</a> ·
   <a href="docs/guide.md">Guide</a> ·
@@ -36,7 +37,8 @@
 
 - **Solves as much as Claude Code and OpenCode**, on the same model and tasks ([numbers](#how-it-compares)).
 - **Light:** about 540 MB per task, against 1.3 GB for Claude Code and 2.6 GB for OpenCode.
-- **Any model:** OpenAI, Anthropic, Gemini, DeepSeek, GLM, OpenRouter, or a local Ollama.
+- **Any model:** OpenAI, Anthropic, Gemini, DeepSeek, GLM, OpenRouter.
+- **Made for local models too:** `karox local` works with Ollama, LM Studio, llama.cpp and vLLM ([more](#local)).
 - **No API key needed:** use the ChatGPT or Claude plan you already have.
 - **Uses websites and desktop apps:** through your Chrome or Edge, and Windows apps in the background, without taking your mouse.
 - **Asks before anything risky:** payments, uploads, destructive commands.
@@ -76,6 +78,32 @@ No key? Choose **"No API key: use ChatGPT or Claude in the browser"**.
 KaroX in the terminal:
 
 https://github.com/user-attachments/assets/412a993c-6663-4246-88f7-f9d73d02cc20
+
+<a id="local"></a>
+
+## <img src="docs/assets/icons/bolt.svg" width="24" height="24" alt=""> A model on your own computer
+
+```bash
+karox local
+```
+
+No key, no account, no bill, and your code stays on your computer. KaroX finds Ollama, LM Studio, llama.cpp or vLLM. If there is no model yet, it offers one that fits your memory.
+
+Small models drown in what coding agents tell them before your task even begins. This is the first request each one sends, instructions and tools together:
+
+| | tokens |
+|---|---:|
+| pi | 1,314 |
+| **KaroX** | **2,892** |
+| OpenCode | 7,149 |
+| Qwen Code | 7,685 |
+| Codex | 9,050 |
+| Claude Code | 12,069 |
+
+- **It remembers the task.** Ollama gives a model 4,096 tokens on most computers and silently drops the beginning. KaroX asks for the window an agent needs and that your graphics card can hold.
+- **It does not make you wait.** The model loads and reads the instructions while you type. On four processor cores without a graphics card the first answer came after 8 seconds instead of 39.
+
+Details: [guide](docs/guide.md#a-model-on-this-computer).
 
 <a id="chatgpt"></a>
 
