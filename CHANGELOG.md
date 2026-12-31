@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [6.0.0b12] - 2026-12-31
+
+### Changed
+
+- The whole source is divided into small modules: no file over 400 lines, no function with more than 20 branches. CI refuses larger ones.
+
 ### Fixed
 
 - KaroX started in the background of a script (`karox run ... &` on Linux or macOS): a test run that reached its time limit was killed 15 seconds later without its report, because the commands of such a program ignore the interrupt. They stop at once now.
