@@ -4,12 +4,12 @@ import subprocess
 
 import httpx
 import pytest
+from tests.scripted import ScriptedProvider, Turn
 
 from karox6.core.session import SessionConfig
 from karox6.mcp.protocol import LATEST, TOOLS, McpServer, fit_reply
 from karox6.mcp.runs import REPLY_CAP, RunManager, reply_text
 from karox6.mcp.transport import HttpMcp, serve_lines
-from karox6.providers.scripted import ScriptedProvider, Turn
 from karox6.tools.base import ApprovalRequest, ToolResult
 
 TOKEN = "t" * 24

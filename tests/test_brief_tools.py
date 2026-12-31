@@ -2,9 +2,9 @@ import asyncio
 from dataclasses import dataclass, field
 
 import pytest
+from tests.scripted import ScriptedProvider, Turn
 
 from karox6.core.session import Session, SessionConfig
-from karox6.providers.scripted import ScriptedProvider, Turn
 from karox6.tools.base import ToolResult
 
 

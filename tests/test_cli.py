@@ -388,7 +388,7 @@ def test_a_failing_output_ends_the_run_and_does_not_hang(tmp_path):
     code = """
 import asyncio, sys
 from karox6 import cli
-from karox6.providers.scripted import ScriptedProvider, Turn
+from tests.scripted import ScriptedProvider, Turn
 
 class Provider(ScriptedProvider):
     async def aclose(self): pass

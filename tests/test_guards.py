@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from tests.scripted import ScriptedProvider, Turn
 
 from karox6 import cli
 from karox6.core import events as ev
@@ -19,7 +20,6 @@ from karox6.core.loopguard import (
 )
 from karox6.core.messages import Usage
 from karox6.core.session import Session, SessionConfig
-from karox6.providers.scripted import ScriptedProvider, Turn
 from karox6.settings import load_settings
 from karox6.tools.base import ToolResult
 from karox6.tools.files import FileTracker

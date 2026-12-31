@@ -3,6 +3,8 @@ costs when the provider has a prompt cache."""
 
 import asyncio
 
+from tests.scripted import ScriptedProvider, Turn
+
 from karox6.context.compaction import COMPACTION_INSTRUCTION, PRUNE_MARKER
 from karox6.core import events as ev
 from karox6.core.messages import Message, ToolCall, Usage
@@ -14,7 +16,6 @@ from karox6.core.session import (
     SessionConfig,
 )
 from karox6.providers.base import ProviderError, RetryPolicy
-from karox6.providers.scripted import ScriptedProvider, Turn
 
 
 def config(tmp_path, **kwargs):

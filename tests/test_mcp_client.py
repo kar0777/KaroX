@@ -5,6 +5,7 @@ from pathlib import Path
 
 import httpx
 import pytest
+from tests.scripted import ScriptedProvider, Turn
 
 from karox6.core.session import Session, SessionConfig
 from karox6.mcp import client
@@ -12,7 +13,6 @@ from karox6.mcp.client import close_all, load_mcp_tools, render_result, tool_nam
 from karox6.mcp.protocol import McpServer
 from karox6.mcp.runs import RunManager
 from karox6.mcp.transport import HttpMcp
-from karox6.providers.scripted import ScriptedProvider, Turn
 from karox6.tools.base import ToolResult
 
 FAKE = str(Path(__file__).with_name("fake_mcp_server.py"))

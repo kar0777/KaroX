@@ -9,11 +9,11 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
+from tests.scripted import ScriptedProvider, Turn
 
 from karox6 import hooks as hooks_mod
 from karox6.core import events as ev
 from karox6.core.session import Session, SessionConfig
-from karox6.providers.scripted import ScriptedProvider, Turn
 from karox6.tools.shell import ShellInfo
 
 PY = Path(sys.executable).as_posix()

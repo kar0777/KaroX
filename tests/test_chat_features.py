@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from tests.scripted import ScriptedProvider, Turn
 
 from karox6 import chat_features, cli, clipboard, tui
 from karox6.chat_features import (
@@ -30,7 +31,6 @@ from karox6.providers.base import ModelRequest
 from karox6.providers.gemini import GeminiProvider
 from karox6.providers.openai_chat import to_wire
 from karox6.providers.openai_responses import OpenAIResponsesProvider
-from karox6.providers.scripted import ScriptedProvider, Turn
 from karox6.tools.screen import encode_png
 from karox6.tui import ChatApp
 from karox6.tui_text import Palette, _glyphs

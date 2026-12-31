@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 import pytest
+from tests.scripted import ScriptedProvider, Turn
 
 from karox6.context.compaction import (
     COMPACTION_INSTRUCTION,
@@ -26,7 +27,6 @@ from karox6.core.store import (
     resume_kwargs,
 )
 from karox6.providers.base import ProviderError, RetryPolicy
-from karox6.providers.scripted import ScriptedProvider, Turn
 from karox6.tools import baseline
 from karox6.tools.base import ToolResult
 from karox6.tools.danger import DangerMatch

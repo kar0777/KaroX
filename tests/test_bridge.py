@@ -3,10 +3,10 @@ import sys
 import textwrap
 
 import pytest
+from tests.scripted import ScriptedProvider
 
 from karox6.bridge import Bridge, BridgeError
 from karox6.core.session import SessionConfig
-from karox6.providers.scripted import ScriptedProvider
 from karox6.tui import ChatApp
 
 URL = "https://box.tailnet.ts.net:8443/mcp/tok123"

@@ -4,12 +4,12 @@ import asyncio
 import contextlib
 
 import pytest
+from tests.scripted import ScriptedProvider, Turn
 
 from karox6.context.compaction import prune_tool_results
 from karox6.core.messages import Message
 from karox6.core.rules import nested_instructions, project_instructions, touched
 from karox6.core.session import Session, SessionConfig
-from karox6.providers.scripted import ScriptedProvider, Turn
 
 
 def put(path, text):

@@ -7,6 +7,7 @@ import re
 import time
 
 import pytest
+from tests.scripted import ScriptedProvider, Turn
 
 from karox6.core.session import Session, SessionConfig
 from karox6.mcp.client import McpServerHandle, McpTool
@@ -14,7 +15,6 @@ from karox6.mcp.schema import portable
 from karox6.mcp.shelf import shelve
 from karox6.providers.base import ProviderError
 from karox6.providers.gemini import _SCHEMA_KEYS, _schema
-from karox6.providers.scripted import ScriptedProvider, Turn
 from karox6.tools.base import ToolArgsError, ToolResult, parse_arguments
 
 UNIONS = ("anyOf", "oneOf", "allOf")

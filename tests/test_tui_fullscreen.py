@@ -19,12 +19,12 @@ from prompt_toolkit.document import Document
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
 from prompt_toolkit.output import DummyOutput
+from tests.scripted import ScriptedProvider, Turn
 
 from karox6 import cli, tui_app
 from karox6.core import events as ev
 from karox6.core.messages import Usage
 from karox6.core.session import SessionConfig
-from karox6.providers.scripted import ScriptedProvider, Turn
 from karox6.tools.base import ApprovalRequest, ToolResult
 from karox6.tui import ChatApp
 from karox6.tui_app import FullScreenTui

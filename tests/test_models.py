@@ -4,12 +4,12 @@ import asyncio
 import json
 
 import pytest
+from tests.scripted import ScriptedProvider, Turn
 
 from karox6.core.messages import image_payload
 from karox6.core.session import Session, SessionConfig
 from karox6.models import image_limit, model_info, rejects_images, remember
 from karox6.providers.base import ProviderError
-from karox6.providers.scripted import ScriptedProvider, Turn
 
 
 @pytest.mark.parametrize(

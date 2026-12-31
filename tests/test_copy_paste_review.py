@@ -17,10 +17,10 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.key_binding.key_processor import KeyPress
 from prompt_toolkit.keys import Keys
 from prompt_toolkit.mouse_events import MouseButton, MouseEventType
+from tests.scripted import Turn
 
 from clip_tools import FakeWin32, restore, snapshot
 from karox6 import clipboard, tui_app, tui_input
-from karox6.providers.scripted import Turn
 from karox6.tui_app import FullScreenTui, _mark_selection, _TranscriptControl
 from karox6.tui_paste import PasteChunks
 from karox6.tui_text import Palette

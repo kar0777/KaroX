@@ -7,6 +7,7 @@ from prompt_toolkit.completion import CompleteEvent
 from prompt_toolkit.document import Document
 from prompt_toolkit.input.defaults import create_pipe_input
 from prompt_toolkit.output.defaults import DummyOutput
+from tests.scripted import ScriptedProvider, Turn
 
 from karox6.chat_commands import COMMANDS
 from karox6.chat_completer import build_completer
@@ -17,7 +18,6 @@ from karox6.core.digest import brief, is_tool_failure, outcome
 from karox6.core.messages import Message, Price, Usage
 from karox6.core.session import SessionConfig
 from karox6.providers.base import ProviderError
-from karox6.providers.scripted import ScriptedProvider, Turn
 from karox6.tui import ChatApp
 
 

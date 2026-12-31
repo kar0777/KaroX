@@ -4,10 +4,10 @@ import asyncio
 import json
 
 import pytest
+from tests.scripted import ScriptedProvider, Turn
 
 from karox6 import plugins
 from karox6.core.session import Session, SessionConfig
-from karox6.providers.scripted import ScriptedProvider, Turn
 from karox6.skills import SkillTool, discover, expand, listing, split_front_matter
 
 

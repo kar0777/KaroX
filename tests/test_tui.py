@@ -8,13 +8,13 @@ import threading
 from types import SimpleNamespace
 
 import pytest
+from tests.scripted import ScriptedProvider, Turn
 
 from karox6 import chat_input, cli, tui
 from karox6.chat_input import _plain_read
 from karox6.core import events as ev
 from karox6.core.digest import brief
 from karox6.core.session import CANCELLED_RESULT, SessionConfig
-from karox6.providers.scripted import ScriptedProvider, Turn
 from karox6.tools.base import ApprovalRequest, ToolResult
 from karox6.tui import ChatApp
 from karox6.tui_text import Palette, _glyphs, short_path
@@ -604,7 +604,7 @@ def test_piped_chat_decodes_cyrillic_and_emits_no_terminal_controls(tmp_path, en
     code = r"""
 import sys
 from karox6 import cli
-from karox6.providers.scripted import ScriptedProvider, Turn
+from tests.scripted import ScriptedProvider, Turn
 provider = ScriptedProvider([Turn(text="\x1b[31mОтвет\x1b[0m")])
 cli._provider = lambda args: provider
 assert cli.main(["chat", "--model", "test", "--no-mcp", "--home", sys.argv[1]]) == 0

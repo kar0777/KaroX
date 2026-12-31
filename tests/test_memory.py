@@ -2,11 +2,11 @@ import asyncio
 import json
 
 import pytest
+from tests.scripted import ScriptedProvider, Turn
 
 from karox6.core import memory
 from karox6.core.session import Session, SessionConfig
 from karox6.core.store import SessionStore
-from karox6.providers.scripted import ScriptedProvider, Turn
 
 
 def new_session(tmp_path, workspace, *turns):
