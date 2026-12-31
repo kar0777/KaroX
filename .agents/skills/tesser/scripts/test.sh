@@ -18,6 +18,7 @@ if [ $# -eq 0 ]; then
 fi
 ls -S "$@" | xargs -P "${JOBS:-$(nproc)}" -I{} bash -c 'run {}'  # the big files first
 grep -h '^FAILED\|^ERROR' "$out"/*.log
+[ -e "$out/broken" ] && echo "BROKEN: ruff, format, size gate or mypy (see above)"
 echo "slowest:"; sort -k2 -rn "$out/times" | head -8
 echo "$(wc -l <"$out/times") files, $(grep -c '^FAILED' "$out/times") failed, $((SECONDS - start)) s; logs in $out"
 ! [ -e "$out/broken" ] && ! grep -q '^FAILED' "$out/times"

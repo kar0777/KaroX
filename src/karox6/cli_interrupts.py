@@ -65,6 +65,17 @@ class Interrupts:
             signal.signal(signal.SIGINT, self._previous)
 
 
+def let_commands_be_interrupted() -> None:
+    """A program started in the background of a script (`karox run ... &`) ignores SIGINT, and
+    every command it starts inherits that: a test run stopped at its time limit would never
+    write its report. A handler that does nothing ignores the signal here only."""
+    import signal
+
+    if signal.getsignal(signal.SIGINT) is signal.SIG_IGN:
+        with contextlib.suppress(ValueError):  # not the main thread
+            signal.signal(signal.SIGINT, lambda _signum, _frame: None)
+
+
 def run_async[T](main_coro: Coroutine[Any, Any, T], interrupts: Interrupts | None = None) -> T:
     """asyncio.run, where SIGTERM (POSIX) stops the program the way Ctrl+C does: the main
     task is cancelled, so `finally` blocks run, child process trees are killed and the
@@ -77,6 +88,7 @@ def run_async[T](main_coro: Coroutine[Any, Any, T], interrupts: Interrupts | Non
     import asyncio
     import signal
 
+    let_commands_be_interrupted()
     terminated = False
 
     async def guarded() -> T:

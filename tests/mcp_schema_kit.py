@@ -24,6 +24,14 @@ def nested(schema):
             yield from nested(schema[key])
 
 
+def _found(ref, schema):
+    for part in ref[2:].split("/") if ref != "#" else ():
+        if part not in schema:
+            return False
+        schema = schema[part]
+    return True
+
+
 def refused(schema):
     """What OpenAI or Anthropic would refuse in an MCP tool's schema."""
     if schema.get("type") != "object" or not isinstance(schema.get("properties"), dict):
@@ -48,12 +56,8 @@ def refused(schema):
             return "required"
         if "pattern" in node:
             re.compile(node["pattern"])
-        if "$ref" in node:
-            target = schema
-            for part in node["$ref"][2:].split("/") if node["$ref"] != "#" else ():
-                if part not in target:
-                    return "dangling $ref"
-                target = target[part]
+        if "$ref" in node and not _found(node["$ref"], schema):
+            return "dangling $ref"
     return None
 
 

@@ -155,3 +155,21 @@ def test_a_process_ends_even_if_taskkill_fails(monkeypatch, answer):
         child.wait(5)
     finally:
         child.kill()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals")
+def test_commands_of_a_background_karox_can_be_interrupted() -> None:
+    child = "import signal; print(signal.getsignal(signal.SIGINT) is signal.SIG_IGN)"
+    karox = (
+        "import os, signal, subprocess, sys\n"
+        "from karox6.cli_interrupts import run_async\n\n\n"
+        "async def main():\n"
+        "    os.kill(os.getpid(), signal.SIGINT)  # still ignored by KaroX itself\n"
+        f"    print(subprocess.check_output([sys.executable, '-c', {child!r}], text=True))\n\n\n"
+        "signal.signal(signal.SIGINT, signal.SIG_IGN)\n"
+        "run_async(main())\n"
+    )
+    done = subprocess.run(
+        [sys.executable, "-c", karox], capture_output=True, text=True, check=False
+    )
+    assert (done.returncode, done.stdout.strip()) == (0, "False"), done.stderr

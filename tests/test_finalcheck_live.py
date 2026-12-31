@@ -177,6 +177,7 @@ def test_without_room_a_slow_check_still_compares_the_new_test(ctx, repo, monkey
 def test_a_new_test_that_hangs_on_the_original_code_hangs_once(ctx, repo, monkeypatch):
     monkeypatch.setattr("karox6.tools.finalcheck.check.room", lambda: True)
     monkeypatch.setattr(runner, "GRACE_S", 3)
+    monkeypatch.setattr("karox6.tools.finalcheck.check.AFTER_S", 10)
     runs = []
     real = original.OriginalCode.with_tests
 

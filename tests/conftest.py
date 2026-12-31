@@ -3,10 +3,13 @@ import threading
 import pytest
 from tests.finalcheck_kit import repo  # noqa: F401
 
+from karox6.cli_interrupts import let_commands_be_interrupted
 from karox6.tools.base import ToolContext
 from karox6.tools.files import FileTracker
 from karox6.tools.jobs import JobManager
 from karox6.tools.shell import detect_shell
+
+let_commands_be_interrupted()  # a suite started in the background: its commands still stop
 
 
 @pytest.fixture
