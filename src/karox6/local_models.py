@@ -32,6 +32,9 @@ NO_SERVER = """No model server is running on this computer.
 KaroX then offers a model that fits this computer. LM Studio, llama.cpp and vLLM work too:
 start their server and run karox local.
 """
+NOT_STARTED = """Ollama is installed but does not run. Start it (the Ollama app, or in another
+terminal: ollama serve) and run karox local again.
+"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -67,7 +70,7 @@ def choose(
     """The server and the model to work with; None when there is nothing to work with."""
     servers = asyncio.run(find_servers())
     if not servers:
-        write(NO_SERVER)
+        write(NOT_STARTED if shutil.which("ollama") else NO_SERVER)
         return None
     rows = [(s, m) for s in servers for m in s.models]
     if wanted:

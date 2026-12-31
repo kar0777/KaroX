@@ -75,9 +75,11 @@ def test_a_failed_download_and_no_server_say_what_to_do(monkeypatch):
     assert choose("x:1b", ask, write) is None
     assert "disk full" in said[-1]
     servers(monkeypatch)
-    said, ask, write = talk()
-    assert choose(None, ask, write) is None
-    assert "ollama.com/download" in said[0]
+    for installed, advice in ((None, "ollama.com/download"), ("/bin/ollama", "ollama serve")):
+        monkeypatch.setattr(local_models.shutil, "which", lambda _name, found=installed: found)
+        said, ask, write = talk()
+        assert choose(None, ask, write) is None
+        assert advice in said[0]
 
 
 def test_the_suggestion_grows_with_the_memory():
