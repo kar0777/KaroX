@@ -996,10 +996,9 @@ def test_tool_output_is_folded_and_ctrl_o_unfolds_it(launch: Launcher) -> None:
     chat.turn("run")
     t.wait("… 6 lines (ctrl+o to expand)")
     assert "row 2" not in t.text()
-    # The long command wraps at word boundaries; joining the screen rows may lose the
-    # space the wrap replaced.
-    joined = "".join(t.lines())
-    assert re.search(r"● bash .*python.* ? ?✓ ?exit 0 ?· ?row 5 ?· ?[0-9.]+s", joined)
+    # Where the line wraps depends on the length of the path: compare without any spaces.
+    joined = "".join(t.text().split())
+    assert re.search(r"●bash.*python.*✓exit0·row5·[0-9.]+s", joined)
     t.send("\x0f")  # Ctrl+O
     t.wait("└ row 0")
     assert all(f"    row {i}" in t.text() for i in range(1, 6))
