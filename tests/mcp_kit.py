@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
+
 from tests.scripted import ScriptedProvider
 
 from karox6.core.config import SessionConfig
 from karox6.mcp.runs import RunManager
 
 TOKEN = "t" * 24
+REDIRECT = "https://chatgpt.com/connector_platform_oauth_redirect"
 
 
 def make_manager(tmp_path, turns, **kwargs):
@@ -50,3 +54,9 @@ async def finish(manager, run_id):
         if view["status"] != "running":
             return view
     raise AssertionError("run did not finish")
+
+
+def pkce():
+    verifier = "v" * 64
+    digest = hashlib.sha256(verifier.encode()).digest()
+    return verifier, base64.urlsafe_b64encode(digest).rstrip(b"=").decode()

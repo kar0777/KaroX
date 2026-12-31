@@ -1,6 +1,4 @@
 import asyncio
-import base64
-import hashlib
 import json
 import re
 import threading
@@ -8,13 +6,12 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
-from tests.mcp_kit import TOKEN, make_manager
+from tests.mcp_kit import REDIRECT, TOKEN, make_manager, pkce
 
 from karox6.mcp.oauth import OAuth
 from karox6.mcp.protocol import McpServer
 from karox6.mcp.transport import HttpMcp
 
-REDIRECT = "https://chatgpt.com/connector_platform_oauth_redirect"
 INIT = {
     "jsonrpc": "2.0",
     "id": 1,
@@ -22,12 +19,6 @@ INIT = {
     "params": {"protocolVersion": "2025-06-18"},
 }
 FORM = {"Content-Type": "application/x-www-form-urlencoded"}
-
-
-def pkce():
-    verifier = "v" * 64
-    digest = hashlib.sha256(verifier.encode()).digest()
-    return verifier, base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
 
 
 def serve(tmp_path, steps):

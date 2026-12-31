@@ -49,6 +49,8 @@ DANGEROUS = [
     ("rm -rf ${HOME}/src", "rm.recursive-force-outside-cwd"),
     ("rm -f .git", "rm.git-metadata"),
     ("rm -r /work/project/.git", "rm.git-metadata"),
+    ("rm --force .git", "rm.git-metadata"),
+    ("rm --recursive /", "rm.recursive-force-root-or-home"),
     ("find .git -delete", "find.delete-git-metadata"),
     ("find /work/project/.git -exec rm {} ;", "find.delete-git-metadata"),
     ("find / -delete", "find.delete-root-or-home"),
@@ -156,6 +158,11 @@ SAFE = [
     'rm -rf "$WORKDIR/out"',
     "rm -f file.txt",
     "rm -r src/old",
+    "rm .git",  # without -r and -f it cannot delete a folder
+    "rm --verbose /other/file.txt",  # an "r" in a long option is not -r
+    "diskutil list",
+    'cmd /c "del C:/"',
+    'cmd /c "dir /s C:/"',
     "git push",
     "git push origin feature",
     "git push --tags",

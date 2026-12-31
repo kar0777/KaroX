@@ -244,3 +244,17 @@ def test_a_session_start_hook_can_end_the_run(tmp_path):
         end = run(session, "hello")[-1]
         assert "Access denied" in end.reason
     assert provider.requests == []
+
+
+@pytest.mark.parametrize(
+    "answer", [{"decision": "block", "reason": "no"}, {"continue": False, "stopReason": "no"}]
+)
+def test_after_a_refusal_the_later_hooks_do_not_run(tmp_path, answer):
+    mark = tmp_path / "ran"
+    refuse = script(tmp_path / "s", "refuse.py", f"print(json.dumps({answer!r}))\n")
+    later = script(tmp_path / "s", "later.py", f"open({str(mark)!r}, 'w').close()\n")
+    hooks_file(tmp_path / "home", {"UserPromptSubmit": one(refuse) + one(later)})
+    session, provider = make_session(tmp_path, [Turn(text="ok")])
+    run(session, "go")
+    assert not provider.requests
+    assert not mark.exists()

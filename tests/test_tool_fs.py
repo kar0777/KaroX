@@ -22,6 +22,15 @@ def test_numbering_and_footer(ctx):
     assert "End of file - 3 lines" in read(ctx, offset=3).content
 
 
+def test_a_long_folder_listing_says_what_is_left_out(ctx):
+    for i in range(500):
+        (ctx.workspace / f"f{i:03}").touch()
+    assert "more entries" not in call(ReadTool(), ctx, file_path=".").content
+    (ctx.workspace / "f500").touch()
+    listed = call(ReadTool(), ctx, file_path=".").content
+    assert "f499\n(1 more entries)" in listed
+
+
 def test_long_line(ctx):
     (ctx.workspace / "file").write_text("x" * 3000)
     assert "line truncated to 2000 chars" in read(ctx).content

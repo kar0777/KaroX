@@ -326,3 +326,20 @@ def test_a_token_saved_earlier_does_not_go_over_plain_http(tmp_path):
 
     asyncio.run(go())
     assert sent == [None]
+
+
+@pytest.mark.parametrize(
+    ("lasts", "seconds"), [(3600, 3600), ("3600", 3600), ("soon", 0), (None, 0), ([3600], 0)]
+)
+def test_how_long_a_token_lasts(lasts, seconds):
+    reply = httpx.Response(200, json={"access_token": "t", "expires_in": lasts})
+    party = {"client_id": "c", "resource": URL, "token_endpoint": "https://tools.test/token"}
+
+    async def grant():
+        transport = httpx.MockTransport(lambda request: reply)
+        async with httpx.AsyncClient(transport=transport) as client:
+            return await signin._token(client, party, {})
+
+    ends = asyncio.run(grant())["expires"]
+    # 0: the server did not say, so the token is used until it is refused
+    assert ends == 0 if not seconds else abs(ends - time.time() - seconds) < 60

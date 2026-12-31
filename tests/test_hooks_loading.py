@@ -155,7 +155,17 @@ def test_a_hook_that_leaves_a_process_running_is_not_waited_for(tmp_path):
             kill_tree(int(pid_file.read_text()))
 
 
-@pytest.mark.parametrize("groups", ["5", '[{"hooks": 5}]', '[{"hooks": "exit 1"}]', "[[]]"])
+@pytest.mark.parametrize(
+    "groups",
+    [
+        "5",
+        '[{"hooks": 5}]',
+        '[{"hooks": "exit 1"}]',
+        "[[]]",
+        '[{"hooks": ["exit 1"]}]',
+        '[{"hooks": [{"type": "prompt", "command": "exit 1"}]}]',
+    ],
+)
 def test_a_hooks_file_of_another_shape_adds_nothing(tmp_path, groups):
     (tmp_path / "hooks.json").write_text('{"hooks": {"Stop": ' + groups + "}}")
     assert hooks_mod.load(tmp_path, []) == []
