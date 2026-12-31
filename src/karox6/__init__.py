@@ -1,3 +1,3 @@
 """KaroX 6: a small, fast coding-agent CLI."""
 
-__version__ = "6.0.0b12"
+__version__ = "6.0.0b13.dev1"

@@ -73,12 +73,26 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 2
         sys.stderr.write(f"karox: {exc}; going on without the config file\n")
         settings = {}
+    if argv[:1] == ["local"] and not set(argv) & {"-h", "--help"}:
+        chosen = _local(argv, settings)
+        if chosen is None:
+            return 1
+        argv, settings = chosen
     parser = build_parser(settings)
     if not argv and sys.stdin.isatty() and sys.stdout.isatty():
         argv = ["chat"]
     args = parser.parse_args(argv)
     if hasattr(args, "provider") and not args.provider:
         args.provider = cli_session.default_provider(args.model, args.base_url)
+    return _start(args, parser, argv, settings)
+
+
+def _start(
+    args: argparse.Namespace,
+    parser: argparse.ArgumentParser,
+    argv: list[str],
+    settings: dict[str, Any],
+) -> int:
     if args.command == "run":
         return _run(args, parser)
     if args.command == "chat":
@@ -97,6 +111,36 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _debug_rss()
     parser.print_help()
     return 0
+
+
+def _local(argv: list[str], settings: dict[str, Any]) -> tuple[list[str], dict[str, Any]] | None:
+    """``karox local [MODEL] [run TASK...]`` as the command it stands for: the settings with
+    the model of this computer in place of the usual one (and of its key)."""
+    from karox6.local_models import choose
+    from karox6.settings import PROVIDER_KEYS, save_provider, saved_providers
+
+    rest = argv[1:]
+    wanted = rest.pop(0) if rest and rest[0] not in ("run", "chat") and rest[0][:1] != "-" else None
+
+    def write(text: str) -> None:
+        sys.stderr.write(text)
+        sys.stderr.flush()
+
+    def ask(question: str) -> str:
+        if not sys.stdin.isatty():
+            return "n"  # nobody is there to choose or to agree to a download
+        write(question)
+        return sys.stdin.readline() or "n"
+
+    chosen = choose(wanted, ask, write)
+    if chosen is None:
+        return None
+    server, model = chosen
+    values = {"provider": "openai-chat", "base_url": server.base_url, "model": model}
+    if not saved_providers() and not settings.get("model"):  # the first start: `karox` from now on
+        save_provider(server.key, values)
+    kept = {k: v for k, v in settings.items() if k not in PROVIDER_KEYS}
+    return (rest if rest[:1] in (["run"], ["chat"]) else ["chat", *rest]), {**kept, **values}
 
 
 def _plugin(args: argparse.Namespace) -> int:

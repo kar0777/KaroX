@@ -15,6 +15,8 @@ from typing import Any
 
 import httpx
 
+from karox6.providers import is_local
+
 TIMEOUT_S = 20.0
 MAX_PAGES = 20
 
@@ -71,9 +73,10 @@ async def list_entries(
         url = (base_url or "https://api.openai.com/v1").rstrip("/") + "/models"
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
         params = {}
+    direct = url.startswith("http://") and is_local(url)  # no proxy to one's own server
     found: list[ModelEntry] = []
     try:
-        async with httpx.AsyncClient(timeout=timeout_s, follow_redirects=False) as client:
+        async with httpx.AsyncClient(timeout=timeout_s, trust_env=not direct) as client:
             for _ in range(MAX_PAGES):
                 response = await _get(client, url, headers, params)
                 status = response.status_code

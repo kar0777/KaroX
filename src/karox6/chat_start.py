@@ -140,6 +140,7 @@ class ChatStart:
     async def _choose_model(self) -> bool:
         """The setup list. False without a model: the chat opens all the same. /bridge needs
         none (ChatGPT or Claude does the thinking), and /setup adds one later."""
+        from karox6.local_models import find_servers
         from karox6.setup import run_setup
 
         try:
@@ -150,6 +151,7 @@ class ChatStart:
                 self.home,
                 picker=self.ui.dialogs.pick if self.ui is not None else None,
                 offer_bridge=True,
+                find=find_servers,
             )
         except KeyboardInterrupt:  # Esc in a step after the list
             return False

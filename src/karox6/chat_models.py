@@ -76,6 +76,7 @@ class ModelChoice:
     async def _choose(self) -> Any:
         """The questions of /setup: a setup.Choice, or None. Leaving them raises."""
         chat = self.chat
+        from karox6.local_models import find_servers
         from karox6.setup import run_setup
 
         return await run_setup(
@@ -85,6 +86,7 @@ class ModelChoice:
             chat.config.home,
             picker=chat.picker,
             busy=chat.work.busy,
+            find=find_servers,
         )
 
     async def setup(self) -> None:

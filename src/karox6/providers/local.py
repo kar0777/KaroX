@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from karox6.providers import ollama
 from karox6.providers.base import (
@@ -23,9 +23,6 @@ from karox6.providers.openai_chat import OpenAIChatProvider
 from karox6.providers.openai_errors import http_error
 from karox6.providers.openai_stream import Accumulator
 
-if TYPE_CHECKING:
-    pass
-
 ASK_TIMEOUT_S = 5.0
 TIGHT = 12_000  # below this a file or two fill the window
 
@@ -37,6 +34,9 @@ class LocalProvider(OpenAIChatProvider):
     tip: str = ""  # for the user, said once
     _asked: str | None = None
     _ollama: ollama.OllamaModel | None = field(default=None, repr=False)
+
+    def _proxied(self) -> bool:
+        return not self.base_url.startswith("http://")
 
     async def _attempt(
         self, request: ModelRequest, on_delta: DeltaCallback | None = None

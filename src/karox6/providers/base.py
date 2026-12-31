@@ -134,11 +134,16 @@ class HttpClient:
     timeout_s: float
     _client: httpx.AsyncClient | None
 
+    def _proxied(self) -> bool:
+        """Whether a proxy set on this computer stands between KaroX and the server."""
+        return True
+
     def _http(self) -> httpx.AsyncClient:
         if self._client is None:
             import httpx
 
-            self._client = httpx.AsyncClient(timeout=httpx.Timeout(self.timeout_s, connect=30.0))
+            timeout = httpx.Timeout(self.timeout_s, connect=30.0)
+            self._client = httpx.AsyncClient(timeout=timeout, trust_env=self._proxied())
         return self._client
 
     async def aclose(self) -> None:

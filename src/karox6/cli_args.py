@@ -71,6 +71,13 @@ def build_parser(settings: dict[str, Any] | None = None) -> argparse.ArgumentPar
         help="run in inline scrollback mode instead of the full-screen TUI",
     )
 
+    local = sub.add_parser(
+        "local",
+        help="chat with a model on this computer (Ollama, LM Studio, ...): no key, no account",
+        description="Finds the model server on this computer; with Ollama it offers to download "
+        "a model that fits. `karox local run TASK` works without the chat.",
+    )
+    local.add_argument("model", nargs="?", help="a model of that server, such as qwen3.5:4b")
     mcp = sub.add_parser(
         "mcp", help="serve KaroX to MCP clients (stdio, or Streamable HTTP with --http)"
     )

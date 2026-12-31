@@ -1,0 +1,175 @@
+"""``karox local``: work with a model on this computer, without a key or an account.
+
+Finds the model servers that run here, and with Ollama offers to download a model that fits."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from karox6.providers import OLLAMA_PORT
+from karox6.providers.catalog import CatalogError, chat_entries, list_entries
+
+SERVERS = (("Ollama", OLLAMA_PORT), ("LM Studio", 1234), ("llama.cpp", 8080), ("vLLM", 8000))
+FIND_TIMEOUT_S = 1.0  # a closed port on Windows takes two seconds to say so
+GB = 1_000_000_000
+# (memory it needs, name, download); the first that fits is offered
+SUGGESTED = ((44 * GB, "qwen4:35b-a3b", 37), (8 * GB, "qwen3.5:9b", 6.6), (0, "qwen3.5:4b", 3.3))
+NO_SERVER = """No model server is running on this computer.
+
+  1. Install Ollama: https://ollama.com/download
+  2. Run again: karox local
+
+KaroX then offers a model that fits this computer. LM Studio, llama.cpp and vLLM work too:
+start their server and run karox local.
+"""
+
+
+@dataclass(frozen=True, slots=True)
+class LocalServer:
+    name: str
+    base_url: str
+    models: tuple[str, ...]
+
+    @property
+    def key(self) -> str:
+        """The name its settings are saved under."""
+        return self.name.lower().replace(" ", "-").replace(".", "")
+
+
+async def find_servers(ports: tuple[tuple[str, int], ...] = SERVERS) -> list[LocalServer]:
+    async def ask(name: str, port: int) -> LocalServer | None:
+        url = f"http://127.0.0.1:{port}/v1"
+        try:
+            entries = await list_entries("openai-chat", url, None, timeout_s=FIND_TIMEOUT_S)
+        except CatalogError as exc:
+            # Ollama without a model answers with an empty list.
+            empty = port == OLLAMA_PORT and "no models" in str(exc)
+            return LocalServer(name, url, ()) if empty else None
+        return LocalServer(name, url, tuple(e.id for e in chat_entries(entries)))
+
+    found = await asyncio.gather(*(ask(name, port) for name, port in ports))
+    return [server for server in found if server is not None]
+
+
+def choose(
+    wanted: str | None, ask: Callable[[str], str], write: Callable[[str], None]
+) -> tuple[LocalServer, str] | None:
+    """The server and the model to work with; None when there is nothing to work with."""
+    servers = asyncio.run(find_servers())
+    if not servers:
+        write(NO_SERVER)
+        return None
+    rows = [(s, m) for s in servers for m in s.models]
+    if wanted:
+        exact = [r for r in rows if r[1] in (wanted, f"{wanted}:latest")]
+        if exact:
+            return exact[0]
+    elif len(rows) == 1:
+        return rows[0]
+    elif rows:
+        return _pick(rows, ask, write)
+    ollama = next((s for s in servers if s.name == "Ollama"), None)
+    if ollama is None:
+        names = ", ".join(m for _, m in rows) or "none"
+        write(f"{servers[0].name} has no model {wanted or ''} (it has: {names}).\n")
+        return None
+    return _download(ollama, wanted, ask, write)
+
+
+def _pick(
+    rows: list[tuple[LocalServer, str]], ask: Callable[[str], str], write: Callable[[str], None]
+) -> tuple[LocalServer, str] | None:
+    write("Models on this computer:\n")
+    for n, (server, model) in enumerate(rows, 1):
+        write(f"  {n}. {model}  ({server.name})\n")
+    answer = ask("Number [1]: ").strip() or "1"
+    if not answer.isdigit() or not 1 <= int(answer) <= len(rows):
+        write("Say which one: karox local MODEL\n")
+        return None
+    return rows[int(answer) - 1]
+
+
+def _download(
+    server: LocalServer, wanted: str | None, ask: Callable[[str], str], write: Callable[[str], None]
+) -> tuple[LocalServer, str] | None:
+    model, size = wanted or "", ""
+    if not wanted:
+        _, model, size_gb = suggestion(memory_bytes())
+        size = f" ({size_gb} GB)"
+        write("Ollama is running and has no model yet.\n")
+    if ask(f"Download {model}{size}, free, from ollama.com? [Y/n] ").strip().lower() in ("n", "no"):
+        return None
+    try:
+        pull(server, model, write)
+    except (OSError, ValueError) as exc:
+        write(f"\nThe download failed: {exc}\n")
+        return None
+    return server, model
+
+
+def pull(server: LocalServer, model: str, write: Callable[[str], None]) -> None:
+    import httpx
+
+    url = server.base_url.removesuffix("/v1") + "/api/pull"
+    shown = -1
+    try:
+        with httpx.stream(
+            "POST", url, json={"model": model}, timeout=None, trust_env=False
+        ) as reply:
+            for line in reply.iter_lines():
+                step: dict[str, Any] = json.loads(line)
+                if step.get("error"):
+                    raise ValueError(step["error"])
+                percent = 100 * (step.get("completed") or 0) // (step.get("total") or 1)
+                if step.get("total") and percent != shown:
+                    shown = percent
+                    write(f"\r  {percent:3d}% of {step['total'] / GB:.1f} GB ")
+    except httpx.HTTPError as exc:
+        raise OSError(f"the connection to Ollama broke ({type(exc).__name__})") from exc
+    write("\r  downloaded.          \n")
+
+
+def suggestion(memory: int) -> tuple[int, str, float]:
+    return next(row for row in SUGGESTED if memory >= row[0])
+
+
+def memory_bytes() -> int:
+    """What a model may use: the graphics card's memory, or half of the computer's."""
+    return max(_card_memory(), _main_memory() // 2)
+
+
+def _card_memory() -> int:
+    tool = shutil.which("nvidia-smi")
+    if tool is None:
+        return 0
+    query = [tool, "--query-gpu=memory.total", "--format=csv,noheader,nounits"]
+    with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError):
+        done = subprocess.run(
+            query, capture_output=True, text=True, timeout=10, stdin=subprocess.DEVNULL, check=False
+        )
+        return max(int(line) for line in done.stdout.split()) * 1024 * 1024
+    return 0
+
+
+def _main_memory() -> int:
+    if sys.platform == "win32":
+        import ctypes
+
+        class Status(ctypes.Structure):
+            _fields_ = [("length", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [
+                (name, ctypes.c_ulonglong) for name in ("total", "b", "c", "d", "e", "f", "g")
+            ]
+
+        status = Status(length=ctypes.sizeof(Status))
+        ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status))
+        return int(status.total)
+    return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
