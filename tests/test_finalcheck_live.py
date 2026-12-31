@@ -307,3 +307,14 @@ def test_live_rows_are_named_as_in_the_junit_report(tmp_path):
         ("", "tests.test_broken"): "bad",
     }
     assert running == [("tests.test_z", "t")]
+
+
+def test_a_snapshot_that_fails_midway_still_tells_old_tests_from_new_ones(ctx, repo, monkeypatch):
+    async def fails(self, *_args):
+        self.broken = True
+
+    monkeypatch.setattr(Baseline, "_prepare", fails)
+    fix(repo, lib=FIXED.replace("return a + b", "return a - b"))  # breaks a test that was there
+    text = check(ctx, new_tests=["tests/test_lib.py"], related_tests=["tests"]).content
+    assert "New tests on your change: 1 passed." in text
+    assert "original result unknown" in text

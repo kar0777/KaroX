@@ -9,6 +9,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 from karox6.tools.base import ToolResult
+from karox6.tools.baseline import Baseline
 from karox6.tools.finalcheck.changed import changed_tests
 from karox6.tools.finalcheck.original import OriginalCode, finish
 from karox6.tools.finalcheck.outcome import Outcome
@@ -27,11 +28,14 @@ class Check:
     runner: Runner
     report: Report = field(default_factory=Report)
     original: OriginalCode = field(init=False)
+    base: Baseline | None = field(init=False)
     absent: set[str] = field(default_factory=set)  # targets that name no test
     changed: set[str] = field(default_factory=set)  # new tests the change added or edited
 
     def __post_init__(self) -> None:
         self.original = OriginalCode(self.runner)
+        # What the change is compared with, even if the snapshot cannot be unpacked later on.
+        self.base = self.original.base
 
     async def run(self, new: list[str], related: list[str]) -> ToolResult:
         started = time.monotonic()
@@ -87,7 +91,7 @@ class Check:
         self, new: list[str], related: list[str]
     ) -> tuple[Outcome | None, Outcome]:
         """The new tests on the original code, and all tests on the change in one process."""
-        base = self.original.base
+        base = self.base
         targets = merged(new, related, self.runner.cwd)
         before: Outcome | None = None
         if base is None:
@@ -188,7 +192,7 @@ class Check:
 
     async def _older_apart(self, now: dict[str, str], new: list[str], rest: Outcome) -> None:
         """Failing older tests in a file given as a whole are judged as related ones."""
-        base = self.original.base
+        base = self.base
         if base is None:
             return
         named = self._cases_of(Outcome(cases=now), [t for t in new if "::" in t])

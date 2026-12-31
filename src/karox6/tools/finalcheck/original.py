@@ -116,7 +116,7 @@ class OriginalCode:
     def lay_tests(self, tree: Path, new: list[str], undo: Undo) -> None:
         """Copy the new tests and the changed files that belong to them into the snapshot.
         ``undo``: the snapshot serves the rest of the session too."""
-        base = self.base
+        base = self.runner.ctx.original
         assert base is not None
         named = []
         for target in new:
