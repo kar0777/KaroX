@@ -91,6 +91,21 @@ class _Batch:
         self.ended = False  # a marker closed the paste
 
 
+def _paste_end(text: str) -> int | None:
+    at = text.rfind(_END_MARK)
+    if at >= 0 and not text[at + len(_END_MARK) :].strip("\r\n"):
+        return at  # the marker has only Enter keys after it: it is the end
+    return None
+
+
+def _looks_like_paste(body: list[KeyPress], hot: bool) -> bool:
+    if not body:
+        return False
+    ends = sum(p.key in _NEWLINE_KEYS for p in body)
+    inside = ends - (1 if body[-1].key in _NEWLINE_KEYS else 0)
+    return hot or inside >= 2 or len(body) - ends >= _BULK_CHARS
+
+
 def merge_batch(keys: list[KeyPress], hot: bool, hold: bool = False) -> _Batch:
     """Merge each run of text presses that a paste would make into one
     ``BracketedPaste`` press. ``hot`` merges every text run (the tail of a paste
@@ -107,6 +122,12 @@ def merge_batch(keys: list[KeyPress], hot: bool, hold: bool = False) -> _Batch:
         if batch.out and batch.out[-1].key == Keys.Escape:
             batch.out.pop()
 
+    def append_paste(text: str) -> None:
+        data = text.removeprefix(_START_MARK)
+        if data:
+            batch.out.append(_PasteRun(data))
+            batch.open, batch.ended = True, False
+
     def flush(last: bool) -> None:
         nonlocal hot
         if not run:
@@ -114,35 +135,24 @@ def merge_batch(keys: list[KeyPress], hot: bool, hold: bool = False) -> _Batch:
         chars = [_press_char(p) or "" for p in run]
         text = "".join(chars)
         exact = len(text) == len(run)  # one character per press: indexes line up
-        cut = len(text)
-        if exact:
-            at = text.rfind(_END_MARK)
-            if at >= 0 and not text[at + len(_END_MARK) :].strip("\r\n"):
-                cut = at  # the marker has only Enter keys after it: it is the end
-        if cut < len(text):
+        cut = _paste_end(text) if exact else None
+        if cut is not None:
             if cut == 0 or text.startswith(_START_MARK):
                 drop_escape()
-            data = "".join(chars[:cut]).removeprefix(_START_MARK)
-            if data:
-                batch.out.append(_PasteRun(data))
+            append_paste("".join(chars[:cut]))
             batch.out.extend(run[cut + len(_END_MARK) :])
             batch.open, batch.ended, hot = False, True, False
         else:
             keep = len(run)
             if hold and last and exact:
                 size = _partial_marker(text, hot or batch.open)
-                batch.held = run[len(run) - size :] if size else []
                 keep -= size
+                batch.held = run[keep:]
             body = run[:keep]
-            ends = sum(p.key in _NEWLINE_KEYS for p in body)
-            inside = ends - (1 if body and body[-1].key in _NEWLINE_KEYS else 0)
-            if body and (hot or inside >= 2 or keep - ends >= _BULK_CHARS):
+            if _looks_like_paste(body, hot):
                 if text.startswith(_START_MARK):
                     drop_escape()
-                data = "".join(chars[:keep]).removeprefix(_START_MARK)
-                if data:
-                    batch.out.append(_PasteRun(data))
-                    batch.open, batch.ended = True, False
+                append_paste("".join(chars[:keep]))
             else:
                 batch.out.extend(body)
         run.clear()

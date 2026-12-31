@@ -191,26 +191,10 @@ class PageScreenshotTool:
         return self._lock
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        raw = str(args.get("target") or "").strip()
-        if not raw:
-            return ToolResult("Error: `target` is empty.", is_error=True)
-        path: Path | None = None
-        suffix = ""
-        if raw.lower().startswith("file:"):  # the address the browser tool gives
-            parts = urlsplit(raw)
-            if parts.netloc in ("", "localhost"):
-                raw = url2pathname(parts.path) + re.sub(r"^[^?#]*", "", raw)
-        if re.match(r"^https?://", raw, re.IGNORECASE):
-            url, shown = raw, raw
-        else:
-            path = ctx.resolve(raw)
-            if not path.is_file():
-                match = re.match(r"^(?P<file>[^?#]+)(?P<rest>[?#].*)$", raw)
-                path = ctx.resolve(match["file"]) if match else path
-                suffix = match["rest"] if match else ""
-            if not path.is_file():
-                return ToolResult(f"Error: {raw} is not a file.", is_error=True)
-            url, shown = path.resolve().as_uri() + suffix, raw
+        target = _page_target(args, ctx)
+        if isinstance(target, ToolResult):
+            return target
+        url, shown, path, suffix = target
         self.looked_at = url
         width = _clamp(args.get("width"), 1280, 200, MAX_SIDE)
         height = _clamp(args.get("height"), 800, 200, MAX_SIDE)
@@ -307,6 +291,29 @@ class PageScreenshotTool:
         return ToolResult(
             "\n".join(lines), meta={"image_png": data, "console_messages": len(messages)}
         )
+
+
+def _page_target(
+    args: dict[str, Any], ctx: ToolContext
+) -> tuple[str, str, Path | None, str] | ToolResult:
+    raw = str(args.get("target") or "").strip()
+    if not raw:
+        return ToolResult("Error: `target` is empty.", is_error=True)
+    if raw.lower().startswith("file:"):  # the address the browser tool gives
+        parts = urlsplit(raw)
+        if parts.netloc in ("", "localhost"):
+            raw = url2pathname(parts.path) + re.sub(r"^[^?#]*", "", raw)
+    if re.match(r"^https?://", raw, re.IGNORECASE):
+        return raw, raw, None, ""
+    suffix = ""
+    path = ctx.resolve(raw)
+    if not path.is_file():
+        match = re.match(r"^(?P<file>[^?#]+)(?P<rest>[?#].*)$", raw)
+        path = ctx.resolve(match["file"]) if match else path
+        suffix = match["rest"] if match else ""
+    if not path.is_file():
+        return ToolResult(f"Error: {raw} is not a file.", is_error=True)
+    return path.resolve().as_uri() + suffix, raw, path, suffix
 
 
 def _with_script(html: bytes, script: str) -> bytes:

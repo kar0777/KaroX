@@ -1,170 +1,24 @@
+"""The Messages protocol: replies, refusals, errors, the prompt cache."""
+
+from __future__ import annotations
+
 import asyncio
 import json
 
 import httpx
 import pytest
+from tests.provider_kit import ANTHROPIC as WIRE
 
 from karox6.core.messages import Message, Price, ToolCall, Usage
 from karox6.providers.anthropic import AnthropicProvider
-from karox6.providers.base import ModelRequest, ProviderError, ToolSpec
+from karox6.providers.base import ModelRequest, ProviderError
 
-
-def run(events, status=200, headers=None, request=None, body=None):
-    captured = {}
-
-    def handler(req):
-        captured["body"] = json.loads(req.content)
-        captured["url"] = str(req.url)
-        captured["headers"] = dict(req.headers)
-        if status != 200:
-            text = body or ("prompt is too long" if status == 400 else "error")
-            return httpx.Response(status, text=text, headers=headers)
-        data = "".join("data: " + json.dumps(e) + "\n\n" for e in events)
-        return httpx.Response(200, text=data, headers={"content-type": "text/event-stream"})
-
-    async def invoke():
-        provider = AnthropicProvider("https://example.test", "key")
-        provider._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        try:
-            return await provider.complete(
-                request or ModelRequest("model", "system", [Message("user", "hello")])
-            )
-        finally:
-            await provider.aclose()
-
-    return asyncio.run(invoke()), captured
-
-
-@pytest.mark.parametrize(
-    ("status", "code"),
-    [(429, "rate_limit"), (500, "server"), (400, "context_window"), (401, "auth")],
-)
-def test_errors(status, code):
-    with pytest.raises(ProviderError) as exc:
-        run([], status, {"retry-after": "3"})
-    assert exc.value.code == code
-    if status == 429:
-        assert exc.value.retry_after == 3
-
-
-def test_empty():
-    with pytest.raises(ProviderError) as exc:
-        run(END)
-    assert exc.value.code == "empty_response"
-
-
-def test_truncated():
-    with pytest.raises(ProviderError) as exc:
-        run([])
-    assert exc.value.code == "transport"
-
-
-def test_text():
-    result, captured = run(TEXT + END)
-    assert result.message.content == "hello"
-    assert result.finish_reason == "stop"
-    assert captured["body"]
-
-
-def test_length():
-    result, _ = run(LENGTH)
-    assert result.finish_reason == "length"
-
-
-def test_tools():
-    result, _ = run(TOOL + TOOL_END)
-    assert result.message.tool_calls[0].name == "lookup"
-    assert json.loads(result.message.tool_calls[0].arguments) == {"x": 1}
-    assert result.finish_reason == "tool_calls"
-
-
-def test_reasoning():
-    result, _ = run(REASONING + TEXT + END)
-    assert result.message.reasoning == "think"
-
-
-def test_usage():
-    result, _ = run(TEXT + USAGE_END)
-    assert result.usage.input_tokens == 10
-    assert result.usage.cached_tokens == 2
-    assert result.usage.output_tokens == 5
-
-
-def test_body():
-    request = ModelRequest(
-        "model",
-        "system",
-        [
-            Message("user", "hello"),
-            Message("assistant", "", tool_calls=[ToolCall("id", "lookup", '{"x":1}')]),
-            Message("tool", "ok", tool_call_id="id", name="lookup"),
-        ],
-        tools=[ToolSpec("lookup", "find", {"type": "object"})],
-        reasoning_effort="low",
-    )
-    _, captured = run(TEXT + END, request=request)
-    body = captured["body"]
-    assert "tools" in body
-    assert "system" in json.dumps(body)
-    assert "lookup" in json.dumps(body)
-    assert "ok" in json.dumps(body)
-
-
-END = [{"type": "message_delta", "delta": {"stop_reason": "end_turn"}}, {"type": "message_stop"}]
-TEXT = [
-    {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
-    {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "hello"}},
-]
-LENGTH = [
-    {"type": "message_delta", "delta": {"stop_reason": "max_tokens"}},
-    {"type": "message_stop"},
-]
-TOOL = [
-    {
-        "type": "content_block_start",
-        "index": 0,
-        "content_block": {"type": "tool_use", "id": "id", "name": "lookup", "input": {}},
-    },
-    {
-        "type": "content_block_delta",
-        "index": 0,
-        "delta": {"type": "input_json_delta", "partial_json": '{"x":'},
-    },
-    {
-        "type": "content_block_delta",
-        "index": 0,
-        "delta": {"type": "input_json_delta", "partial_json": "1}"},
-    },
-]
-TOOL_END = [
-    {"type": "message_delta", "delta": {"stop_reason": "tool_use"}},
-    {"type": "message_stop"},
-]
-REASONING = [
-    {
-        "type": "content_block_start",
-        "index": 1,
-        "content_block": {"type": "thinking", "thinking": "", "signature": ""},
-    },
-    {
-        "type": "content_block_delta",
-        "index": 1,
-        "delta": {"type": "thinking_delta", "thinking": "think"},
-    },
-]
-USAGE_END = [
-    {
-        "type": "message_start",
-        "message": {"usage": {"input_tokens": 8, "cache_read_input_tokens": 2}},
-    },
-    {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 5}},
-    {"type": "message_stop"},
-]
+run = WIRE.run
 
 
 def test_writing_to_the_cache_costs_a_quarter_more():
     start = {"input_tokens": 10, "cache_read_input_tokens": 200, "cache_creation_input_tokens": 400}
-    result, _ = run([{"type": "message_start", "message": {"usage": start}}, *TEXT, *END])
+    result, _ = run([{"type": "message_start", "message": {"usage": start}}, *WIRE.text, *WIRE.end])
     usage = result.usage
     assert (usage.input_tokens, usage.cached_tokens, usage.written_tokens) == (610, 200, 400)
     usage.output_tokens = 1000
@@ -174,36 +28,6 @@ def test_writing_to_the_cache_costs_a_quarter_more():
     total = Usage()
     total.add(usage)
     assert Usage.from_dict(total.to_dict()) == total
-
-
-def test_thinking_roundtrip_and_merge():
-    events = [
-        *REASONING,
-        {
-            "type": "content_block_delta",
-            "index": 1,
-            "delta": {"type": "signature_delta", "signature": "sig"},
-        },
-        *TEXT,
-        *END,
-    ]
-    result, _ = run(events)
-    request = ModelRequest(
-        "model",
-        "s",
-        [
-            Message("user", "one"),
-            Message("user", "two"),
-            result.message,
-            Message("tool", "ok", tool_call_id="id"),
-        ],
-    )
-    _, captured = run(TEXT + END, request=request)
-    messages = captured["body"]["messages"]
-    assert len(messages) == 3
-    assert len(messages[0]["content"]) == 2
-    assert messages[1]["content"][0]["signature"] == "sig"
-    assert messages[2]["content"][0]["type"] == "tool_result"
 
 
 @pytest.mark.parametrize(
@@ -233,7 +57,7 @@ def test_thinking_roundtrip_and_merge():
 )
 def test_an_error_inside_the_stream_keeps_its_kind_and_message(error, code):
     with pytest.raises(ProviderError) as exc:
-        run([*TEXT, {"type": "error", "error": error}])
+        run([*WIRE.text, {"type": "error", "error": error}])
     assert exc.value.code == code
     assert error["message"] in str(exc.value)
 
@@ -252,14 +76,14 @@ def test_input_plus_max_tokens_over_the_window_is_a_context_overflow():
 
 def test_a_refusal_is_not_the_final_answer():
     stop = {"type": "message_delta", "delta": {"stop_reason": "refusal"}}
-    result, _ = run([*TEXT, stop, {"type": "message_stop"}])
+    result, _ = run([*WIRE.text, stop, {"type": "message_stop"}])
     assert result.finish_reason == "content_filter"
 
 
 def test_a_reply_stopped_by_the_context_window_asks_for_a_smaller_conversation():
     stop = {"type": "message_delta", "delta": {"stop_reason": "model_context_window_exceeded"}}
     with pytest.raises(ProviderError) as exc:
-        run([*TEXT, stop, {"type": "message_stop"}])
+        run([*WIRE.text, stop, {"type": "message_stop"}])
     assert exc.value.code == "context_window"
 
 
@@ -275,7 +99,7 @@ def test_an_assistant_turn_without_content_is_not_sent():
         "system",
         [Message("user", "hello"), Message("assistant", ""), Message("user", "again")],
     )
-    _, captured = run([*TEXT, *END], request=request)
+    _, captured = run([*WIRE.text, *WIRE.end], request=request)
     roles = [m["role"] for m in captured["body"]["messages"]]
     assert roles == ["user"]  # both user turns merged; no empty assistant message
     assert all(m["content"] for m in captured["body"]["messages"])
@@ -284,7 +108,7 @@ def test_an_assistant_turn_without_content_is_not_sent():
 def test_reading_stops_at_done_even_if_the_connection_stays_open():
     class OpenAfterDone(httpx.AsyncByteStream):
         async def __aiter__(self):
-            body = "".join("data: " + json.dumps(e) + "\n\n" for e in [*TEXT, *END])
+            body = "".join("data: " + json.dumps(e) + "\n\n" for e in [*WIRE.text, *WIRE.end])
             yield (body + "data: [DONE]\n\n").encode()
             await asyncio.sleep(30)
 
@@ -301,124 +125,6 @@ def test_reading_stops_at_done_even_if_the_connection_stays_open():
             await provider.aclose()
 
     assert asyncio.run(invoke()).message.content
-
-
-@pytest.mark.parametrize(
-    ("model", "adaptive"),
-    [
-        ("claude-haiku-5-5", True),
-        ("claude-sonnet-4-6", True),
-        ("claude-opus-4-7-20260101", True),
-        ("claude-opus-5", True),
-        ("claude-fable-5-2", True),
-        ("anthropic/claude-sonnet-5.5", True),
-        ("claude-sonnet-4-5-20250929", False),
-        ("claude-haiku-4-5", False),
-        ("claude-3-7-sonnet-latest", False),
-        ("some-other-model", False),
-    ],
-)
-def test_effort_uses_adaptive_thinking_on_models_that_reject_a_budget(model, adaptive):
-    from karox6.providers.anthropic import adaptive_thinking
-
-    assert adaptive_thinking(model) is adaptive
-    request = ModelRequest(model, "", [Message("user", "hi")], reasoning_effort="medium")
-    body = AnthropicProvider("https://example.test", "key").build_body(request)
-    if adaptive:
-        assert body["thinking"]["type"] == "adaptive"
-        assert body["output_config"] == {"effort": "medium"}
-    else:
-        assert body["thinking"] == {"type": "enabled", "budget_tokens": 8192}
-        assert "output_config" not in body
-    plain = ModelRequest(model, "", [Message("user", "hi")])
-    sent = AnthropicProvider("https://example.test", "key").build_body(plain)
-    assert sent.get("thinking", {}).get("type", "adaptive") == "adaptive"  # the default stays
-
-
-def test_newer_models_get_room_to_think_and_write():
-    """They answer with up to 128K tokens. At 32,000 Haiku 5.5 was cut while it was still
-    planning a large page, in both runs: half of the time went into that step."""
-    provider = AnthropicProvider("https://example.test", "key")
-    for model, limit in (("claude-haiku-5-5", 64_000), ("claude-haiku-4-5", 32_000)):
-        request = ModelRequest(model, "", [Message("user", "hi")])
-        assert provider.build_body(request)["max_tokens"] == limit
-        request = ModelRequest(model, "", [Message("user", "hi")], max_output_tokens=5_000)
-        assert provider.build_body(request)["max_tokens"] == 5_000
-
-
-def test_xhigh_falls_back_to_high_on_4_6():
-    for model, sent in (("claude-sonnet-4-6", "high"), ("claude-opus-4-7", "xhigh")):
-        request = ModelRequest(model, "", [Message("user", "hi")], reasoning_effort="xhigh")
-        body = AnthropicProvider("https://example.test", "key").build_body(request)
-        assert body["output_config"] == {"effort": sent}
-
-
-def test_none_disables_thinking_only_where_the_model_allows_it():
-    provider = AnthropicProvider("https://example.test", "key")
-    request = ModelRequest("claude-opus-5", "", [Message("user", "hi")], reasoning_effort="none")
-    body = provider.build_body(request)
-    assert body["thinking"] == {"type": "disabled"}
-    assert "output_config" not in body
-
-    request = ModelRequest(
-        "claude-sonnet-5.5", "", [Message("user", "hi")], reasoning_effort="none"
-    )
-    body = provider.build_body(request)
-    assert body["thinking"]["type"] == "adaptive"
-    assert body["output_config"] == {"effort": "low"}
-
-
-@pytest.mark.parametrize(
-    ("effort", "budget"),
-    [
-        ("minimal", 1024),
-        ("low", 2048),
-        ("medium", 8192),
-        ("high", 16384),
-        ("xhigh", 32768),
-        ("max", 65536),
-    ],
-)
-def test_claude_4_5_efforts_keep_the_budget_wire_format(effort, budget):
-    request = ModelRequest(
-        "claude-sonnet-4-5", "", [Message("user", "hi")], reasoning_effort=effort
-    )
-    body = AnthropicProvider("https://example.test", "key").build_body(request)
-    assert body["thinking"] == {"type": "enabled", "budget_tokens": budget}
-    assert body["max_tokens"] >= budget + 8192
-    assert "output_config" not in body
-
-
-def test_dotted_and_free_claude_4_5_ids_keep_the_budget_levels():
-    for model in ("claude-sonnet-4.5", "anthropic/claude-sonnet-4.5:free"):
-        request = ModelRequest(model, "", [Message("user", "hi")], reasoning_effort="xhigh")
-        body = AnthropicProvider("https://example.test", "key").build_body(request)
-        assert body["thinking"] == {"type": "enabled", "budget_tokens": 32768}
-        assert "output_config" not in body
-
-
-def test_thinking_cut_before_its_signature_is_not_sent_back():
-    """The API refuses a thinking block without a valid signature, and with it the notice
-    that asks the model to go on after the cut."""
-    events = [
-        {"type": "message_start", "message": {"model": "m", "usage": {"input_tokens": 1}}},
-        {
-            "type": "content_block_start",
-            "index": 0,
-            "content_block": {"type": "thinking", "thinking": "", "signature": ""},
-        },
-        {
-            "type": "content_block_delta",
-            "index": 0,
-            "delta": {"type": "thinking_delta", "thinking": "so far"},
-        },
-        {"type": "message_delta", "delta": {"stop_reason": "max_tokens"}, "usage": {}},
-        {"type": "message_stop"},
-    ]
-    response, _ = run(events)
-    assert response.finish_reason == "length"
-    assert response.message.reasoning == "so far"
-    assert "anthropic_thinking" not in response.message.extra
 
 
 @pytest.mark.parametrize("arguments", ["null", "[1]", "42", '"text"', "{broken"])
@@ -456,69 +162,6 @@ def test_reading_stops_at_the_last_event_even_if_the_connection_stays_open():
     assert asyncio.run(invoke()).message.content == "hi"
 
 
-@pytest.mark.parametrize(
-    ("model", "checked"),
-    [
-        ("claude-sonnet-5-6", True),
-        ("claude-opus-5-6", True),
-        ("anthropic/claude-sonnet-5.5", True),
-        ("claude-haiku-5-5", True),
-        ("claude-fable-5-2", True),
-        ("claude-opus-6", True),
-        ("claude-fable-5", False),
-        ("claude-opus-5", False),
-        ("claude-sonnet-4-6", False),
-        ("own-model", False),
-    ],
-)
-def test_reasoning_from_before_a_shortened_history_is_dropped_not_refused(model, checked):
-    request = ModelRequest(model, "system", [Message("user", "hi")])
-    _, sent = run([*TEXT, *END], request=request)
-    beta = sent["headers"].get("anthropic-beta", "")
-    assert ("thinking-binding-controls-2026-08-01" in beta) is checked
-    binding = {"prefix_mismatch_behavior": "drop_block"}
-    thinking = {"type": "adaptive", "block_binding": binding}
-    assert sent["body"].get("thinking") == (thinking if checked else None)
-
-
-def test_the_binding_rule_keeps_the_chosen_effort_and_a_switched_off_thinking():
-    request = ModelRequest(
-        "claude-sonnet-5-6", "", [Message("user", "hi")], reasoning_effort="high"
-    )
-    body = AnthropicProvider("https://example.test").build_body(request)
-    assert body["output_config"] == {"effort": "high"}
-    assert body["thinking"]["block_binding"] == {"prefix_mismatch_behavior": "drop_block"}
-    off = ModelRequest("claude-haiku-5-5", "", [Message("user", "hi")], reasoning_effort="none")
-    body = AnthropicProvider("https://example.test").build_body(off)
-    assert body["thinking"] == {"type": "disabled"}  # the field is a 400 beside "disabled"
-
-
-def test_a_server_that_does_not_know_the_binding_rule_is_asked_without_it():
-    seen = []
-
-    def handler(req):
-        seen.append((json.loads(req.content), req.headers.get("anthropic-beta")))
-        if req.headers.get("anthropic-beta"):
-            text = "thinking.adaptive.block_binding: Extra inputs are not permitted"
-            return httpx.Response(400, text=text)
-        data = "".join("data: " + json.dumps(e) + "\n\n" for e in [*TEXT, *END])
-        return httpx.Response(200, text=data, headers={"content-type": "text/event-stream"})
-
-    async def invoke():
-        provider = AnthropicProvider("https://example.test", "key")
-        provider._client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
-        request = ModelRequest("claude-sonnet-5-6", "", [Message("user", "hi")])
-        try:
-            await provider.complete(request)
-            await provider.complete(request)
-        finally:
-            await provider.aclose()
-
-    asyncio.run(invoke())
-    assert [beta is not None for _body, beta in seen] == [True, False, False]
-    assert "thinking" not in seen[-1][0]
-
-
 def test_newer_claude_models_have_a_stand_in():
     stand_in = AnthropicProvider.stand_in
     assert stand_in("claude-sonnet-5-6") == "claude-sonnet-5-5"
@@ -552,7 +195,7 @@ def test_an_hour_in_the_cache_costs_double():
         "cache_creation_input_tokens": 400,
         "cache_creation": {"ephemeral_5m_input_tokens": 100, "ephemeral_1h_input_tokens": 300},
     }
-    result, _ = run([{"type": "message_start", "message": {"usage": start}}, *TEXT, *END])
+    result, _ = run([{"type": "message_start", "message": {"usage": start}}, *WIRE.text, *WIRE.end])
     usage = result.usage
     assert (usage.written_tokens, usage.kept_tokens) == (400, 300)
     usage.output_tokens = 0
@@ -599,7 +242,7 @@ def test_what_json_cannot_carry_is_replaced_not_a_dead_chat():
         ),
         Message("tool", "ok", tool_call_id="t1", name="sum"),
     ]
-    _, sent = run([*TEXT, *END], request=ModelRequest("model", "system", messages))
+    _, sent = run([*WIRE.text, *WIRE.end], request=ModelRequest("model", "system", messages))
     first, second, _ = sent["body"]["messages"]
     assert first["content"][0]["text"] == "half \ufffd and whole \U0001f600"
     (use,) = second["content"]  # no text block of spaces

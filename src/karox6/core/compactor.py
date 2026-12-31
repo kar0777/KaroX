@@ -240,18 +240,45 @@ class Compactor:
         # later requirement ("keep the public API") must not depend on the summary.
         cut = [m for m in user_turns(head) if m is not first_user]
         if head_budget is not None:
-            # Keep the newest part of the head that fits; older tool work is lost, but the
-            # user's own messages are kept as they are and the checkpoint lists the changed
-            # files.
-            while len(head) > 1 and estimate_tokens(head, session.system_prompt) > head_budget:
-                head = head[max(len(head) // 4, 1) :]
-                while head and head[0].role == "tool":
-                    head = head[1:]
+            head = self._fit_head(head, head_budget)
             if not head:
                 return False
-            if head[0].role != "user":  # Claude and Gemini take no conversation begun by a reply
-                left_out = "[The beginning of the conversation was left out: it did not fit.]"
-                head = [Message("user", left_out, meta={"kind": "left_out"}), *head]
+        summary = await self._request_summary(head, keep, emit)
+        if not summary:
+            return False
+        files = await asyncio.to_thread(session.files.changed_files)
+        task = [first_user] if first_user is not None and first_user not in tail else []
+        after = self._replace_history([*task, *cut, checkpoint_message(summary, files), *tail])
+        emit(
+            ev.Compacted(
+                mode="summary",
+                tokens_before=before,
+                tokens_after=after,
+                duration_s=round(time.monotonic() - began, 2),
+            )
+        )
+        return True
+
+    def _fit_head(self, head: list[Message], head_budget: int) -> list[Message]:
+        session = self.session
+        # Keep the newest part of the head that fits; older tool work is lost, but the
+        # user's own messages are kept as they are and the checkpoint lists the changed
+        # files.
+        while len(head) > 1 and estimate_tokens(head, session.system_prompt) > head_budget:
+            head = head[max(len(head) // 4, 1) :]
+            while head and head[0].role == "tool":
+                head = head[1:]
+        if not head:
+            return []
+        if head[0].role != "user":  # Claude and Gemini take no conversation begun by a reply
+            left_out = "[The beginning of the conversation was left out: it did not fit.]"
+            head = [Message("user", left_out, meta={"kind": "left_out"}), *head]
+        return head
+
+    async def _request_summary(
+        self, head: list[Message], keep: str, emit: Callable[[ev.Event], None]
+    ) -> str | None:
+        session = self.session
         request = session.requests.build()
         # The instruction is marked as a harness message, not a new user turn: reasoning
         # is then replayed exactly as in the step before, so the request is the cached
@@ -267,9 +294,8 @@ class Compactor:
         # Tool schemas stay in the first try so the cached prefix is reused; a model that
         # answers with a tool call instead of text gets one retry without tools.
         for recovery in range(MAX_RECOVERIES + 1):
-            request.messages = session.requests.wire(
-                [*head, ask]
-            )  # the same pictures rule as every step
+            # The same pictures rule as every step.
+            request.messages = session.requests.wire([*head, ask])
             try:
                 summary = await self._summary_call(request, emit)
                 break
@@ -280,27 +306,12 @@ class Compactor:
                     or session.pictures.unsupported(exc, emit)
                 ):
                     raise
-        if summary is None:
-            return False
-        if not summary:
-            most = session.config.max_cost_usd
-            if most is not None and session.config.price and session.cost_usd >= most:
-                return False  # the first try used up the budget
-            summary = await self._summary_call(replace(request, tools=[]), emit)
-            if not summary:
-                return False
-        files = await asyncio.to_thread(session.files.changed_files)
-        task = [first_user] if first_user is not None and first_user not in tail else []
-        after = self._replace_history([*task, *cut, checkpoint_message(summary, files), *tail])
-        emit(
-            ev.Compacted(
-                mode="summary",
-                tokens_before=before,
-                tokens_after=after,
-                duration_s=round(time.monotonic() - began, 2),
-            )
-        )
-        return True
+        if summary is None or summary:
+            return summary
+        most = session.config.max_cost_usd
+        if most is not None and session.config.price and session.cost_usd >= most:
+            return None  # the first try used up the budget
+        return await self._summary_call(replace(request, tools=[]), emit)
 
     async def compact(
         self, emit: Callable[[ev.Event], None] | None = None, *, keep: str = ""

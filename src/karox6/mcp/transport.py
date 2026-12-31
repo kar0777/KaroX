@@ -192,46 +192,21 @@ class HttpMcp:
         batch = isinstance(message, list)
         items = message if batch else [message]
         if batch and not 0 < len(items) <= MAX_BATCH:
-            return json_response(
-                400,
-                {
-                    "jsonrpc": "2.0",
-                    "id": None,
-                    "error": {
-                        "code": -32600,
-                        "message": f"a batch holds 1 to {MAX_BATCH} messages",
-                    },
-                },
-                cors,
-            )
+            return _invalid_request(400, f"a batch holds 1 to {MAX_BATCH} messages", cors)
+        return await self._dispatch(items, batch, session_id, cors)
+
+    async def _dispatch(
+        self, items: list[Any], batch: bool, session_id: str | None, cors: dict[str, str]
+    ) -> tuple[int, dict[str, str], bytes]:
         initializing = any(isinstance(m, dict) and m.get("method") == "initialize" for m in items)
         extra: dict[str, str] = {}
         if initializing:
             session_id = secrets.token_hex(16)
             extra["Mcp-Session-Id"] = session_id
         elif not session_id:
-            return json_response(
-                400,
-                {
-                    "jsonrpc": "2.0",
-                    "id": None,
-                    "error": {"code": -32600, "message": "missing Mcp-Session-Id header"},
-                },
-                cors,
-            )
+            return _invalid_request(400, "missing Mcp-Session-Id header", cors)
         elif session_id in self.ended or not SESSION_ID.fullmatch(session_id):
-            return json_response(
-                404,
-                {
-                    "jsonrpc": "2.0",
-                    "id": None,
-                    "error": {
-                        "code": -32600,
-                        "message": "unknown or expired session: initialize again",
-                    },
-                },
-                cors,
-            )
+            return _invalid_request(404, "unknown or expired session: initialize again", cors)
         # An id this process never issued is most likely a session with this server before it
         # restarted. The request carries the token, so carry on with it instead of answering
         # 404: some hosted clients never initialize again and the connector would stay broken.
@@ -285,6 +260,13 @@ class HttpMcp:
             "Vary": "Origin",
             "Access-Control-Expose-Headers": "Mcp-Session-Id",
         }
+
+
+def _invalid_request(
+    status: int, message: str, cors: dict[str, str]
+) -> tuple[int, dict[str, str], bytes]:
+    error = {"code": -32600, "message": message}
+    return json_response(status, {"jsonrpc": "2.0", "id": None, "error": error}, cors)
 
 
 def _remember(table: dict[str, Any], key: str, value: Any) -> None:

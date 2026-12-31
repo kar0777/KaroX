@@ -146,17 +146,7 @@ class Draft:
         ``event`` is None when the Enter was waiting for a clipboard read."""
         ui = self.ui
         buf = ui._input_buffer
-        doc = buf.document
-        if doc.text_before_cursor.endswith("\\") and not doc.text_after_cursor:
-            buf.delete_before_cursor(1)
-            buf.insert_text("\n")
-            return
-        if event is not None and pasted_line_end(event):
-            buf.insert_text("\n")
-            return
-        state = buf.complete_state
-        if state is not None and state.current_completion is not None:
-            buf.apply_completion(state.current_completion)
+        if self._edit_on_enter(event):
             return
         shown = buf.text
         text = self.pastes.expand(shown)  # placeholders become their payloads
@@ -175,6 +165,27 @@ class Draft:
         buf.cancel_completion()
         buf.reset()
         self.end()
+        self._send_or_queue(text, shown)
+
+    def _edit_on_enter(self, event: KeyPressEvent | None) -> bool:
+        """Whether Enter edited the draft instead of submitting it."""
+        buf = self.ui._input_buffer
+        doc = buf.document
+        if doc.text_before_cursor.endswith("\\") and not doc.text_after_cursor:
+            buf.delete_before_cursor(1)
+            buf.insert_text("\n")
+            return True
+        if event is not None and pasted_line_end(event):
+            buf.insert_text("\n")
+            return True
+        state = buf.complete_state
+        if state is not None and state.current_completion is not None:
+            buf.apply_completion(state.current_completion)
+            return True
+        return False
+
+    def _send_or_queue(self, text: str, shown: str) -> None:
+        ui = self.ui
         chat = ui._chat_app
         if ui._turn_active and chat is not None and chat.commands.runs_now(text):
             self._run_beside_turn(chat, text.strip())

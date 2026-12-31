@@ -1,32 +1,15 @@
-"""page_screenshot: a headless browser picture of a web page, with its console."""
+"""A picture of a page: size, theme, console."""
 
 from __future__ import annotations
 
 import asyncio
-import os
-import sys
-import tempfile
-import time
 import zlib
-from pathlib import Path
 
 import pytest
+from tests.browser_kit import leftovers, make_ctx, own_temp
 
-from karox6.tools import browser, browser_run
-from karox6.tools.base import ToolContext
-from karox6.tools.files import FileTracker
-from karox6.tools.jobs import JobManager
+from karox6.tools import browser
 from karox6.tools.shell import detect_shell
-
-
-def _ctx(ws: Path) -> ToolContext:
-    return ToolContext(
-        workspace=ws,
-        session_dir=ws / ".s",
-        files=FileTracker(ws),
-        jobs=JobManager(),
-        shell=detect_shell(),
-    )
 
 
 def test_console_lines_come_from_the_browser_log():
@@ -62,88 +45,10 @@ def test_the_browser_comes_from_the_setting_or_is_off(monkeypatch, tmp_path):
 
 def test_bad_targets_are_refused(tmp_path):
     tool = browser.PageScreenshotTool("unused")
-    missing = asyncio.run(tool.run({"target": "nope.html"}, _ctx(tmp_path)))
+    missing = asyncio.run(tool.run({"target": "nope.html"}, make_ctx(tmp_path)))
     assert missing.is_error
     assert "not a file" in missing.content
-    assert asyncio.run(tool.run({"target": " "}, _ctx(tmp_path))).is_error
-
-
-def _alive(pid: int) -> bool:
-    if sys.platform == "win32":
-        import ctypes
-
-        kernel32 = ctypes.WinDLL("kernel32")  # type: ignore[attr-defined,unused-ignore]
-        handle = kernel32.OpenProcess(0x00100000 | 0x1000, False, pid)  # SYNCHRONIZE | QUERY
-        if not handle:
-            return False
-        try:
-            return kernel32.WaitForSingleObject(handle, 0) == 0x102  # WAIT_TIMEOUT: running
-        finally:
-            kernel32.CloseHandle(handle)
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
-
-
-def _spawner(tmp_path: Path, wait: bool) -> list[str]:
-    """A stand-in browser that starts a long-lived child and records its pid."""
-    pid_file = tmp_path / "child.pid"
-    code = (
-        "import subprocess, sys, time\n"
-        "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
-        f"open({str(pid_file)!r}, 'w').write(str(c.pid))\n" + ("c.wait()\n" if wait else "")
-    )
-    return [sys.executable, "-c", code]
-
-
-def _child_pid(tmp_path: Path) -> int:
-    deadline = time.monotonic() + 10
-    while time.monotonic() < deadline:
-        text = (tmp_path / "child.pid").read_text() if (tmp_path / "child.pid").exists() else ""
-        if text.strip():
-            return int(text)
-        time.sleep(0.05)
-    raise AssertionError("the child never started")
-
-
-def test_a_browser_that_hangs_is_killed_with_its_children(monkeypatch, tmp_path):
-    for limit in (2.0, 25.0):  # a busy computer may not start it within the first
-        monkeypatch.setattr(browser_run, "TIME_LIMIT_S", limit)
-        began = time.monotonic()
-        code, _ = asyncio.run(browser_run.run_browser(_spawner(tmp_path, wait=True), tmp_path))
-        assert code is None
-        assert time.monotonic() - began < limit + 28
-        if (tmp_path / "child.pid").exists():
-            break
-    pid = _child_pid(tmp_path)
-    deadline = time.monotonic() + 5
-    while _alive(pid) and time.monotonic() < deadline:
-        time.sleep(0.1)
-    assert not _alive(pid)
-
-
-def test_a_child_that_outlives_the_browser_is_killed_too(tmp_path):
-    code, _ = asyncio.run(browser_run.run_browser(_spawner(tmp_path, wait=False), tmp_path))
-    assert code == 0
-    pid = _child_pid(tmp_path)
-    deadline = time.monotonic() + 5
-    while _alive(pid) and time.monotonic() < deadline:
-        time.sleep(0.1)
-    assert not _alive(pid)
-
-
-def _own_temp(monkeypatch, tmp_path) -> Path:
-    """A temp folder of the test's own: other tests take pictures at the same time."""
-    folder = tmp_path / "temp"
-    folder.mkdir()
-    monkeypatch.setattr(tempfile, "tempdir", str(folder))
-    return folder
-
-
-def _leftovers(folder: Path) -> list[str]:
-    return [p.name for p in folder.glob("karox-shot-*")]
+    assert asyncio.run(tool.run({"target": " "}, make_ctx(tmp_path))).is_error
 
 
 def test_a_real_page_is_captured_with_its_console(monkeypatch, tmp_path):
@@ -158,12 +63,12 @@ def test_a_real_page_is_captured_with_its_console(monkeypatch, tmp_path):
         "</script></body>",
         encoding="utf-8",
     )
-    temp = _own_temp(monkeypatch, tmp_path)
+    temp = own_temp(monkeypatch, tmp_path)
     tool = browser.PageScreenshotTool(found)
     result = asyncio.run(
         tool.run(
             {"target": "page.html?view=top", "width": 320, "height": 240, "wait_ms": 200},
-            _ctx(tmp_path),
+            make_ctx(tmp_path),
         )
     )
     assert not result.is_error, result.content
@@ -172,7 +77,7 @@ def test_a_real_page_is_captured_with_its_console(monkeypatch, tmp_path):
     assert "hello from the page?view=top" in result.content
     assert "missingFunction is not defined" in result.content
     assert "320x240" in result.content
-    assert _leftovers(temp) == []  # the throwaway profile is gone
+    assert leftovers(temp) == []  # the throwaway profile is gone
 
 
 def test_a_script_runs_in_the_page_and_its_copy_is_removed(monkeypatch, tmp_path):
@@ -189,54 +94,16 @@ def test_a_script_runs_in_the_page_and_its_copy_is_removed(monkeypatch, tmp_path
     tool = browser.PageScreenshotTool(found)
     script = "console.log('answer=' + window.debug.answer); null.boom;"
     args = {"target": "site/index.html", "script": script, "wait_ms": 200}
-    result = asyncio.run(tool.run(args, _ctx(tmp_path)))
+    result = asyncio.run(tool.run(args, make_ctx(tmp_path)))
     assert not result.is_error, result.content
     assert "answer=42" in result.content  # after the page's own module, relative import kept
     assert "Cannot read properties of null" in result.content  # an uncaught error
     assert ".karox-shot-" not in result.content  # sources name the real page
     assert sorted(p.name for p in site.iterdir()) == ["app.js", "index.html"]
-    url = asyncio.run(tool.run({"target": "http://localhost:1/", "script": "1"}, _ctx(tmp_path)))
-    assert url.is_error
-
-
-def test_a_script_may_import_and_the_page_bytes_stay_as_they_are(monkeypatch, tmp_path):
-    monkeypatch.delenv("KAROX_BROWSER", raising=False)
-    found = browser.find_browser()
-    if found is None:
-        pytest.skip("no Chromium-family browser installed")
-    (tmp_path / "mod.js").write_text("export const x = 7;", encoding="utf-8")
-    page = "<html><body><!-- </body> in a comment --><p>Привет</p></body></html>"
-    (tmp_path / "p.html").write_bytes(page.encode("cp1251"))  # not UTF-8
-    copy = browser._with_script((tmp_path / "p.html").read_bytes(), "1")
-    assert copy.startswith(page.encode("cp1251"))  # untouched, the script after it
-    tool = browser.PageScreenshotTool(found)
-    script = "import { x } from './mod.js'; console.log('x=' + x);"
-    result = asyncio.run(tool.run({"target": "p.html", "script": script}, _ctx(tmp_path)))
-    assert "x=7" in result.content, result.content
-
-
-def test_a_script_that_reloads_the_page_runs_once(monkeypatch, tmp_path):
-    monkeypatch.delenv("KAROX_BROWSER", raising=False)
-    found = browser.find_browser()
-    if found is None:
-        pytest.skip("no Chromium-family browser installed")
-    (tmp_path / "p.html").write_text(
-        "<body><script>console.log('load; kept=' + localStorage.kept)</script></body>",
-        encoding="utf-8",
+    url = asyncio.run(
+        tool.run({"target": "http://localhost:1/", "script": "1"}, make_ctx(tmp_path))
     )
-    tool = browser.PageScreenshotTool(found)
-    for go in ("location.reload()", "location.href = location.href"):
-        script = f"console.log('ran \u0436 </script>'); localStorage.kept = 'yes'; {go};"
-        args = {"target": "p.html", "script": script, "wait_ms": 300}
-        started = time.monotonic()
-        result = asyncio.run(tool.run(args, _ctx(tmp_path)))
-        assert not result.is_error, result.content
-        assert time.monotonic() - started < 30  # it met itself again and ran into the limit
-        assert result.content.count("ran \u0436 </script>") == 1, result.content
-        assert "load; kept=undefined" in result.content
-        if sys.platform != "linux":  # a fault of Chrome there
-            assert "load; kept=yes" in result.content
-        assert "starts with empty storage" in result.content
+    assert url.is_error
 
 
 def test_a_picture_that_ends_before_the_page_says_so(monkeypatch, tmp_path):
@@ -252,7 +119,7 @@ def test_a_picture_that_ends_before_the_page_says_so(monkeypatch, tmp_path):
     said = {}
     for height in (600, 1480, 1500):
         args = {"target": "p.html", "height": height, "wait_ms": 0}
-        result = asyncio.run(tool.run(args, _ctx(tmp_path)))
+        result = asyncio.run(tool.run(args, make_ctx(tmp_path)))
         assert not result.is_error, result.content
         said[height] = result.content
     assert "1500 px high: the 900 px below" in said[600]
@@ -278,7 +145,7 @@ def test_a_page_wider_than_the_picture_says_so(monkeypatch, tmp_path):
         ("boxed", {"width": 375}),
     ):
         args = {"target": f"{name}.html", "wait_ms": 0, **more}
-        result = asyncio.run(tool.run(args, _ctx(tmp_path)))
+        result = asyncio.run(tool.run(args, make_ctx(tmp_path)))
         assert not result.is_error, result.content
         said[name, more["width"], "region" in more] = result.content
     for region in (False, True):
@@ -297,14 +164,14 @@ def test_a_part_of_the_page_is_shown_enlarged(monkeypatch, tmp_path):
     )
     tool = browser.PageScreenshotTool(found)
     args = {"target": "p.html", "region": [10, 1300, 200, 100], "wait_ms": 0}
-    result = asyncio.run(tool.run(args, _ctx(tmp_path)))
+    result = asyncio.run(tool.run(args, make_ctx(tmp_path)))
     assert not result.is_error, result.content
     assert "Only the part 200x100 at x=10, y=1300, enlarged 4 times" in result.content
     data = result.meta["image_png"]
     size = (int.from_bytes(data[16:20], "big"), int.from_bytes(data[20:24], "big"))
     assert size == (800, 400)
     for wrong in ([1, 2, 3], [0, 0, 0, 10], ["a", 0, 1, 1], [-5, 0, 10, 10]):
-        result = asyncio.run(tool.run({**args, "region": wrong}, _ctx(tmp_path)))
+        result = asyncio.run(tool.run({**args, "region": wrong}, make_ctx(tmp_path)))
         assert result.is_error
         assert "`region` is" in result.content
 
@@ -321,10 +188,10 @@ def test_the_page_is_shown_in_the_theme_asked_for(monkeypatch, tmp_path):
         encoding="utf-8",
     )
     tool = browser.PageScreenshotTool(found)
-    result = asyncio.run(tool.run({"target": "p.html", "dark": True}, _ctx(tmp_path)))
+    result = asyncio.run(tool.run({"target": "p.html", "dark": True}, make_ctx(tmp_path)))
     assert "system set to dark" in result.content
     assert "- true" in result.content
-    result = asyncio.run(tool.run({"target": "p.html"}, _ctx(tmp_path)))
+    result = asyncio.run(tool.run({"target": "p.html"}, make_ctx(tmp_path)))
     assert "- false" in result.content
 
 
@@ -348,7 +215,7 @@ def test_the_page_gets_the_whole_picture_and_can_run_past_it(monkeypatch, tmp_pa
     )
     tool = browser.PageScreenshotTool(found)
     args = {"target": "c.html", "width": 640, "height": 480, "wait_ms": 1000}
-    result = asyncio.run(tool.run(args, _ctx(tmp_path)))
+    result = asyncio.run(tool.run(args, make_ctx(tmp_path)))
     assert not result.is_error, result.content
     assert "size 640 480 moved true" in result.content
     assert "resized" not in result.content
@@ -376,30 +243,13 @@ def test_the_page_gets_the_whole_picture_and_can_run_past_it(monkeypatch, tmp_pa
     assert rows[-1][:3] == rows[0][:3] == rows[-1][-channels:][:3] == b"\x00\xff\x00"
 
 
-def test_a_page_that_never_stops_loading_ends_at_the_limit(monkeypatch, tmp_path):
-    monkeypatch.delenv("KAROX_BROWSER", raising=False)
-    found = browser.find_browser()
-    if found is None:
-        pytest.skip("no Chromium-family browser installed")
-    monkeypatch.setattr(browser_run, "TIME_LIMIT_S", 6.0)
-    (tmp_path / "busy.html").write_text("<script>while (true) {}</script>", encoding="utf-8")
-    temp = _own_temp(monkeypatch, tmp_path)
-    tool = browser.PageScreenshotTool(found)
-    began = time.monotonic()
-    result = asyncio.run(tool.run({"target": "busy.html", "wait_ms": 200}, _ctx(tmp_path)))
-    assert result.is_error
-    assert "did not finish" in result.content
-    assert time.monotonic() - began < 40
-    assert _leftovers(temp) == []
-
-
 def test_a_page_that_cannot_be_opened_says_why(monkeypatch, tmp_path):
     monkeypatch.delenv("KAROX_BROWSER", raising=False)
     found = browser.find_browser()
     if found is None:
         pytest.skip("no Chromium-family browser installed")
     tool = browser.PageScreenshotTool(found)
-    result = asyncio.run(tool.run({"target": "http://127.0.0.1:9/x"}, _ctx(tmp_path)))
+    result = asyncio.run(tool.run({"target": "http://127.0.0.1:9/x"}, make_ctx(tmp_path)))
     assert result.is_error
     assert "cannot open the page: net::ERR_" in result.content
 
@@ -416,9 +266,9 @@ def test_a_file_address_is_a_page_too(monkeypatch, tmp_path):
 
     monkeypatch.setattr(browser, "_shot", shot)
     for target in (page.as_uri() + "?a=1#b", "my page.html?a=1#b"):
-        result = asyncio.run(tool.run({"target": target}, _ctx(tmp_path)))
+        result = asyncio.run(tool.run({"target": target}, make_ctx(tmp_path)))
         assert not result.is_error, result.content
         assert asked[-1] == page.resolve().as_uri() + "?a=1#b"
         assert tool.looked_at == asked[-1]
-    away = asyncio.run(tool.run({"target": "file://server/share/a.html"}, _ctx(tmp_path)))
+    away = asyncio.run(tool.run({"target": "file://server/share/a.html"}, make_ctx(tmp_path)))
     assert away.is_error

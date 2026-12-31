@@ -46,53 +46,49 @@ class Actions:
 
         button = "right" if args.get("button") == "right" else "left"
         double = bool(args.get("double"))
+        single_left = button == "left" and not double
         node = self._node(target, args)
         if node is not None:
             if blocked := await desktop.consent.payment(node.name, ctx, target.title):
                 return blocked
-            if (
-                button == "left"
-                and not double
-                and await desktop._on(press_node, desktop._auto, node)
-            ):
+            if single_left and await desktop._on(press_node, desktop._auto, node):
                 return ToolResult(await desktop.reader.show(target, f"Clicked {args['ref']}."))
             if not has_area(node):
                 raise DesktopError("that control has no place on the screen to click")
             x, y = node.center
             what = str(args["ref"])
         else:
-            if not isinstance(args.get("x"), int) or not isinstance(args.get("y"), int):
-                raise DesktopError("click needs ref= or x= and y= (from a screenshot)")
-            if target.shot is None:
-                raise DesktopError("x and y need a screenshot of this window first")
-            left, top, width, height, image_width = target.shot
-            scale = width / image_width
-            x, y = left + round(args["x"] * scale), top + round(args["y"] * scale)
-            if not (left <= x < left + width and top <= y < top + height):
-                raise DesktopError("that point is outside the window")
-            what = f"({args['x']}, {args['y']})"
-            await desktop.reader.read(target)  # what is there now, not at the last look
-            hits = nodes_at(target.nodes, x, y)  # a label and its button
-            for hit in hits:
-                if blocked := await desktop.consent.payment(hit.name, ctx, target.title):
-                    return blocked
-            # A button pressed its own way: some apps (WinForms) ignore a posted click
-            # where another window covers theirs on the screen.
-            pressable = (HAS_INVOKE, HAS_TOGGLE, HAS_SELECTION_ITEM)
-            control = next((h for h in hits if any(h.prop(p) for p in pressable)), None)
-            if (
-                control is not None
-                and button == "left"
-                and not double
-                and await desktop._on(press_node, desktop._auto, control)
-            ):
-                return ToolResult(await desktop.reader.show(target, f"Clicked {what}."))
+            x, y, what = _screenshot_point(target, args)
+            result = await self._press_at(target, ctx, x, y, what, single_left=single_left)
+            if result is not None:
+                return result
         try:
             await desktop._on(partial(win.click, button=button, double=double), target.hwnd, x, y)
         except OSError as exc:
             raise DesktopError(f"the window did not take the click: {exc}") from exc
         kind = ("double " if double else "") + ("right-click" if button == "right" else "click")
         return ToolResult(await desktop.reader.show(target, f"Sent a {kind} to {what}."))
+
+    async def _press_at(
+        self, target: Target, ctx: ToolContext, x: int, y: int, what: str, *, single_left: bool
+    ) -> ToolResult | None:
+        desktop = self.desktop
+        await desktop.reader.read(target)  # what is there now, not at the last look
+        hits = nodes_at(target.nodes, x, y)  # a label and its button
+        for hit in hits:
+            if blocked := await desktop.consent.payment(hit.name, ctx, target.title):
+                return blocked
+        # A button pressed its own way: some apps (WinForms) ignore a posted click
+        # where another window covers theirs on the screen.
+        pressable = (HAS_INVOKE, HAS_TOGGLE, HAS_SELECTION_ITEM)
+        control = next((h for h in hits if any(h.prop(p) for p in pressable)), None)
+        if (
+            control is not None
+            and single_left
+            and await desktop._on(press_node, desktop._auto, control)
+        ):
+            return ToolResult(await desktop.reader.show(target, f"Clicked {what}."))
+        return None
 
     async def type(self, target: Target, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         desktop = self.desktop
@@ -187,3 +183,17 @@ class Actions:
                 raise DesktopError("this control cannot scroll sideways")
             await desktop._on(win.wheel, target.hwnd, *area.center, clicks)
         return ToolResult(await desktop.reader.show(target, f"Scrolled {direction}."))
+
+
+def _screenshot_point(target: Target, args: dict[str, Any]) -> tuple[int, int, str]:
+    if not isinstance(args.get("x"), int) or not isinstance(args.get("y"), int):
+        raise DesktopError("click needs ref= or x= and y= (from a screenshot)")
+    if target.shot is None:
+        raise DesktopError("x and y need a screenshot of this window first")
+    left, top, width, height, image_width = target.shot
+    scale = width / image_width
+    x, y = left + round(args["x"] * scale), top + round(args["y"] * scale)
+    if not (left <= x < left + width and top <= y < top + height):
+        raise DesktopError("that point is outside the window")
+    what = f"({args['x']}, {args['y']})"
+    return x, y, what

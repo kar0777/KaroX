@@ -24,7 +24,7 @@ from karox6.tui_status import (
     key_hints,
     status_bar_fragments,
 )
-from karox6.tui_text import cell_width, clip_cells, plain_text
+from karox6.tui_text import Fragments, cell_width, clip_cells, plain_text
 from karox6.tui_theme import Theme
 from karox6.tui_transcript import TranscriptWindow
 
@@ -99,6 +99,10 @@ def _line(text: Callable[[], StyleAndTextTuples]) -> Window:
         wrap_lines=False,
         always_hide_cursor=True,
     )
+
+
+def _cells(fragments: Fragments) -> int:
+    return sum(cell_width(text) for _, text in fragments)
 
 
 class ScreenLayout:
@@ -273,55 +277,61 @@ class ScreenLayout:
         ui = self.ui
         g = ui._glyph
         dot = g["dot"]
-        left: list[tuple[str, str]] = []
-        if ui._turn_active:
-            if ui._chat_app is not None:
-                phase, elapsed = ui._chat_app.work.activity()
-            else:
-                phase, elapsed = (ui._turn_status_fn() if ui._turn_status_fn else ""), 0.0
-            spin = g.get("spin", "|/-\\")
-            spinner = spin[int(elapsed * 10) % len(spin)]
-            left = [("", " "), ("accent", spinner), ("", " ")]
-            tail = [("muted", f"  {elapsed:.1f}s{dot}"), ("muted+bold", "esc"), ("muted", " stop")]
-            room = self.width() - 6 - sum(cell_width(t) for _, t in tail) - 24
-            left += [("", clip_cells(plain_text(phase), max(room, 10))), *tail]
-        right: list[tuple[str, str]] = []
+        left = self._turn_text(dot) if ui._turn_active else []
+        right: Fragments = []
+
+        def add(*parts: tuple[str, str]) -> None:
+            if right:
+                right.append(("muted", dot))
+            right.extend(parts)
+
         jobs = ui._chat_app.work.jobs() if ui._chat_app is not None else []
         if jobs:
-            spin = g.get("spin", "|/-\\")
-            what, elapsed = jobs[0]
-            more = f" +{len(jobs) - 1}" if len(jobs) > 1 else ""
-            used = sum(cell_width(t) for _, t in left) + 30  # the queue counter's room
-            room = min(60, self.width() - used - 12)
-            job = [
-                ("accent", spin[int(elapsed * 10) % len(spin)]),
-                ("", " "),
-                ("", clip_cells(plain_text(what), max(room, 12))),
-                ("muted", f"{more}  {elapsed:.0f}s"),
-            ]
+            job = self._job_text(jobs, left)
             if ui._turn_active:
                 right += job  # beside the turn's own line
             else:
                 left = [("", " "), *job]
         queued = sum(1 for item in ui._queued_inputs if isinstance(item, tuple))
         if queued and (ui._turn_active or jobs):
-            if right:
-                right.append(("muted", dot))
-            right += [("warning", f"{queued} queued"), ("muted", " (esc clears)")]
+            add(("warning", f"{queued} queued"), ("muted", " (esc clears)"))
         below = 0 if ui._transcript.scroll.follow else ui._transcript.scroll.below
         if below > 0:
-            if right:
-                right.append(("muted", dot))
-            right += [("warning", f"{g.get('up', '^')} {below} lines below"), ("muted", " (end)")]
+            add(("warning", f"{g.get('up', '^')} {below} lines below"), ("muted", " (end)"))
         if ui.notice.current is not None and time.monotonic() < ui.notice.current[1]:
-            if right:
-                right.append(("muted", dot))
-            right.append(("success", ui.notice.current[0]))
+            add(("success", ui.notice.current[0]))
         if right:
-            used = sum(cell_width(t) for _, t in left) + sum(cell_width(t) for _, t in right)
+            used = _cells(left) + _cells(right)
             left.append(("", " " * max(self.width() - used - 1, 1)))
             left += right
         return self._roles(left)
+
+    def _turn_text(self, dot: str) -> Fragments:
+        ui = self.ui
+        if ui._chat_app is not None:
+            phase, elapsed = ui._chat_app.work.activity()
+        else:
+            phase, elapsed = (ui._turn_status_fn() if ui._turn_status_fn else ""), 0.0
+        spin = ui._glyph.get("spin", "|/-\\")
+        spinner = spin[int(elapsed * 10) % len(spin)]
+        left: Fragments = [("", " "), ("accent", spinner), ("", " ")]
+        tail = [("muted", f"  {elapsed:.1f}s{dot}"), ("muted+bold", "esc"), ("muted", " stop")]
+        room = self.width() - 6 - _cells(tail) - 24
+        left += [("", clip_cells(plain_text(phase), max(room, 10))), *tail]
+        return left
+
+    def _job_text(self, jobs: list[tuple[str, float]], left: Fragments) -> Fragments:
+        spin = self.ui._glyph.get("spin", "|/-\\")
+        what, elapsed = jobs[0]
+        more = f" +{len(jobs) - 1}" if len(jobs) > 1 else ""
+        used = _cells(left) + 30  # the queue counter's room
+        room = min(60, self.width() - used - 12)
+        return [
+            ("accent", spin[int(elapsed * 10) % len(spin)]),
+            ("", " "),
+            ("", clip_cells(plain_text(what), max(room, 12))),
+            ("muted", f"{more}  {elapsed:.0f}s"),
+        ]
 
     def _box_bottom_text(self) -> StyleAndTextTuples:
         return self._roles(box_bottom(self.width(), self.ui._glyph, key_hints(self.ui._mode)))

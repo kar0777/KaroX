@@ -29,23 +29,9 @@ class Steps:
         """Several actions in one call, each through its own checks; the first that fails
         ends the list, and the result says which steps were not done."""
         web = self.web
-        steps = args.get("steps")
-        if isinstance(steps, str):
-            with contextlib.suppress(ValueError):
-                steps = json.loads(steps)
-        if not isinstance(steps, list) or not steps:
-            return failure('steps needs steps=[{"action": "click", "ref": "e5"}, ...]')
-        if len(steps) > MAX_STEPS:
-            return failure(f"at most {MAX_STEPS} steps in one call, got {len(steps)}")
-        steps = [meant(step) if isinstance(step, dict) else step for step in steps]
-        known = [a for a in ACTIONS if a not in NOT_STEPS]
-        for number, step in enumerate(steps, 1):
-            if not isinstance(step, dict) or step.get("action") not in known:
-                return failure(f"step {number} needs action= one of: {', '.join(known)}")
-            try:
-                steps[number - 1] = parse_arguments(json.dumps(step), web.parameters)
-            except ToolArgsError as exc:
-                return failure(f"step {number}: {exc}; no step was done")
+        steps = self._parse_steps(args)
+        if isinstance(steps, ToolResult):
+            return steps
         loop = asyncio.get_running_loop()
         end = loop.time() + STEPS_LIMIT_S
         out: list[str] = []
@@ -63,16 +49,8 @@ class Steps:
                 result = ToolResult(f"Error: {exc}", is_error=True)
             if outside := await web.files.close_outside(ctx):
                 result = failure(f"{outside} is outside the files allowed here; its tab is closed")
-            text = result.content
-            if MADE_EVENTS_NOTE in text:
-                made_events, text = True, text.replace(MADE_EVENTS_NOTE, "")
-            if len(text) > STEP_CHARS:
-                text = text[:STEP_CHARS] + f"... ({len(text)} chars; snapshot shows the page)"
-            out.append(f"{number}. {text}")
-            if "image_jpeg" in result.meta:
-                if "image_jpeg" in meta:
-                    out[-1] += " (only the last screenshot of the steps is kept)"
-                meta["image_jpeg"] = result.meta["image_jpeg"]
+            if _append_result(result, number, out, meta):
+                made_events = True
             if result.is_error:
                 failed = True
                 if "blocked_rule" in result.meta:
@@ -91,3 +69,39 @@ class Steps:
         return ToolResult(
             body + (MADE_EVENTS_NOTE if made_events else ""), is_error=failed, meta=meta
         )
+
+    def _parse_steps(self, args: dict[str, Any]) -> list[dict[str, Any]] | ToolResult:
+        steps = args.get("steps")
+        if isinstance(steps, str):
+            with contextlib.suppress(ValueError):
+                steps = json.loads(steps)
+        if not isinstance(steps, list) or not steps:
+            return failure('steps needs steps=[{"action": "click", "ref": "e5"}, ...]')
+        if len(steps) > MAX_STEPS:
+            return failure(f"at most {MAX_STEPS} steps in one call, got {len(steps)}")
+        steps = [meant(step) if isinstance(step, dict) else step for step in steps]
+        known = [a for a in ACTIONS if a not in NOT_STEPS]
+        for number, step in enumerate(steps, 1):
+            if not isinstance(step, dict) or step.get("action") not in known:
+                return failure(f"step {number} needs action= one of: {', '.join(known)}")
+            try:
+                steps[number - 1] = parse_arguments(json.dumps(step), self.web.parameters)
+            except ToolArgsError as exc:
+                return failure(f"step {number}: {exc}; no step was done")
+        return steps
+
+
+def _append_result(result: ToolResult, number: int, out: list[str], meta: dict[str, Any]) -> bool:
+    """Keep the last screenshot and return whether the shared event note is needed."""
+    text = result.content
+    made_events = MADE_EVENTS_NOTE in text
+    if made_events:
+        text = text.replace(MADE_EVENTS_NOTE, "")
+    if len(text) > STEP_CHARS:
+        text = text[:STEP_CHARS] + f"... ({len(text)} chars; snapshot shows the page)"
+    out.append(f"{number}. {text}")
+    if "image_jpeg" in result.meta:
+        if "image_jpeg" in meta:
+            out[-1] += " (only the last screenshot of the steps is kept)"
+        meta["image_jpeg"] = result.meta["image_jpeg"]
+    return made_events

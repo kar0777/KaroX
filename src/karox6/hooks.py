@@ -92,6 +92,21 @@ class Outcome:
     updated_input: dict[str, Any] | None = None  # PreToolUse: run the call with these
     ask: str | None = None  # PreToolUse: run the call only if the user says yes; why
 
+    def apply_decision(self, event: str, answer: dict[str, Any], specific: dict[str, Any]) -> None:
+        decision = str(answer.get("decision") or "").lower()
+        permission = str(specific.get("permissionDecision") or "").lower()
+        if answer.get("continue") is False:
+            self.halt = True
+            self.reason = str(answer.get("stopReason") or answer.get("reason") or "")
+        elif decision in ("block", "deny") or permission == "deny":
+            self.block = True
+            self.reason = str(
+                answer.get("reason") or specific.get("permissionDecisionReason") or ""
+            )
+        elif event == "PreToolUse" and permission == "ask":
+            self.ask = str(specific.get("permissionDecisionReason") or "a hook asks")[:500]
+        self.reason = self.reason[:MAX_OUTPUT_CHARS]
+
 
 def enabled(setting: Any = None) -> bool:
     wanted = os.environ.get("KAROX_HOOKS", "")
@@ -245,19 +260,7 @@ class Hooks:
             return
         specific = answer.get("hookSpecificOutput")
         specific = specific if isinstance(specific, dict) else {}
-        decision = str(answer.get("decision") or "").lower()
-        permission = str(specific.get("permissionDecision") or "").lower()
-        if answer.get("continue") is False:
-            outcome.halt = True
-            outcome.reason = str(answer.get("stopReason") or answer.get("reason") or "")
-        elif decision in ("block", "deny") or permission == "deny":
-            outcome.block = True
-            outcome.reason = str(
-                answer.get("reason") or specific.get("permissionDecisionReason") or ""
-            )
-        elif event == "PreToolUse" and permission == "ask":
-            outcome.ask = str(specific.get("permissionDecisionReason") or "a hook asks")[:500]
-        outcome.reason = outcome.reason[:MAX_OUTPUT_CHARS]
+        outcome.apply_decision(event, answer, specific)
         updated = specific.get("updatedInput")
         if event == "PreToolUse" and isinstance(updated, dict) and not outcome.block:
             outcome.updated_input = updated

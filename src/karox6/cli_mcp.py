@@ -61,17 +61,21 @@ async def _mcp_async(args: argparse.Namespace) -> None:
     from karox6.mcp.tunnel import Tunnel
     from karox6.settings import default_home
 
-    home = (args.home or default_home()).expanduser().resolve()
-    root = (args.root or Path.cwd()).expanduser().resolve()
-    if not root.is_dir():
-        raise ValueError(f"root {root} is not a directory")
-    if args.tunnel and args.http is None:
-        raise ValueError("--tunnel needs --http PORT (the tunnel forwards to it)")
-    # Taken now: the key and token variables leave the environment below, but their
-    # values can still turn up in files and command output.
-    redactor = None if args.no_redact else Redactor.from_env()
-    if redactor is not None and args.api_key_env and os.environ.get(args.api_key_env):
-        redactor.add(os.environ[args.api_key_env], f"${args.api_key_env}")
+    def prepare() -> tuple[Path, Path, Redactor | None]:
+        home = (args.home or default_home()).expanduser().resolve()
+        root = (args.root or Path.cwd()).expanduser().resolve()
+        if not root.is_dir():
+            raise ValueError(f"root {root} is not a directory")
+        if args.tunnel and args.http is None:
+            raise ValueError("--tunnel needs --http PORT (the tunnel forwards to it)")
+        # Taken now: the key and token variables leave the environment below, but their
+        # values can still turn up in files and command output.
+        redactor = None if args.no_redact else Redactor.from_env()
+        if redactor is not None and args.api_key_env and os.environ.get(args.api_key_env):
+            redactor.add(os.environ[args.api_key_env], f"${args.api_key_env}")
+        return home, root, redactor
+
+    home, root, redactor = prepare()
     tunnel: Tunnel | None = None
     keeper: asyncio.Task[None] | None = None
     provider: Any = None
@@ -105,6 +109,7 @@ async def _mcp_async(args: argparse.Namespace) -> None:
             extra_tools=mcp_tools,
         )
         server = McpServer(backend, redactor=redactor)
+
     try:
         if args.http is None:
             await serve_stdio(server)
@@ -129,13 +134,8 @@ async def _mcp_async(args: argparse.Namespace) -> None:
         shown = host if host not in ("0.0.0.0", "::") else "127.0.0.1"
         # A token the user chose is not echoed (stderr often ends up in logs).
         path_token = token if kept else f"<${args.token_env}>"
-        async with listener:
-            if args.tunnel:
-                tunnel = await _open_tunnel(bound, host, public=args.tunnel == "tailscale")
-                keeper = asyncio.ensure_future(_keep_tunnel(tunnel))
-                # published under a path (port 443 shared with another site): links the
-                # server hands out must carry it
-                http.mount = oauth.prefix = urlsplit(tunnel.url).path.rstrip("/")
+
+        def announce() -> None:
             where = "public internet" if tunnel and tunnel.public else "your tailnet"
             mode = "  direct tools" if args.direct else ""
             sys.stderr.write(
@@ -159,6 +159,15 @@ async def _mcp_async(args: argparse.Namespace) -> None:
                 )
             )
             sys.stderr.flush()
+
+        async with listener:
+            if args.tunnel:
+                tunnel = await _open_tunnel(bound, host, public=args.tunnel == "tailscale")
+                keeper = asyncio.ensure_future(_keep_tunnel(tunnel))
+                # published under a path (port 443 shared with another site): links the
+                # server hands out must carry it
+                http.mount = oauth.prefix = urlsplit(tunnel.url).path.rstrip("/")
+            announce()
             await asyncio.Event().wait()
     finally:
         if keeper is not None:

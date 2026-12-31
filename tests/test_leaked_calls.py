@@ -1,9 +1,10 @@
 import json
 
+from tests.openai_chat_kit import chunk, run_response, sse
+
 from karox6.core.messages import Message
 from karox6.providers.base import ModelRequest, ToolSpec
 from karox6.providers.leaked_calls import recover_leaked_calls
-from test_openai_chat import chunk, run_response, sse
 
 B = "｜"
 TOOLS = ("bash", "read", "edit")

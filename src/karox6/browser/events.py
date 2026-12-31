@@ -131,25 +131,35 @@ class Events:
         elif method in ("Network.loadingFinished", "Network.loadingFailed"):
             tab.inflight.pop(params.get("requestId", ""), None)
         elif method == "Runtime.consoleAPICalled":
-            if params.get("type") in ("error", "assert", "warning"):
-                parts = [_remote_text(arg) for arg in params.get("args", [])]
-                kind = "warning" if params.get("type") == "warning" else "error"
-                self._said(tab, f"{kind}: {' '.join(parts)[:300]}")
+            self._on_console(tab, params)
         elif method == "Runtime.exceptionThrown":
             self._said(tab, f"uncaught: {_thrown(params.get('exceptionDetails') or {})}")
         elif method == "Page.javascriptDialogOpening":
-            kind = params.get("type", "alert")
-            message = str(params.get("message", ""))[:300]
-            if kind in ("alert", "beforeunload"):
-                tab.notes.append(f"the page showed {kind} {message!r} (accepted)")
-                self.chrome.spawn(self.answer_dialog(tab, accept=True, session=session))
-            else:
-                tab.dialog = {"type": kind, "message": message, "session": session}
+            self._dialog_opened(tab, params, session)
         elif method == "Input.dragIntercepted":
             tab.dragged = params.get("data") or {}
         elif method == "Page.javascriptDialogClosed":
             tab.dialog = None
-        elif method == "Page.frameStartedLoading":
+        else:
+            self._on_frame(tab, method, params, session)
+
+    def _on_console(self, tab: Tab, params: dict[str, Any]) -> None:
+        if params.get("type") in ("error", "assert", "warning"):
+            parts = [_remote_text(arg) for arg in params.get("args", [])]
+            kind = "warning" if params.get("type") == "warning" else "error"
+            self._said(tab, f"{kind}: {' '.join(parts)[:300]}")
+
+    def _dialog_opened(self, tab: Tab, params: dict[str, Any], session: str | None) -> None:
+        kind = params.get("type", "alert")
+        message = str(params.get("message", ""))[:300]
+        if kind in ("alert", "beforeunload"):
+            tab.notes.append(f"the page showed {kind} {message!r} (accepted)")
+            self.chrome.spawn(self.answer_dialog(tab, accept=True, session=session))
+        else:
+            tab.dialog = {"type": kind, "message": message, "session": session}
+
+    def _on_frame(self, tab: Tab, method: str, params: dict[str, Any], session: str | None) -> None:
+        if method == "Page.frameStartedLoading":
             tab.loading.add(f"{session}:{params.get('frameId', '')}")
         elif method == "Page.frameStoppedLoading":
             tab.loading.discard(f"{session}:{params.get('frameId', '')}")

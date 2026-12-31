@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import re
 import stat
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from karox6.tools.atomic import write_atomic
@@ -48,42 +50,13 @@ class EditTool:
         shown = display(path, ctx)
         old = str(args["old_string"])
         new = str(args["new_string"])
-        if not path.exists():
-            hint = " Use write to create a new file." if old == "" else ""
-            return ToolResult(f"Error: {shown} does not exist.{hint}", is_error=True)
-        if old == new:
-            return ToolResult("Error: old_string and new_string are identical.", is_error=True)
-        if old == "":
-            return ToolResult(
-                "Error: old_string is empty. Quote the text to replace, or use write.",
-                is_error=True,
-            )
-        # An exact, unique old_string proves the agent knows the text it replaces, even if
-        # it saw the file only through shell output or the file changed since its last
-        # read (its own shell command, a formatter). Only a fuzzy match needs a fresh read.
-        unsure = ""
-        if not ctx.files.seen(path):
-            unsure = "has not been read in this session"
-        elif ctx.files.check_fresh(path):
-            unsure = "changed on disk since it was last read"
-        try:
-            info = path.stat()
-            if not stat.S_ISREG(info.st_mode):  # reading a FIFO would wait for ever
-                return ToolResult(f"Error: {shown} is not a regular file.", is_error=True)
-            if info.st_size > READ_MAX_FILE_BYTES:
-                return too_large(shown, info.st_size)
-            data = path.read_bytes()
-        except OSError as exc:
-            return ToolResult(f"Error: cannot read {shown}: {exc}", is_error=True)
-        codec = utf16(data)
-        if codec is None and is_binary(data):
-            return ToolResult(f"Error: {shown} is a binary file.", is_error=True)
-        bom = data[:2] if codec else b"\xef\xbb\xbf" if data[:3] == b"\xef\xbb\xbf" else b""
-        # surrogateescape keeps bytes that are not UTF-8 (a Latin-1 fixture) as they were
-        # instead of turning them into U+FFFD on write.
-        codec = codec or (None if bom else code_page(data))
-        errors = "strict" if codec else "surrogateescape"
-        raw = data[len(bom) :].decode(codec or "utf-8", errors)
+        if error := _invalid_edit(path, shown, old, new):
+            return error
+        unsure = _freshness(path, ctx)
+        source = _read_source(path, shown)
+        if isinstance(source, ToolResult):
+            return source
+        raw = source.raw
         crlfs = raw.count("\r\n")
         mixed = 0 < crlfs < raw.count("\n")
         crlf = crlfs > 0 and not mixed
@@ -91,7 +64,7 @@ class EditTool:
         new_n = new.replace("\r\n", "\n")
         replace_all = bool(args.get("replace_all"))
 
-        text = raw.replace("\r\n", "\n") if crlfs else raw
+        text = raw.replace("\r\n", "\n")
         result = apply_edit(text, old_n, new_n, replace_all)
         if isinstance(result, str):
             return ToolResult(f"Error: {result.replace('{path}', shown)}", is_error=True)
@@ -113,33 +86,101 @@ class EditTool:
         elif mixed:  # lines outside the edit keep their own endings
             exact = (old_n, new_n) if how == "exactly" else None
             updated = _own_endings(raw, text, updated, exact)
+        if error := source.write(updated):
+            return error
+        ctx.files.record_write(path, observe=not unsure)
+        return source.result(ctx, text, old_n, (updated, count, how))
+
+
+def _freshness(path: Path, ctx: ToolContext) -> str:
+    # An exact, unique old_string proves the agent knows the text it replaces, even if
+    # it saw the file only through shell output or the file changed since its last
+    # read (its own shell command, a formatter). Only a fuzzy match needs a fresh read.
+    if not ctx.files.seen(path):
+        return "has not been read in this session"
+    if ctx.files.check_fresh(path):
+        return "changed on disk since it was last read"
+    return ""
+
+
+def _invalid_edit(path: Path, shown: str, old: str, new: str) -> ToolResult | None:
+    if not path.exists():
+        hint = " Use write to create a new file." if old == "" else ""
+        return ToolResult(f"Error: {shown} does not exist.{hint}", is_error=True)
+    if old == new:
+        return ToolResult("Error: old_string and new_string are identical.", is_error=True)
+    if old == "":
+        return ToolResult(
+            "Error: old_string is empty. Quote the text to replace, or use write.", is_error=True
+        )
+    return None
+
+
+@dataclass(slots=True)
+class _Source:
+    path: Path
+    shown: str
+    raw: str
+    bom: bytes
+    codec: str | None
+    errors: str
+
+    def write(self, updated: str) -> ToolResult | None:
         try:
-            payload = bom + updated.encode(codec or "utf-8", errors)
+            payload = self.bom + updated.encode(self.codec or "utf-8", self.errors)
         except UnicodeEncodeError as exc:
             return ToolResult(
-                f"Error: {shown} is in {codec}, which cannot hold {exc.object[exc.start]!r}. "
+                f"Error: {self.shown} is in {self.codec}, which cannot hold "
+                f"{exc.object[exc.start]!r}. "
                 "Use other characters, or convert the file to UTF-8 first.",
                 is_error=True,
             )
         try:
-            write_atomic(path, payload)
+            write_atomic(self.path, payload)
         except OSError as exc:
-            return ToolResult(f"Error: cannot write {shown}: {exc}", is_error=True)
-        ctx.files.record_write(path, observe=not unsure)
+            return ToolResult(f"Error: cannot write {self.shown}: {exc}", is_error=True)
+        return None
+
+    def result(
+        self, ctx: ToolContext, text: str, old_n: str, change: tuple[str, int, str]
+    ) -> ToolResult:
+        updated, count, how = change
         note = f" (matched {how})" if how != "exactly" else ""
         plural = "s" if count != 1 else ""
         snippet = (
             shown_text(changed_snippet(text, updated.replace("\r\n", "\n"))) if count == 1 else ""
         )
-        meta: dict[str, Any] = {"path": str(path), "match": how}
+        meta: dict[str, Any] = {"path": str(self.path), "match": how}
         if count == 1 and how == "exactly":
             # 1-based line where the replaced text began (the chat numbers its preview)
             meta["line"] = text.count("\n", 0, text.find(old_n)) + 1
         return ToolResult(
-            f"Edited {shown}: replaced {count} occurrence{plural}{note}."
-            f"{outside_note(ctx, path)}{snippet}",
+            f"Edited {self.shown}: replaced {count} occurrence{plural}{note}."
+            f"{outside_note(ctx, self.path)}{snippet}",
             meta=meta,
         )
+
+
+def _read_source(path: Path, shown: str) -> _Source | ToolResult:
+    try:
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode):  # reading a FIFO would wait for ever
+            return ToolResult(f"Error: {shown} is not a regular file.", is_error=True)
+        if info.st_size > READ_MAX_FILE_BYTES:
+            return too_large(shown, info.st_size)
+        data = path.read_bytes()
+    except OSError as exc:
+        return ToolResult(f"Error: cannot read {shown}: {exc}", is_error=True)
+    codec = utf16(data)
+    if codec is None and is_binary(data):
+        return ToolResult(f"Error: {shown} is a binary file.", is_error=True)
+    bom = data[:2] if codec else b"\xef\xbb\xbf" if data[:3] == b"\xef\xbb\xbf" else b""
+    # surrogateescape keeps bytes that are not UTF-8 (a Latin-1 fixture) as they were
+    # instead of turning them into U+FFFD on write.
+    codec = codec or (None if bom else code_page(data))
+    errors = "strict" if codec else "surrogateescape"
+    raw = data[len(bom) :].decode(codec or "utf-8", errors)
+    return _Source(path, shown, raw, bom, codec, errors)
 
 
 def changed_snippet(before: str, after: str) -> str:

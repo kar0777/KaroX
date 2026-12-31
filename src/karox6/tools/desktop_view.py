@@ -163,22 +163,33 @@ def _token(target: Target, node: Any, key: Any, *, full: bool) -> tuple[str, lis
     token = f"[{ref}] {kind}"
     if node.name:
         token += f" {_quote(node.name)}"
-    extra: list[str] = []
+    value, extra = _control_value(node, kind, full)
+    token += value
+    states = _control_states(node, kind)
+    if states:
+        token += " " + " ".join(states)
+    return token, extra
+
+
+def _control_value(node: Any, kind: str, full: bool) -> tuple[str, list[str]]:
     value = node.prop(VALUE)
     if node.prop(IS_PASSWORD):
-        token += " (password)"
-    elif isinstance(value, str) and value and value != node.name:
+        return " (password)", []
+    if isinstance(value, str) and value and value != node.name:
         rows = value.replace("\r\n", "\n").replace("\r", "\n").split("\n")
         if kind in ("textbox", "document") and (len(rows) > 1 or len(value) > VALUE_CHARS):
             shown = rows if full else rows[:TEXT_LINES]
-            token += f" ({len(value)} chars):"
             extra = [row.rstrip() for row in shown]
             if len(shown) < len(rows):
                 extra.append(f"({len(rows) - len(shown)} more lines: full=true)")
-        else:
-            token += f" = {_quote(value)}"
-    elif isinstance(node.prop(RANGE_VALUE), float) and kind in ("slider", "progressbar", "spinner"):
-        token += f" = {node.prop(RANGE_VALUE):g}"
+            return f" ({len(value)} chars):", extra
+        return f" = {_quote(value)}", []
+    if isinstance(node.prop(RANGE_VALUE), float) and kind in ("slider", "progressbar", "spinner"):
+        return f" = {node.prop(RANGE_VALUE):g}", []
+    return "", []
+
+
+def _control_states(node: Any, kind: str) -> list[str]:
     states = []
     if node.prop(IS_ENABLED) is False:
         states.append("disabled")
@@ -198,9 +209,7 @@ def _token(target: Target, node: Any, key: Any, *, full: bool) -> tuple[str, lis
         states.append("collapsed")
     if node.prop(HAS_FOCUS) and kind in ("textbox", "document", "combobox"):
         states.append("focused")
-    if states:
-        token += " " + " ".join(states)
-    return token, extra
+    return states
 
 
 def _interactive(node: Any) -> bool:
@@ -211,6 +220,17 @@ def _interactive(node: Any) -> bool:
         and node.prop(HAS_VALUE)
         and not node.prop(VALUE_READ_ONLY)
     )
+
+
+def _skip_child(node: Any, child: Any, named: set[str], full: bool) -> bool:
+    if child.kind in SKIPPED or (child.prop(IS_OFFSCREEN) and not full):
+        return True
+    if node.kind == "combobox" and child.kind == "button":
+        return True
+    if child.kind == "text" and child.name in named and not child.children:
+        return True  # the label of a field next to it: the field carries its name
+    # An item's own button: the item is the same control.
+    return bool(node.name == child.name and not child.children and _interactive(node))
 
 
 def render(root: Any, target: Target, *, full: bool) -> list[str]:
@@ -230,53 +250,55 @@ def render(root: Any, target: Target, *, full: bool) -> list[str]:
             lines.append("  " * depth + line)
         parts.clear()
 
+    def document(child: Any, text: str, depth: int) -> None:
+        if _interactive(child):
+            head = _token(target, child, keys[id(child)], full=full)[0] + ":"
+        else:
+            head = f"{child.kind} {_quote(child.name)}:" if child.name else ""
+        if head:
+            lines.append("  " * depth + head)
+        indent = "  " * (depth + bool(head))
+        lines.extend(indent + row for row in _text_lines(text, full=full))
+
+    def emit_control(child: Any, depth: int, parts: list[str]) -> bool:
+        """Return whether the control has its own block for children."""
+        token, extra = _token(target, child, keys[id(child)], full=full)
+        below = [c for c in child.children if c.name != child.name or c.children]
+        if extra or below:
+            emit(depth, parts)
+            lines.append("  " * depth + token)
+            lines.extend("  " * (depth + 1) + row for row in extra)
+            return True
+        parts.append(token)
+        return False
+
+    def label(child: Any, parent_name: str, parts: list[str]) -> None:
+        if child.name and child.name != parent_name:
+            parts.append(
+                child.name if child.kind == "text" else f"{child.kind} {_quote(child.name)}"
+            )
+
     def visit(node: Any, depth: int, parent_name: str) -> None:
         parts: list[str] = []
         named = {c.name for c in node.children if c.name and _interactive(c)}
         for child in node.children:
-            if child.kind in SKIPPED or (child.prop(IS_OFFSCREEN) and not full):
+            if _skip_child(node, child, named, full):
                 continue
-            if node.kind == "combobox" and child.kind == "button":
-                continue
-            if child.kind == "text" and child.name in named and not child.children:
-                continue  # the label of a field next to it: the field carries its name
-            if node.name == child.name and not child.children and _interactive(node):
-                continue  # an item's own button: the item is the same control
             if text := child.prop(TEXT):
                 emit(depth, parts)
-                if _interactive(child):
-                    head = _token(target, child, keys[id(child)], full=full)[0] + ":"
-                else:
-                    head = f"{child.kind} {_quote(child.name)}:" if child.name else ""
-                if head:
-                    lines.append("  " * depth + head)
-                indent = "  " * (depth + bool(head))
-                lines.extend(indent + row for row in _text_lines(text, full=full))
-                continue
-            if _interactive(child):
-                token, extra = _token(target, child, keys[id(child)], full=full)
-                below = [c for c in child.children if c.name != child.name or c.children]
-                if extra or below:
-                    emit(depth, parts)
-                    lines.append("  " * depth + token)
-                    lines.extend("  " * (depth + 1) + row for row in extra)
+                document(child, text, depth)
+            elif _interactive(child):
+                if emit_control(child, depth, parts):
                     visit(child, depth + 1, child.name)
-                else:
-                    parts.append(token)
             elif child.kind == "text" or (not child.children and child.name):
-                if child.name and child.name != parent_name:
-                    parts.append(
-                        child.name if child.kind == "text" else f"{child.kind} {_quote(child.name)}"
-                    )
+                label(child, parent_name, parts)
             elif child.name and child.name != parent_name and child.kind not in ("pane", "custom"):
                 emit(depth, parts)
                 lines.append("  " * depth + f"{child.kind} {_quote(child.name)}:")
                 visit(child, depth + 1, child.name)
-            else:  # an unnamed wrapper: its contents belong to this level
-                visit_inline = child.children
-                if visit_inline:
-                    emit(depth, parts)
-                    visit(child, depth, parent_name)
+            elif child.children:  # an unnamed wrapper: its contents belong to this level
+                emit(depth, parts)
+                visit(child, depth, parent_name)
         emit(depth, parts)
 
     visit(root, 0, root.name)

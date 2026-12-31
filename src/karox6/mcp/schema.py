@@ -114,9 +114,7 @@ def _flat(
             node["$ref"] = target["$ref"]
             return _flat(node, root, depth + 1, visits)
     out = {k: v for k, v in node.items() if k not in ("anyOf", "oneOf", "allOf", "$ref")}
-    properties = dict(_dict(node.get("properties")))
-    required = _names(node.get("required"))
-    choices: list[Any] = []
+    fields = _ObjectFields(node)
 
     def branches(key: str) -> list[dict[str, Any]]:
         value = node.get(key) if depth < 8 else None
@@ -124,33 +122,48 @@ def _flat(
         return [b for b in found if "object" in (_kinds(b.get("type")) or ["object"])]
 
     for branch in branches("allOf"):
-        part, inner = _flat(branch, root, depth + 1, visits)
-        for key, value in _dict(part.get("properties")).items():
-            old = properties.get(key)
-            merged = isinstance(old, dict) and isinstance(value, dict)
-            properties[key] = {**_dict(old), **value} if merged else value
-        required += [k for k in _names(part.get("required")) if k not in required]
-        choices = choices or inner
+        fields.merge_all(*_flat(branch, root, depth + 1, visits))
     for union in _UNIONS:
         parts = [_flat(branch, root, depth + 1, visits)[0] for branch in branches(union)]
-        if not parts:
-            continue
+        if parts:
+            fields.merge_alternatives(parts)
+    for key in ("then", "else"):
+        for name, value in _dict(_dict(node.get(key)).get("properties")).items():
+            fields.properties.setdefault(name, value)
+    if fields.properties:
+        out["properties"] = fields.properties
+    if fields.required:
+        out["required"] = fields.required
+    return out, fields.choices
+
+
+class _ObjectFields:
+    """The arguments and requirements gathered across branches of one schema."""
+
+    def __init__(self, node: dict[str, Any]) -> None:
+        self.properties = dict(_dict(node.get("properties")))
+        self.required = _names(node.get("required"))
+        self.choices: list[Any] = []
+
+    def merge_all(self, part: dict[str, Any], inner: list[Any]) -> None:
+        for key, value in _dict(part.get("properties")).items():
+            old = self.properties.get(key)
+            merged = isinstance(old, dict) and isinstance(value, dict)
+            self.properties[key] = {**_dict(old), **value} if merged else value
+        self.required += [k for k in _names(part.get("required")) if k not in self.required]
+        self.choices = self.choices or inner
+
+    def merge_alternatives(self, parts: list[dict[str, Any]]) -> None:
         for part in parts:
             for key, value in _dict(part.get("properties")).items():
-                properties[key] = _either(properties[key], value) if key in properties else value
+                self.properties[key] = (
+                    _either(self.properties[key], value) if key in self.properties else value
+                )
         sets = [_names(part.get("required")) for part in parts]
         shared = [k for k in sets[0] if all(k in s for s in sets)]
         if any(set(s) != set(shared) for s in sets):
-            choices = [s for i, s in enumerate(sets) if s and s not in sets[:i]]
-        required += [k for k in shared if k not in required]
-    for key in ("then", "else"):
-        for name, value in _dict(_dict(node.get(key)).get("properties")).items():
-            properties.setdefault(name, value)
-    if properties:
-        out["properties"] = properties
-    if required:
-        out["required"] = required
-    return out, choices
+            self.choices = [s for i, s in enumerate(sets) if s and s not in sets[:i]]
+        self.required += [k for k in shared if k not in self.required]
 
 
 def _dict(value: Any) -> dict[str, Any]:
@@ -209,10 +222,18 @@ def _clean(node: Any, refs: _Refs, depth: int) -> dict[str, Any]:
         if refs.visits > MAX_VISITS:
             return {}
         return _clean({**refs.target(node["$ref"]), **rest}, refs, depth + 10)
+    out = _clean_fields(node, refs, depth)
+    _normalize_bounds(out)
+    if "array" in _kinds(out.get("type")) and "items" not in out:
+        out["items"] = {}
+    return out
+
+
+def _clean_fields(node: dict[str, Any], refs: _Refs, depth: int) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for key, value in node.items():
         if key in _LITERAL:
-            if key != "enum" or (isinstance(value, list) and value):
+            if key != "enum" or _nonempty_list(value):
                 out[key] = value
         elif value is None or key in _LEFT_OUT:
             continue
@@ -220,46 +241,63 @@ def _clean(node: Any, refs: _Refs, depth: int) -> dict[str, Any]:
             if isinstance(value, dict):
                 out[key] = {str(k): _clean(v, refs, depth + 1) for k, v in value.items()}
         elif key in _LISTS:
-            if isinstance(value, list) and value:
+            if _nonempty_list(value):
                 out[key] = [_clean(v, refs, depth + 1) for v in value]
         elif key in _SINGLE:
-            if key == "items" and isinstance(value, list):  # a tuple of the old drafts
-                kinds = _unique(_clean(v, refs, depth + 1) for v in value)
-                out[key] = {"anyOf": kinds} if len(kinds) > 1 else (kinds or [{}])[0]
-            elif isinstance(value, bool) and key != "items":
-                out[key] = value
-            else:
-                out[key] = _clean(value, refs, depth + 1)
-        elif key == "type":
-            kinds = _kinds(value)
-            if kinds:
-                out[key] = kinds if isinstance(value, list) else kinds[0]
-        elif key == "required":
-            names = _names(value)
-            if names:
-                out[key] = names
-        elif key == "pattern":
-            if _readable(value):
-                out[key] = value
-        elif key in _NUMBERS:
-            number = isinstance(value, int | float) and not isinstance(value, bool)
-            flag = isinstance(value, bool) and key.startswith("exclusive")
-            if flag or (number and abs(value) <= MAX_NUMBER):  # also false for NaN
-                out[key] = value
-        elif key in _WORDS:
-            if isinstance(value, str):
-                out[key] = value
+            out[key] = _single_schema(key, value, refs, depth + 1)
         else:
+            _clean_constraint(out, key, value)
+    return out
+
+
+def _nonempty_list(value: Any) -> bool:
+    return isinstance(value, list) and bool(value)
+
+
+def _single_schema(key: str, value: Any, refs: _Refs, depth: int) -> dict[str, Any] | bool:
+    if key == "items" and isinstance(value, list):  # a tuple of the old drafts
+        kinds = _unique(_clean(v, refs, depth) for v in value)
+        return {"anyOf": kinds} if len(kinds) > 1 else (kinds or [{}])[0]
+    if isinstance(value, bool) and key != "items":
+        return value
+    return _clean(value, refs, depth)
+
+
+def _clean_constraint(out: dict[str, Any], key: str, value: Any) -> None:
+    if key == "type":
+        kinds = _kinds(value)
+        if kinds:
+            out[key] = kinds if isinstance(value, list) else kinds[0]
+    elif key == "required":
+        names = _names(value)
+        if names:
+            out[key] = names
+    elif key == "pattern":
+        if _readable(value):
             out[key] = value
+    elif key in _NUMBERS:
+        if _valid_bound(key, value):
+            out[key] = value
+    elif key in _WORDS:
+        if isinstance(value, str):
+            out[key] = value
+    else:
+        out[key] = value
+
+
+def _valid_bound(key: str, value: Any) -> bool:
+    if isinstance(value, bool):
+        return key.startswith("exclusive")
+    return isinstance(value, int | float) and abs(value) <= MAX_NUMBER  # also false for NaN
+
+
+def _normalize_bounds(out: dict[str, Any]) -> None:
     for key, bound in (("exclusiveMinimum", "minimum"), ("exclusiveMaximum", "maximum")):
         flag = out.get(key)
         if isinstance(flag, bool):  # draft 4: a flag beside the bound
             del out[key]
             if flag and bound in out:
                 out[key] = out.pop(bound)
-    if "array" in _kinds(out.get("type")) and "items" not in out:
-        out["items"] = {}
-    return out
 
 
 def _kinds(value: Any) -> list[str]:

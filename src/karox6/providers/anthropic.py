@@ -290,9 +290,7 @@ class AnthropicProvider(StreamProvider):
         body.update(request.extra_body)
         return body
 
-    def _set_thinking(self, body: dict[str, Any], request: ModelRequest) -> None:
-        """How much the model thinks, in the form this model takes; the temperature only
-        where it does not think."""
+    def _thinking_budget(self, request: ModelRequest) -> tuple[str, int | None]:
         effort = request.reasoning_effort
         if effort and not request.effort_is_canonical:
             effort = builtin_wire_effort(effort, request.model, self.base_url)
@@ -300,11 +298,14 @@ class AnthropicProvider(StreamProvider):
         family = family_for_model(request.model, self.base_url)
         if effort == "none" and family is not None and not family.can_disable:
             effort = family.mapping["none"]
-        budget = None
         if family is not None and family.key == "claude-4-5":
-            budget = _EFFORT_BUDGETS.get(effort)
-        else:
-            budget = {"low": 2048, "medium": 8192, "high": 16384, "max": 32000}.get(effort)
+            return effort, _EFFORT_BUDGETS.get(effort)
+        return effort, {"low": 2048, "medium": 8192, "high": 16384, "max": 32000}.get(effort)
+
+    def _set_thinking(self, body: dict[str, Any], request: ModelRequest) -> None:
+        """How much the model thinks, in the form this model takes; the temperature only
+        where it does not think."""
+        effort, budget = self._thinking_budget(request)
         if effort == "none":
             body["thinking"] = {"type": "disabled"}
             if request.temperature is not None:

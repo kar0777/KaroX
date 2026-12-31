@@ -139,40 +139,43 @@ def _git_snapshot(
     untracked_count = sum(1 for it in items if not it.tracked)
     hash_untracked = untracked_count <= _MAX_UNTRACKED_CONTENT_HASH
     entries: dict[str, _EntryState] = {}
+
+    def add_submodule(item: StatusItem, path: Path, full_rel: str) -> None:
+        sub_dirty = len(item.sub) >= 4 and (item.sub[2] == "M" or item.sub[3] == "U")
+        sub_commit = len(item.sub) >= 2 and item.sub[1] == "C"
+        if sub_dirty:
+            child = _git_snapshot(path, ignore, prefix=full_rel, depth=depth + 1)
+            if child is not None:
+                entries.update(child[0])
+                if not sub_commit:
+                    return
+        sub_head = _run_git(path, "rev-parse", "HEAD") if sub_commit else None
+        sub_blob = (
+            sub_head.stdout.decode("ascii", "replace").strip()
+            if sub_head is not None and sub_head.returncode == 0
+            else None
+        )
+        entries[full_rel] = _EntryState(
+            tracked=item.tracked,
+            xy=item.xy,
+            head_oid=item.head_oid,
+            index_oid=item.index_oid,
+            size=0,
+            mtime_ns=0,
+            blob=sub_blob,
+        )
+
     for item in items:
         rel = norm_path(item.path)
         full_rel = f"{prefix}/{rel}" if prefix else rel
         if not full_rel or is_ignored(full_rel, ignore):
             continue
         if item.sub.startswith("S") and depth < _MAX_SUBMODULE_DEPTH:
-            sub_dirty = len(item.sub) >= 4 and (item.sub[2] == "M" or item.sub[3] == "U")
-            sub_commit = len(item.sub) >= 2 and item.sub[1] == "C"
-            child_entries: dict[str, _EntryState] | None = None
-            if sub_dirty:
-                child_snap = _git_snapshot(root / rel, ignore, prefix=full_rel, depth=depth + 1)
-                if child_snap is not None:
-                    child_entries = child_snap[0]
-                    entries.update(child_entries)
-            if sub_commit or (not sub_dirty) or (child_entries is None):
-                sub_head = _run_git(root / rel, "rev-parse", "HEAD") if sub_commit else None
-                sub_blob = (
-                    sub_head.stdout.decode("ascii", "replace").strip()
-                    if sub_head is not None and sub_head.returncode == 0
-                    else None
-                )
-                entries[full_rel] = _EntryState(
-                    tracked=item.tracked,
-                    xy=item.xy,
-                    head_oid=item.head_oid,
-                    index_oid=item.index_oid,
-                    size=0,
-                    mtime_ns=0,
-                    blob=sub_blob,
-                )
-            continue
-        entries[full_rel] = _stat_entry(
-            root, rel, item, hash_content=item.tracked or hash_untracked
-        )
+            add_submodule(item, root / rel, full_rel)
+        else:
+            entries[full_rel] = _stat_entry(
+                root, rel, item, hash_content=item.tracked or hash_untracked
+            )
     return entries, head
 
 

@@ -15,6 +15,10 @@ if TYPE_CHECKING:
 MODELS_SHOWN = 60  # /models lines
 
 
+def _provider_label(name: str, row: dict[str, Any]) -> str:
+    return f"{name}: {row['model']} ({row.get('base_url') or row.get('provider', '')})"
+
+
 class ModelChoice:
     def __init__(self, chat: ChatApp) -> None:
         self.chat = chat
@@ -131,15 +135,8 @@ class ModelChoice:
 
         saved = saved_providers()
         if not arg and chat.picker is not None:
-            labels = {
-                f"{n}: {t['model']} ({t.get('base_url') or t.get('provider', '')})": n
-                for n, t in saved.items()
-            }
+            labels, current = self._provider_choices(saved)
             new = "+ another provider (setup)"
-            here = getattr(chat.provider, "base_url", "")
-            current = next(
-                (lbl for lbl, n in labels.items() if saved[n].get("base_url") == here), None
-            )
             picked = await chat.picker("Provider", [*labels, new], current)
             if picked is None:
                 return
@@ -148,15 +145,7 @@ class ModelChoice:
                 return
             arg = labels.get(picked, "")
         if not arg:
-            if not saved:
-                chat.write("no saved providers yet: /setup adds one\n")
-                return
-            here = getattr(chat.provider, "base_url", "")
-            for name, row in saved.items():
-                mark = "*" if row.get("base_url") == here else " "
-                where = row.get("base_url") or row.get("provider", "")
-                chat.write(f" {mark} {name}: {row['model']} ({where})\n")
-            chat.write(chat.paint("dim", "  /provider NAME switches; /setup adds one") + "\n")
+            self._list_providers(saved)
             return
         table = saved.get(arg)
         if table is None:
@@ -164,12 +153,16 @@ class ModelChoice:
             line = f"no saved provider {arg!r} (saved: {names})"
             chat.write(chat.paint("yellow", line) + "\n")
             return
-        # A profile written by hand has no saved_key: its own name, never the unnamed key
-        # (that one belongs to whatever an older setup saved, maybe another server).
-        key_name = str(table.get("saved_key") or arg)
-        env = table.get("api_key_env")
-        key = os.environ.get(env) if isinstance(env, str) and env else None
-        key = key or load_key(chat.config.home, key_name)
+
+        def provider_key() -> tuple[str, str | None]:
+            # A profile written by hand has no saved_key: its own name, never the unnamed key
+            # (that one belongs to whatever an older setup saved, maybe another server).
+            key_name = str(table.get("saved_key") or arg)
+            env = table.get("api_key_env")
+            key = os.environ.get(env) if isinstance(env, str) and env else None
+            return key_name, key or load_key(chat.config.home, key_name)
+
+        key_name, key = provider_key()
         kind = str(table.get("provider") or "openai-chat")
         await self.use(kind, str(table.get("base_url") or ""), str(table["model"]), key, key_name)
         try:
@@ -178,6 +171,25 @@ class ModelChoice:
             chat.write(chat.paint("yellow", f"not saved as the default: {exc}") + "\n")
         if key is None:
             chat.write(chat.paint("yellow", "  no key saved for it: /key adds one") + "\n")
+
+    def _provider_choices(
+        self, saved: dict[str, dict[str, Any]]
+    ) -> tuple[dict[str, str], str | None]:
+        labels = {_provider_label(n, row): n for n, row in saved.items()}
+        here = getattr(self.chat.provider, "base_url", "")
+        current = next((lbl for lbl, n in labels.items() if saved[n].get("base_url") == here), None)
+        return labels, current
+
+    def _list_providers(self, saved: dict[str, dict[str, Any]]) -> None:
+        chat = self.chat
+        if not saved:
+            chat.write("no saved providers yet: /setup adds one\n")
+            return
+        here = getattr(chat.provider, "base_url", "")
+        for name, row in saved.items():
+            mark = "*" if row.get("base_url") == here else " "
+            chat.write(f" {mark} {_provider_label(name, row)}\n")
+        chat.write(chat.paint("dim", "  /provider NAME switches; /setup adds one") + "\n")
 
     async def provider_models(self) -> list[str] | None:
         """The current provider's chat models (cached per server); None when it has no list."""

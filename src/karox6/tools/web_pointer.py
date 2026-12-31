@@ -132,6 +132,49 @@ class Pointer:
         chrome = web.chrome
         place = str(args.get("place") or "middle")
         ends = [str(args.get(name) or "").strip() for name in ("ref", "to_ref")]
+        spots = await self._drag_spots(tab, ends, place)
+        if isinstance(spots, ToolResult):
+            return spots
+        points: list[tuple[float, float]] = []
+        names: list[str] = []
+        for number, ref in enumerate(ends):
+            spot = spots[number]
+            if spot is not None:
+                named = await chrome.refs.call(
+                    tab, ref, f"window.__karox.describe(window.__karox.element({json.dumps(ref)}))"
+                )
+                names.append(str(named) + (f" ({place})" if number and place != "middle" else ""))
+                points.append(spot)
+                continue
+            target = await self._drag_point(tab, args, number)
+            if isinstance(target, ToolResult):
+                return target
+            points.append(target[:2])
+            names.append(target[2])
+        what = f"{names[0]} to {names[1]}"
+        if blocked := await web.gates.payment(tab, what, f"drag {what}", ctx):
+            return blocked
+        native = await chrome.input.drag(tab, points[0], points[1])
+        await chrome.settle(tab, budget=8.0)
+        how = "" if native else " (the page got mouse events; it started no drag and drop)"
+        return await web.view.page(tab, f"Dragged {what}{how}.")
+
+    async def _drag_point(
+        self, tab: Tab, args: dict[str, Any], number: int
+    ) -> tuple[float, float, str] | ToolResult:
+        keys = ("to_x", "to_y") if number else ("x", "y")
+        if any(args.get(key) is None for key in keys):
+            needs = "to_ref= or to_x= and to_y=" if number else "ref= or x= and y="
+            return failure(f"drag needs {needs}")
+        place_at = {"x": args[keys[0]], "y": args[keys[1]]}
+        return await self._target(tab, place_at, scroll=False)
+
+    async def _drag_spots(
+        self, tab: Tab, ends: list[str], place: str
+    ) -> list[tuple[float, float] | None] | ToolResult:
+        """Bring both refs into view together. Screenshot points stay unresolved."""
+        web = self.web
+        chrome = web.chrome
         spots: list[tuple[float, float] | None] = [None, None]
         for scrolled in (False, True):
             for number, ref in enumerate(ends):
@@ -152,34 +195,7 @@ class Pointer:
                 )
             for ref in reversed(ends):
                 await chrome.refs.call(tab, ref, f"window.__karox.near({json.dumps(ref)})")
-        points: list[tuple[float, float]] = []
-        names: list[str] = []
-        for number, ref in enumerate(ends):
-            spot = spots[number]
-            if spot is not None:
-                named = await chrome.refs.call(
-                    tab, ref, f"window.__karox.describe(window.__karox.element({json.dumps(ref)}))"
-                )
-                names.append(str(named) + (f" ({place})" if number and place != "middle" else ""))
-                points.append(spot)
-                continue
-            keys = ("to_x", "to_y") if number else ("x", "y")
-            if any(args.get(key) is None for key in keys):
-                needs = "to_ref= or to_x= and to_y=" if number else "ref= or x= and y="
-                return failure(f"drag needs {needs}")
-            place_at = {"x": args[keys[0]], "y": args[keys[1]]}
-            target = await self._target(tab, place_at, scroll=False)
-            if isinstance(target, ToolResult):
-                return target
-            points.append(target[:2])
-            names.append(target[2])
-        what = f"{names[0]} to {names[1]}"
-        if blocked := await web.gates.payment(tab, what, f"drag {what}", ctx):
-            return blocked
-        native = await chrome.input.drag(tab, points[0], points[1])
-        await chrome.settle(tab, budget=8.0)
-        how = "" if native else " (the page got mouse events; it started no drag and drop)"
-        return await web.view.page(tab, f"Dragged {what}{how}.")
+        return spots
 
     async def scroll(self, tab: Tab, args: dict[str, Any]) -> ToolResult:
         web = self.web

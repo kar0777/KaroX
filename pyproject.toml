@@ -82,7 +82,7 @@ split-on-trailing-comma = false
 skip-magic-trailing-comma = true  # what fits on one line stands on one line
 
 [tool.ruff.lint.per-file-ignores]
-"tests/**" = ["PLR2004", "S101"]
+"tests/**" = ["PLR2004", "S101", "F811"]  # F811: a test names the fixture it takes
 
 [tool.mypy]
 python_version = "3.12"

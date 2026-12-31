@@ -173,3 +173,11 @@ def mouse(x: int, y: int, kind: MouseEventType, button: MouseButton) -> MouseEve
     return MouseEvent(
         position=Point(x=x, y=y), event_type=kind, button=button, modifiers=frozenset()
     )
+
+
+def png(path: Path) -> Path:
+    from karox6.tools.png import encode_png
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(encode_png(4, 3, bytes([10, 200, 30]) * 12))
+    return path

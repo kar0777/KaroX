@@ -55,10 +55,7 @@ class Check:
 
     async def _verify(self, new: list[str], related: list[str]) -> None:
         before, rest = await self._first_runs(new, related)
-        absent = [t for t in (*new, *related) if self.runner.node(t) in self.absent]
-        if any(t in absent for t in new) or (related and all(t in absent for t in related)):
-            self.report.failed = True
-        lost = [t for t in new if t not in absent and not self._cases_of(rest, [t])]
+        lost = self._missing_results(new, related, rest)
         extra = None
         if lost and (related or rest.cases) and rest.code in (None, 0, 1, 5):
             extra = await self._left_out(lost, len(new))
@@ -76,6 +73,13 @@ class Check:
         else:
             await self._related(rest, set(now))
         await asyncio.to_thread(self.report.changed_files, self.runner.ctx)
+
+    def _missing_results(self, new: list[str], related: list[str], rest: Outcome) -> list[str]:
+        """Mark absent targets as failures and return new tests still worth running."""
+        absent = [t for t in (*new, *related) if self.runner.node(t) in self.absent]
+        if any(t in absent for t in new) or (related and all(t in absent for t in related)):
+            self.report.failed = True
+        return [t for t in new if t not in absent and not self._cases_of(rest, [t])]
 
     # -- the runs ------------------------------------------------------------------------
 

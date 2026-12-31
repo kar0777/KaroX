@@ -189,17 +189,14 @@ class Markdown:
 
         limit = max(self.columns() - 1, 1)
         room = limit - 3 * (count - 1)
-        widths = [max(1, *(_runs_width(r[i]) for r in cells)) for i in range(count)]
-        minimum = [max(1, *(_minimum_width(_runs_text(r[i])) for r in cells)) for i in range(count)]
-        if sum(minimum) > room:
+        widths = _column_widths(cells, room)
+        if widths is None:
             return self._stacked_table(cells, limit)
-        while sum(widths) > room:
-            movable = [i for i in range(count) if widths[i] > minimum[i]]
-            if not movable:
-                return self._stacked_table(cells, limit)
-            widest = max(movable, key=lambda i: widths[i])
-            widths[widest] -= 1
+        return self._draw_table(cells, widths, aligns)
 
+    def _draw_table(
+        self, cells: list[list[list[Run]]], widths: list[int], aligns: list[str]
+    ) -> str:
         p = self.paint
         sep = p("subtle", " │ ")
         out: list[str] = []
@@ -241,6 +238,21 @@ class Markdown:
                 text = f"{key}: {value}" if value else f"{key}:"
                 out.extend(line + "\n" for line in wrap_plain(text, width, "  "))
         return "".join(out)
+
+
+def _column_widths(cells: list[list[list[Run]]], room: int) -> list[int] | None:
+    count = len(cells[0])
+    widths = [max(1, *(_runs_width(r[i]) for r in cells)) for i in range(count)]
+    minimum = [max(1, *(_minimum_width(_runs_text(r[i])) for r in cells)) for i in range(count)]
+    if sum(minimum) > room:
+        return None
+    while sum(widths) > room:
+        movable = [i for i in range(count) if widths[i] > minimum[i]]
+        if not movable:
+            return None
+        widest = max(movable, key=lambda i: widths[i])
+        widths[widest] -= 1
+    return widths
 
 
 def _cells(row: str) -> list[str]:

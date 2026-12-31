@@ -127,17 +127,7 @@ class OpenAIChatProvider(HttpClient):
         return False
 
     def build_body(self, request: ModelRequest) -> dict[str, Any]:
-        messages: list[dict[str, Any]] = []
-        if request.system:
-            messages.append({"role": "system", "content": request.system})
-        refused = {"reasoning_content"} if "no_reasoning_content" in self.quirks else set()
-        if "no_reasoning_text" in self.quirks:
-            refused.add("reasoning_text")
-        if "no_reasoning" in self.quirks and not _openrouter_api(self.base_url):
-            refused.add("reasoning")  # (on OpenRouter that is the effort parameter)
-        limit = 40 if _host_is(self.base_url, "openai.com") else 1000
-        history = portable_calls(request.messages, own_ids=True, longest_id=limit)
-        messages.extend(to_wire(m, refused) for m in history)
+        messages = self._messages(request)
         body: dict[str, Any] = {"model": request.model, "messages": messages}
         if request.tools:
             body["tools"] = [
@@ -157,26 +147,56 @@ class OpenAIChatProvider(HttpClient):
             body[name] = request.max_output_tokens
         if request.temperature is not None and "no_temperature" not in quirks:
             body["temperature"] = request.temperature
+        self._set_reasoning(body, request)
+        self._set_cache(body, request)
+        if self.stream:
+            body["stream"] = True
+            if "no_stream_options" not in quirks:
+                body["stream_options"] = {"include_usage": True}
+        body.update(request.extra_body)
+        return body
+
+    def _messages(self, request: ModelRequest) -> list[dict[str, Any]]:
+        messages: list[dict[str, Any]] = []
+        if request.system:
+            messages.append({"role": "system", "content": request.system})
+        refused = {"reasoning_content"} if "no_reasoning_content" in self.quirks else set()
+        if "no_reasoning_text" in self.quirks:
+            refused.add("reasoning_text")
+        if "no_reasoning" in self.quirks and not _openrouter_api(self.base_url):
+            refused.add("reasoning")  # (on OpenRouter that is the effort parameter)
+        limit = 40 if _host_is(self.base_url, "openai.com") else 1000
+        history = portable_calls(request.messages, own_ids=True, longest_id=limit)
+        messages.extend(to_wire(m, refused) for m in history)
+        return messages
+
+    def _set_reasoning(self, body: dict[str, Any], request: ModelRequest) -> None:
         effort = request.reasoning_effort
         if effort and not request.effort_is_canonical:
             effort = builtin_wire_effort(effort, request.model, self.base_url)
-        if effort:
-            if _openrouter_api(self.base_url):
-                if "no_reasoning" not in quirks:
-                    body["reasoning"] = {"effort": effort}
-                elif "no_reasoning_effort" not in quirks:
-                    body["reasoning_effort"] = effort
-            else:
-                family = family_for_model(request.model, self.base_url)
-                toggle = (
-                    family is not None
-                    and _thinking_toggle_api(family.key, self.base_url)
-                    and "no_thinking" not in quirks
-                )
-                if toggle:
-                    body["thinking"] = {"type": "disabled" if effort == "none" else "enabled"}
-                if (effort != "none" or not toggle) and "no_reasoning_effort" not in quirks:
-                    body["reasoning_effort"] = effort
+        if not effort:
+            return
+        quirks = self.quirks
+        if _openrouter_api(self.base_url):
+            if "no_reasoning" not in quirks:
+                body["reasoning"] = {"effort": effort}
+                return
+        else:
+            family = family_for_model(request.model, self.base_url)
+            toggle = (
+                family is not None
+                and _thinking_toggle_api(family.key, self.base_url)
+                and "no_thinking" not in quirks
+            )
+            if toggle:
+                if effort == "none":
+                    body["thinking"] = {"type": "disabled"}
+                    return
+                body["thinking"] = {"type": "enabled"}
+        if "no_reasoning_effort" not in quirks:
+            body["reasoning_effort"] = effort
+
+    def _set_cache(self, body: dict[str, Any], request: ModelRequest) -> None:
         if _openrouter_api(self.base_url) and "claude" in request.model.lower():
             # Claude is cached only on request; without this every step paid for the whole
             # conversation. OpenRouter moves the mark along as the conversation grows.
@@ -188,19 +208,13 @@ class OpenAIChatProvider(HttpClient):
             body["prompt_cache_key"] = request.cache_key
         if (
             _zhipu_api(self.base_url)
-            and "no_thinking" not in quirks
+            and "no_thinking" not in self.quirks
             and "glm-" in body["model"].lower()
         ):
             # Before GLM-5.4 the server forgets the thinking of earlier turns unless asked not to.
             thinking = body.setdefault("thinking", {"type": "enabled"})
             if thinking["type"] == "enabled":
                 thinking["clear_thinking"] = False
-        if self.stream:
-            body["stream"] = True
-            if "no_stream_options" not in quirks:
-                body["stream_options"] = {"include_usage": True}
-        body.update(request.extra_body)
-        return body
 
     async def complete(
         self, request: ModelRequest, on_delta: DeltaCallback | None = None

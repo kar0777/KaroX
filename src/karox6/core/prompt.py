@@ -151,24 +151,21 @@ def project_inventory(workspace: Path, max_items: int = 12) -> list[str]:
         shown = ", ".join(i if len(i) <= 40 else i[:40] + "..." for i in items[:max_items])
         return shown + (f" (+{len(items) - max_items} more)" if len(items) > max_items else "")
 
-    py = [
-        n for n in ("pyproject.toml", "setup.py", "setup.cfg", "tox.ini", "pytest.ini") if text(n)
-    ]
-    if py:
-        pyproject = text("pyproject.toml") or ""
-        pytest_cfg = "[tool.pytest" in pyproject or text("pytest.ini") is not None
-        note = "; pytest configured" if pytest_cfg else ""
-        out.append(f"Python project files: {', '.join(py)}{note}")
-    for venv in (".venv", "venv"):
-        for exe in ("bin/python", "Scripts/python.exe"):
-            if (workspace / venv / exe).is_file():
-                out.append(f"Project virtualenv: {venv}/{exe}")
-                break
-        else:
-            continue
-        break
-    package = text("package.json")
-    if package is not None:
+    def add_python_files() -> None:
+        candidates = ("pyproject.toml", "setup.py", "setup.cfg", "tox.ini", "pytest.ini")
+        py = [name for name in candidates if text(name)]
+        if py:
+            pyproject = text("pyproject.toml") or ""
+            pytest_cfg = "[tool.pytest" in pyproject or text("pytest.ini") is not None
+            note = "; pytest configured" if pytest_cfg else ""
+            out.append(f"Python project files: {', '.join(py)}{note}")
+        for venv in (".venv", "venv"):
+            for exe in ("bin/python", "Scripts/python.exe"):
+                if (workspace / venv / exe).is_file():
+                    out.append(f"Project virtualenv: {venv}/{exe}")
+                    return
+
+    def package_scripts(package: str) -> str:
         import json
 
         try:
@@ -178,7 +175,12 @@ def project_inventory(workspace: Path, max_items: int = 12) -> list[str]:
         manager = next((m for f, m in _LOCKFILES if (workspace / f).is_file()), None)
         via = f" (lockfile: {manager})" if manager else ""
         listed = f"; scripts: {names(scripts)}" if scripts else ""
-        out.append(f"package.json{via}{listed}")
+        return f"package.json{via}{listed}"
+
+    add_python_files()
+    package = text("package.json")
+    if package is not None:
+        out.append(package_scripts(package))
     go_mod = text("go.mod")
     if go_mod is not None:
         module = re.search(r"^module\s+(\S+)", go_mod, re.M)

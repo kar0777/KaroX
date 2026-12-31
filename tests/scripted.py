@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, ClassVar
 
 from karox6.core.messages import Message, ToolCall, Usage
 from karox6.providers.base import DeltaCallback, ModelRequest, ModelResponse, ProviderError
+from karox6.tools.base import ApprovalRequest, ToolContext, ToolResult
 
 
 @dataclass(slots=True)
@@ -58,3 +59,17 @@ class ScriptedProvider:
 
     async def aclose(self) -> None:
         return None
+
+
+class ApprovalTool:
+    """Asks for approval like a destructive shell command would, on every OS."""
+
+    name = "danger"
+    description = "needs approval"
+    parameters: ClassVar[dict[str, Any]] = {"type": "object", "properties": {}}
+    read_only = False
+
+    async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
+        request = ApprovalRequest("danger", "rm -rf build", "rm.test", "deletes files")
+        ok = await ctx.approve(request)
+        return ToolResult("ran" if ok else "denied by user", is_error=not ok)

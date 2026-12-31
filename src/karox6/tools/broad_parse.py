@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import re
 import shlex
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from karox6.tools.broad_words import (
     pieces,
@@ -59,11 +59,7 @@ def parse(command: str) -> Broad | None:
     plain = _without_substitutions(command)
     if plain is None:
         return None
-    runs: list[tuple[list[str], list[str], str]] = []
-    moved: list[str] = []
-    venv = ""
-    entered = None
-    stash = 0  # 1: stashed, 2: and restored
+    plan = _TestPlan()
     depth = 0  # of subshells
     for piece, piped in pieces(plain):
         bare = piece.strip()
@@ -76,46 +72,71 @@ def parse(command: str) -> Broad | None:
         depth -= inner[len(bare) :].count(")")
         if not words:
             continue
+        if not plan.accept(words, piped):
+            return None
+    return plan.broad_run()
+
+
+@dataclass(slots=True)
+class _TestPlan:
+    runs: list[tuple[list[str], list[str], str]] = field(default_factory=list)
+    moved: list[str] = field(default_factory=list)
+    venv: str = ""
+    entered: int | None = None
+    stash: int = 0  # 1: stashed, 2: and restored
+
+    def accept(self, words: list[str], piped: bool) -> bool:
         found = segment(words)
         if found is not None:
-            python = python_of(words, venv)
-            if found[0] not in ("pytest", "py.test") or python is None:
-                return None
-            if not any(w in _NOT_A_RUN for w in found[1]):
-                read = pytest_options(found[1])
-                if read is None:
-                    return None
-                runs.append((*read, python))
-        elif words[0] == "cd":
-            if runs or len(words) != 2 or re.search(r"[$~]|^-$", words[1]):
-                return None
-            moved.append(words[1])
+            return self.add_run(words, *found)
+        if words[0] == "cd":
+            if self.runs or len(words) != 2 or re.search(r"[$~]|^-$", words[1]):
+                return False
+            self.moved.append(words[1])
         elif words[0] in ("source", "."):
             match = re.fullmatch(r"(.+)/bin/activate", words[-1])
-            if runs or len(words) != 2 or match is None or "$" in words[1]:
-                return None
-            venv, entered = match[1], len(moved)
+            if self.runs or len(words) != 2 or match is None or "$" in words[1]:
+                return False
+            self.venv, self.entered = match[1], len(self.moved)
         elif words[:2] == ["git", "stash"]:
-            what = words[2] if len(words) > 2 and not words[2].startswith("-") else "push"
-            if what in ("push", "save") and stash in (0, 2):
-                stash = 1
-            elif words[2:] in (["pop"], ["pop", "-q"], ["pop", "--quiet"]) and stash == 1:
-                stash = 2
-            elif what not in ("list", "show"):
-                return None
-        elif not _only_reads(words, piped):
+            return self.track_stash(words)
+        else:
+            return _only_reads(words, piped)
+        return True
+
+    def add_run(self, words: list[str], runner: str, args: list[str]) -> bool:
+        python = python_of(words, self.venv)
+        if runner not in ("pytest", "py.test") or python is None:
+            return False
+        if any(w in _NOT_A_RUN for w in args):
+            return True
+        read = pytest_options(args)
+        if read is None:
+            return False
+        self.runs.append((*read, python))
+        return True
+
+    def track_stash(self, words: list[str]) -> bool:
+        what = words[2] if len(words) > 2 and not words[2].startswith("-") else "push"
+        if what in ("push", "save") and self.stash in (0, 2):
+            self.stash = 1
+        elif words[2:] in (["pop"], ["pop", "-q"], ["pop", "--quiet"]) and self.stash == 1:
+            self.stash = 2
+        elif what not in ("list", "show"):
+            return False
+        return True
+
+    def broad_run(self) -> Broad | None:
+        if not self.runs or self.stash == 1 or any(r[1:] != self.runs[0][1:] for r in self.runs):
+            return None  # nothing to say, or runs that differ in more than their targets
+        targets = list(dict.fromkeys(t for r in self.runs for t in r[0]))
+        known = [t for t in targets if "$" not in t]
+        if not self.stash and not any(_wide(r[0]) for r in self.runs):
             return None
-    if not runs or stash == 1 or any(r[1:] != runs[0][1:] for r in runs):
-        return None  # nothing to say, or runs that differ in more than their targets
-    targets = list(dict.fromkeys(t for r in runs for t in r[0]))
-    known = [t for t in targets if "$" not in t]
-    if not stash and not any(_wide(r[0]) for r in runs):
-        return None
-    key = " ".join(["stash" if stash else "run", *sorted(targets), *runs[0][1]])
-    python = runs[0][2]
-    if not venv or not python.startswith(f"{venv}/"):
-        entered = None
-    return Broad(key, known, len(known) < len(targets), runs[0][1], python, moved, entered)
+        _, options, python = self.runs[0]
+        key = " ".join(["stash" if self.stash else "run", *sorted(targets), *options])
+        entered = self.entered if self.venv and python.startswith(f"{self.venv}/") else None
+        return Broad(key, known, len(known) < len(targets), options, python, self.moved, entered)
 
 
 def cut(command: str) -> tuple[int, Broad] | None:
@@ -184,6 +205,22 @@ def _only_reads(words: list[str], piped: bool) -> bool:
     if re.fullmatch(r"\w+=.*", head, re.S):  # T="..." for a later command, not its environment
         name = head.partition("=")[0]
         return len(words) == 1 and not _KNOWN_VARIABLES.match(head) and name not in os.environ
+    if head in ("git", "ruff", "mypy"):
+        return _read_only_check(words)
+    if head in ("date", "uniq"):  # uniq writes its second file
+        prefix = "+" if head == "date" else "-"
+        return all(w.startswith(prefix) for w in words[1:])
+    if head == "sed":
+        return _read_only_sed(words[1:])
+    if head == "sort":
+        return not any(w.startswith(("-o", "--output")) for w in words)
+    if head in ("rm", "tee"):
+        return _temporary_files_only(words, piped)
+    return head in READERS
+
+
+def _read_only_check(words: list[str]) -> bool:
+    head = words[0]
     if head == "git":
         safe = words[1:2] in (["diff"], ["status"], ["log"], ["show"])
         return safe and not any(w.startswith(("--output", "--ext-diff")) for w in words)
@@ -191,26 +228,22 @@ def _only_reads(words: list[str], piped: bool) -> bool:
         return words[1:2] == ["check"] and not any(
             re.match(r"-o|--output|.*fix|--add-noqa", w) for w in words[2:]
         )
-    if head == "mypy":
-        return not any(re.match(r"--\S*(?:report|junit|install)", w) for w in words[1:])
-    if head == "date":
-        return all(w.startswith("+") for w in words[1:])
-    if head == "uniq":  # its second file is written
-        return all(w.startswith("-") for w in words[1:])
-    if head == "sed":
-        scripts = [w for w in words[1:] if not w.startswith("-")]
-        plain = all(w in ("-n", "-E", "-r", "-nE") for w in words[1:] if w.startswith("-"))
-        return plain and bool(scripts) and _SED.fullmatch(scripts[0]) is not None
-    if head == "sort":
-        return not any(w.startswith(("-o", "--output")) for w in words)
-    if head in ("rm", "tee"):
-        paths = [w for w in words[1:] if not w.startswith("-")]
-        return (
-            bool(paths)
-            and all(re.fullmatch(r"/tmp/[\w.*/-]+", p) for p in paths)
-            and (not any(".." in p for p in paths) and (head == "rm" or piped))
-        )
-    return head in READERS
+    return not any(re.match(r"--\S*(?:report|junit|install)", w) for w in words[1:])
+
+
+def _read_only_sed(args: list[str]) -> bool:
+    scripts = [w for w in args if not w.startswith("-")]
+    plain = all(w in ("-n", "-E", "-r", "-nE") for w in args if w.startswith("-"))
+    return plain and bool(scripts) and _SED.fullmatch(scripts[0]) is not None
+
+
+def _temporary_files_only(words: list[str], piped: bool) -> bool:
+    paths = [w for w in words[1:] if not w.startswith("-")]
+    return (
+        bool(paths)
+        and all(re.fullmatch(r"/tmp/[\w.*/-]+", p) for p in paths)
+        and (not any(".." in p for p in paths) and (words[0] == "rm" or piped))
+    )
 
 
 def _without_substitutions(command: str) -> str | None:

@@ -42,34 +42,13 @@ class Fields:
         chrome = web.chrome
         what = "the focused element"
         if ref:
-            state = await chrome.refs.call(tab, ref, f"window.__karox.focus({json.dumps(ref)})")
-            if state == "stale":
-                return await web.view.gone(tab, ref)
-            what = await chrome.refs.call(
-                tab, ref, f"window.__karox.describe(window.__karox.element({json.dumps(ref)}))"
-            )
-            if state != "ok":
-                spot = await chrome.refs.point(tab, ref)
-                if spot and not spot.get("error"):
-                    if blocked := await web.gates.payment(tab, what, f"click {what}", ctx):
-                        return blocked
-                    await chrome.input.click(tab, spot["x"], spot["y"])
-            if args.get("append"):
-                await chrome.input.key(tab, "End")
+            focused = await self._focus(tab, ref, args, ctx)
+            if isinstance(focused, ToolResult):
+                return focused
+            what = focused
         if text and not ref and len(text) <= KEYS_CHARS:
-            # no field was named: the page itself may be listening (a grid, a game)
-            frames: set[str] = set()
-            for char in text.replace("\r\n", "\n").replace("\r", "\n"):
-                # Enter or a space presses what has the focus by then (a Tab moves it)
-                act = {"\n": "press Enter", " ": "type a space"}.get(char)
-                if char == "\t":
-                    frames.clear()  # something else has the focus now
-                known = frames if char == " " else None
-                if act and (blocked := await web.gates.payment(tab, "", act, ctx, known)):
-                    return blocked
-                await chrome.input.type_key(tab, char)
-                if tab.dialog is not None:
-                    break
+            if blocked := await self._type_keys(tab, text, ctx):
+                return blocked
         elif text:
             await chrome.send(tab, "Input.insertText", {"text": text})
         elif ref and not args.get("append"):
@@ -85,6 +64,45 @@ class Fields:
         else:
             await chrome.settle(tab, budget=1.5)
         return await web.view.page(tab, said)
+
+    async def _focus(
+        self, tab: Tab, ref: str, args: dict[str, Any], ctx: ToolContext
+    ) -> str | ToolResult:
+        web = self.web
+        chrome = web.chrome
+        state = await chrome.refs.call(tab, ref, f"window.__karox.focus({json.dumps(ref)})")
+        if state == "stale":
+            return await web.view.gone(tab, ref)
+        what: str = await chrome.refs.call(
+            tab, ref, f"window.__karox.describe(window.__karox.element({json.dumps(ref)}))"
+        )
+        if state != "ok":
+            spot = await chrome.refs.point(tab, ref)
+            if spot and not spot.get("error"):
+                if blocked := await web.gates.payment(tab, what, f"click {what}", ctx):
+                    return blocked
+                await chrome.input.click(tab, spot["x"], spot["y"])
+        if args.get("append"):
+            await chrome.input.key(tab, "End")
+        return what
+
+    async def _type_keys(self, tab: Tab, text: str, ctx: ToolContext) -> ToolResult | None:
+        web = self.web
+        chrome = web.chrome
+        # no field was named: the page itself may be listening (a grid, a game)
+        frames: set[str] = set()
+        for char in text.replace("\r\n", "\n").replace("\r", "\n"):
+            # Enter or a space presses what has the focus by then (a Tab moves it)
+            act = {"\n": "press Enter", " ": "type a space"}.get(char)
+            if char == "\t":
+                frames.clear()  # something else has the focus now
+            known = frames if char == " " else None
+            if act and (blocked := await web.gates.payment(tab, "", act, ctx, known)):
+                return blocked
+            await chrome.input.type_key(tab, char)
+            if tab.dialog is not None:
+                break
+        return None
 
     async def select(self, tab: Tab, args: dict[str, Any]) -> ToolResult:
         web = self.web

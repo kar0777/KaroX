@@ -60,32 +60,27 @@ class ToolCalls:
                 # The history pairs a result with the call the model made (mcp_call).
                 results[i] = result if asked[i] is calls[i] else replace(result, name=asked[i].name)
 
-        try:
-            while index < len(calls):
-                tool = self.lookup(calls[index].name)
-                if tool is not None and tool.read_only:
-                    batch = [index]
-                    while index + len(batch) < len(calls):
-                        nxt = self.lookup(calls[index + len(batch)].name)
-                        if nxt is None or not nxt.read_only:
-                            break
-                        batch.append(index + len(batch))
-                    tasks = [asyncio.create_task(one(i)) for i in batch]
-                    try:
-                        await asyncio.gather(*tasks)
-                    except BaseException:
-                        # When one tool aborts an approval, gather does not cancel its
-                        # siblings itself. Wait for all tool cleanup before returning.
-                        for task in tasks:
-                            if not task.done() and not task.cancelling():
-                                task.cancel()
-                        await asyncio.gather(*tasks, return_exceptions=True)
-                        raise
-                    index += len(batch)
-                else:
-                    await one(index)
-                    index += 1
-        except BaseException:
+        async def read_batch(index: int) -> int:
+            end = index + 1
+            while end < len(calls):
+                nxt = self.lookup(calls[end].name)
+                if nxt is None or not nxt.read_only:
+                    break
+                end += 1
+            tasks = [asyncio.create_task(one(i)) for i in range(index, end)]
+            try:
+                await asyncio.gather(*tasks)
+            except BaseException:
+                # When one tool aborts an approval, gather does not cancel its
+                # siblings itself. Wait for all tool cleanup before returning.
+                for task in tasks:
+                    if not task.done() and not task.cancelling():
+                        task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                raise
+            return end
+
+        def save_partial_results() -> None:
             # Cancelled (or a bug) mid-batch: keep the results of the calls that finished,
             # so the history - and a resumed session - shows what was already done.
             for call, own, result in zip(asked, calls, results, strict=True):
@@ -94,6 +89,17 @@ class ToolCalls:
                     session.append(result)
                 elif ran is not None:
                     session.append(Message("tool", ran, tool_call_id=call.id, name=call.name))
+
+        try:
+            while index < len(calls):
+                tool = self.lookup(calls[index].name)
+                if tool is not None and tool.read_only:
+                    index = await read_batch(index)
+                else:
+                    await one(index)
+                    index += 1
+        except BaseException:
+            save_partial_results()
             raise
 
         stop: str | None = None

@@ -110,27 +110,25 @@ def cmd_delete(call: Call, places: Places) -> DangerMatch | None:
     return None
 
 
+def _erases_disk(call: Call) -> bool:
+    if call.name == "diskutil":
+        erase = {"erasedisk", "erasevolume", "zerodisk", "randomdisk", "secureerase"}
+        return any(a.lower() in erase for a in call.args[1:])
+    if call.name == "format":
+        return any(_WHOLE_DRIVE.fullmatch(a) for a in call.args[1:])
+    return call.name in {"diskpart", "format-volume", "clear-disk", "initialize-disk"}
+
+
 def disk(call: Call, places: Places) -> DangerMatch | None:
     """Commands and redirections that write to a disk itself."""
     if call.name == "dd" and any(a.startswith("of=") and DEVICE.match(a[3:]) for a in call.args):
         return match("dd.device-write", "disk device")
-    if (
-        call.name == "mkfs"
-        or call.name.startswith("mkfs.")
-        or call.name in {"mke2fs", "mkswap", "wipefs", "fdisk", "sfdisk", "parted", "sgdisk"}
-    ) and any(a.startswith("/dev/") for a in call.args[1:]):
-        return match("mkfs.device", "device")
-    if (
-        (
-            call.name == "diskutil"
-            and any(
-                a.lower() in {"erasedisk", "erasevolume", "zerodisk", "randomdisk", "secureerase"}
-                for a in call.args[1:]
-            )
-        )
-        or (call.name == "format" and any(_WHOLE_DRIVE.fullmatch(a) for a in call.args[1:]))
-        or call.name in {"diskpart", "format-volume", "clear-disk", "initialize-disk"}
+    tools = {"mkfs", "mke2fs", "mkswap", "wipefs", "fdisk", "sfdisk", "parted", "sgdisk"}
+    if (call.name.startswith("mkfs.") or call.name in tools) and any(
+        a.startswith("/dev/") for a in call.args[1:]
     ):
+        return match("mkfs.device", "device")
+    if _erases_disk(call):
         return match("disk.erase", "disk")
     if any(DEVICE.match(t) for t in call.outputs) or (
         call.name == "tee" and any(DEVICE.match(a) for a in call.args[1:])

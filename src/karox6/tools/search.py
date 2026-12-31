@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import re
 from collections import Counter
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -100,52 +101,47 @@ class GrepTool:
             return ToolResult("Error: context must be an integer.", is_error=True)
         base = root if root.is_dir() else root.parent
         include = include and plain_glob(include, base)
-        hits: list[Hit] | None = None
-        counts: dict[str, int] | None = None
-        complete = True
-        unread: list[str] = []
-        rg = ripgrep()
-        if rg:
-            flags = ["--fixed-strings"] * literal + ["--ignore-case"] * ignore_case
-            found = await run_rg(rg, root, pattern, include, *flags, *RG_FLAGS[mode])
-            if isinstance(found, ToolResult):
-                return found
-            if found is not None:
-                output, complete = found
-                if mode == "count":
-                    counts = parse_counts(output, root)
-                elif mode == "files":
-                    hits = [(relative(path, root), 1, "") for path in output.split("\0")[:-1]]
-                else:
-                    hits = await asyncio.to_thread(parse_rg, output, root)
-        if hits is None and counts is None:
-            try:
-                regex = re.compile(
-                    re.escape(pattern) if literal else pattern, re.IGNORECASE if ignore_case else 0
-                )
-            except re.error as exc:
-                return ToolResult(f"Error: invalid regular expression: {exc}", is_error=True)
-            hits, complete, unread = await asyncio.to_thread(grep_py, root, regex, include, mode)
-        if counts is None and mode == "count":
-            counts = Counter(rel for rel, _, _ in hits or [])
-        if counts is not None:
-            result = _format_counts(counts, base, ctx)
-        elif mode == "files":
-            result = _format_files(hits or [], base, ctx)
-        else:
-            if context:
-                hits = await asyncio.to_thread(_with_context, hits or [], base, context)
-            result = _format_hits(hits or [], base, ctx)
-        if not complete:
+        matches = await _search(
+            root, pattern, include, mode, literal=literal, ignore_case=ignore_case
+        )
+        if isinstance(matches, ToolResult):
+            return matches
+        result = await matches.format(mode, base, context, ctx)
+        matches.note_limits(result, root, base, ctx)
+        return result
+
+
+@dataclass(slots=True)
+class _Matches:
+    hits: list[Hit] = field(default_factory=list)
+    counts: dict[str, int] | None = None
+    complete: bool = True
+    unread: list[str] = field(default_factory=list)
+
+    async def format(self, mode: str, base: Path, context: int, ctx: ToolContext) -> ToolResult:
+        if mode == "count":
+            counts = self.counts
+            if counts is None:
+                counts = Counter(rel for rel, _, _ in self.hits)
+            return _format_counts(counts, base, ctx)
+        if mode == "files":
+            return _format_files(self.hits, base, ctx)
+        hits = self.hits
+        if context:
+            hits = await asyncio.to_thread(_with_context, hits, base, context)
+        return _format_hits(hits, base, ctx)
+
+    def note_limits(self, result: ToolResult, root: Path, base: Path, ctx: ToolContext) -> None:
+        if not self.complete:
             result.content += (
                 "\n\n(Too many matches: the search stopped early, so files and matches are "
                 "missing here. `output: count` counts them all.)"
             )
-        if unread:
-            names = ", ".join(rel_prefix(base, ctx) + rel for rel in unread[:5])
+        if self.unread:
+            names = ", ".join(rel_prefix(base, ctx) + rel for rel in self.unread[:5])
             result.content += (
                 f"\n\n(Not searched to the end, {GREP_TIMEOUT_S} s were over: {names}"
-                + (f" and {len(unread) - 5} more files" if len(unread) > 5 else "")
+                + (f" and {len(self.unread) - 5} more files" if len(self.unread) > 5 else "")
                 + ". Narrow the search with `path` or `include`.)"
             )
         if skipped := [f"{rel_prefix(root, ctx)}{folder}/" for folder in heavy_below(root)]:
@@ -154,7 +150,34 @@ class GrepTool:
                 f"\n\n(Not searched: untracked folders with very many files: {shown}. To "
                 "search one, give it as `path`.)"
             )
-        return result
+
+
+async def _search(
+    root: Path, pattern: str, include: str | None, mode: str, *, literal: bool, ignore_case: bool
+) -> _Matches | ToolResult:
+    rg = ripgrep()
+    if rg:
+        flags = ["--fixed-strings"] * literal + ["--ignore-case"] * ignore_case
+        found = await run_rg(rg, root, pattern, include, *flags, *RG_FLAGS[mode])
+        if isinstance(found, ToolResult):
+            return found
+        if found is not None:
+            output, complete = found
+            if mode == "count":
+                return _Matches(counts=parse_counts(output, root), complete=complete)
+            if mode == "files":
+                hits = [(relative(path, root), 1, "") for path in output.split("\0")[:-1]]
+            else:
+                hits = await asyncio.to_thread(parse_rg, output, root)
+            return _Matches(hits, complete=complete)
+    try:
+        regex = re.compile(
+            re.escape(pattern) if literal else pattern, re.IGNORECASE if ignore_case else 0
+        )
+    except re.error as exc:
+        return ToolResult(f"Error: invalid regular expression: {exc}", is_error=True)
+    hits, complete, unread = await asyncio.to_thread(grep_py, root, regex, include, mode)
+    return _Matches(hits, complete=complete, unread=unread)
 
 
 def _lines_at(path: Path, wanted: set[int]) -> dict[int, str]:

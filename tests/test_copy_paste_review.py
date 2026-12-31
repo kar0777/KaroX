@@ -1,35 +1,22 @@
-"""Regression tests for the review of copy and paste (dev42): the Win32 clipboard
-contract, paste ordering and loss, the Windows key-burst merge, the Linux tools, /copy
-arguments and the mouse selection. Nothing here touches the real clipboard."""
+"""Copying and pasting: clipboard tools, long pastes, the draft."""
 
 from __future__ import annotations
 
-import asyncio
 import ctypes
 import subprocess
 import sys
-import threading
 import time
 from pathlib import Path
 
 import pytest
-from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.key_binding.key_processor import KeyPress
 from prompt_toolkit.keys import Keys
-from prompt_toolkit.mouse_events import MouseButton, MouseEventType
+from tests.chat_kit import chat
+from tests.clip_tools import FakeWin32, restore, snapshot
 from tests.scripted import Turn
 
-from clip_tools import FakeWin32, restore, snapshot
-from fullscreen_kit import ScreenOutput, eventually, make_full_app, mouse, timed
 from karox6 import clipboard, clipboard_windows, tui_input
-from karox6.tui_app import FullScreenTui
 from karox6.tui_paste import PasteChunks
-from karox6.tui_selection import mark_selection
-from karox6.tui_text import Palette
-from karox6.tui_transcript import TranscriptControl
-from test_chat_features import chat
-
-# -- Win32: an owner window, typed calls, clean failure paths, text up to the NUL ----------
 
 
 @pytest.fixture
@@ -138,9 +125,6 @@ def test_snapshot_and_restore_give_back_text_and_picture(win32: FakeWin32) -> No
     assert win32.leaked() == set()
 
 
-# -- Linux tools -----------------------------------------------------------------------
-
-
 def test_wl_paste_asks_for_text_and_the_next_tool_answers(monkeypatch: pytest.MonkeyPatch) -> None:
     calls: list[list[str]] = []
 
@@ -187,9 +171,6 @@ def test_a_tool_whose_background_server_holds_our_pipes_does_not_block_copy() ->
     assert time.monotonic() - started < 2.0
 
 
-# -- /copy arguments ---------------------------------------------------------------------
-
-
 @pytest.mark.parametrize("arg", ["²", "-1", "9" * 5000, "1.5", "٣", "1 2", "0x1"])
 def test_copy_with_a_strange_argument_shows_usage_and_the_chat_goes_on(
     tmp_path: Path, arg: str
@@ -203,9 +184,6 @@ def test_copy_with_a_strange_argument_shows_usage_and_the_chat_goes_on(
     )
     assert "usage: /copy" in term.text
     assert copied == ["an answer"]  # the plain /copy after it still works
-
-
-# -- placeholders of long pastes -----------------------------------------------------------
 
 
 def test_expand_is_one_pass_a_pasted_label_stays_literal() -> None:
@@ -224,9 +202,6 @@ def test_a_short_paste_spelling_a_live_label_stays_literal() -> None:
     shown = pastes.offer(f"see {label}")  # small, but it contains a label of this draft
     assert shown != f"see {label}"
     assert pastes.expand(shown) == f"see {label}"
-
-
-# -- the Windows key-burst merge ------------------------------------------------------------
 
 
 def _presses(text: str) -> list[KeyPress]:
@@ -340,386 +315,3 @@ def test_the_burst_heuristics_are_for_the_windows_console_only(
     assert tui_input.coalescing_input(inner) is inner  # type: ignore[arg-type]
     monkeypatch.setattr(tui_input, "_windows_console", lambda: True)
     assert tui_input.coalescing_input(inner) is not inner  # type: ignore[arg-type]
-
-
-# -- the draft in the full screen: ordering, cancelling, slow clipboards ---------------------
-
-
-class SlowClipboard:
-    """A ``grab_text`` that waits for the test to let it go."""
-
-    def __init__(self, *texts: str | None) -> None:
-        self.texts = list(texts)
-        self.gate = threading.Event()
-        self.calls = 0
-
-    def __call__(self) -> str | None:
-        self.calls += 1
-        self.gate.wait(10)
-        return self.texts.pop(0)
-
-
-def _ui(tmp_path: Path, keys: object, out: ScreenOutput | None = None) -> FullScreenTui:
-    return FullScreenTui(
-        workspace=tmp_path / "ws",
-        home=tmp_path / "home",
-        input=keys,  # type: ignore[arg-type]
-        output=out or ScreenOutput(),
-        complete_in_thread=False,
-    )
-
-
-@timed
-async def test_typing_around_a_paste_stays_in_order(tmp_path: Path) -> None:
-    with create_pipe_input() as keys:
-        ui = _ui(tmp_path, keys)
-        app, provider = make_full_app(tmp_path, [Turn(text="one"), Turn(text="two")], ui)
-        async with ui:
-            running = asyncio.create_task(app.run())
-            await eventually(lambda: ui.mode == "prompt")
-            keys.send_text("A\x1b[200~B\x1b[201~C\r")
-            await eventually(lambda: len(provider.requests) == 1)
-            assert provider.requests[0].messages[-1].content == "ABC"
-            await eventually(lambda: ui.mode == "prompt")
-            big = "\n".join(f"row {i}" for i in range(50))
-            keys.send_text("A\x1b[200~" + big + "\x1b[201~C\r")
-            await eventually(lambda: len(provider.requests) == 2)
-            assert provider.requests[1].messages[-1].content == f"A{big}C"
-            await eventually(lambda: ui.mode == "prompt")
-            keys.send_text("/quit\r")
-            assert await asyncio.wait_for(running, 3) == 0
-
-
-@timed
-async def test_a_paste_split_in_the_middle_of_a_crlf_has_one_line_end(tmp_path: Path) -> None:
-    with create_pipe_input() as keys:
-        ui = _ui(tmp_path, keys)
-        async with ui:
-            await asyncio.sleep(0.05)
-            keys.send_text("\x1b[200~line\r\x1b[201~\x1b[200~\n\ttext\x1b[201~")
-            await eventually(lambda: "text" in ui.input_buffer.text)
-            assert ui.input_buffer.text == "line\n\ttext"
-
-
-@timed
-async def test_ctrl_c_drops_the_pastes_of_the_cancelled_draft(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A merged paste still waiting, a clipboard read still running, a placeholder:
-    none of them survives into the next draft."""
-    monkeypatch.setattr(tui_input, "_windows_console", lambda: True)
-    slow = SlowClipboard("late clipboard text")
-    monkeypatch.setattr(clipboard, "grab_text", slow)
-
-    with create_pipe_input() as keys:
-        ui = _ui(tmp_path, keys)
-        app, provider = make_full_app(tmp_path, [Turn(text="ok")], ui)
-        async with ui:
-            running = asyncio.create_task(app.run())
-            await eventually(lambda: ui.mode == "prompt")
-            keys.send_text("A" + "x" * 40 + "\x03")  # a burst, then Ctrl+C
-            await eventually(lambda: ui.input_buffer.text == "")
-            await asyncio.sleep(0.4)  # longer than the paste's hold
-            assert ui.input_buffer.text == ""
-            keys.send_text("B\x16")  # a slow Ctrl+V ...
-            await eventually(lambda: slow.calls == 1)
-            keys.send_text("\x03")  # ... and Ctrl+C before it answers
-            await eventually(lambda: ui.input_buffer.text == "")
-            slow.gate.set()
-            await asyncio.sleep(0.3)
-            assert ui.input_buffer.text == ""
-            # a placeholder typed by hand after Ctrl+C is only text
-            big = "\n".join(f"row {i}" for i in range(50))
-            keys.send_text("\x1b[200~" + big + "\x1b[201~")
-            await eventually(lambda: "[pasted" in ui.input_buffer.text)
-            label = ui.input_buffer.text
-            keys.send_text("\x03")
-            await eventually(lambda: ui.input_buffer.text == "")
-            keys.send_text(label + "\r")
-            await eventually(lambda: len(provider.requests) == 1)
-            assert provider.requests[0].messages[-1].content == label
-            await eventually(lambda: ui.mode == "prompt")
-            keys.send_text("/quit\r")
-            assert await asyncio.wait_for(running, 3) == 0
-
-
-@timed
-async def test_enter_waits_for_a_running_clipboard_read_and_two_ctrl_v_both_land(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    slow = SlowClipboard("[one]", "[two]")
-    monkeypatch.setattr(clipboard, "grab_text", slow)
-
-    with create_pipe_input() as keys:
-        ui = _ui(tmp_path, keys)
-        app, provider = make_full_app(tmp_path, [Turn(text="ok")], ui)
-        async with ui:
-            running = asyncio.create_task(app.run())
-            await eventually(lambda: ui.mode == "prompt")
-            keys.send_text("A\x16\x16C\r")  # A, two Ctrl+V, C, Enter
-            await eventually(lambda: slow.calls == 1)
-            await asyncio.sleep(0.3)
-            assert provider.requests == []  # the Enter is waiting for the clipboard
-            assert ui.input_buffer.text == "AC"
-            slow.gate.set()
-            await eventually(lambda: len(provider.requests) == 1)
-            # both texts, in order, where the keys were pressed
-            assert provider.requests[0].messages[-1].content == "A[one][two]C"
-            await eventually(lambda: ui.mode == "prompt")
-            keys.send_text("/quit\r")
-            assert await asyncio.wait_for(running, 3) == 0
-
-
-@timed
-async def test_a_pasted_label_of_an_earlier_paste_stays_as_pasted(tmp_path: Path) -> None:
-    with create_pipe_input() as keys:
-        ui = _ui(tmp_path, keys)
-        app, provider = make_full_app(tmp_path, [Turn(text="ok")], ui)
-        async with ui:
-            running = asyncio.create_task(app.run())
-            await eventually(lambda: ui.mode == "prompt")
-            first = "\n".join(f"first {i}" for i in range(30))
-            keys.send_text("\x1b[200~" + first + "\x1b[201~")
-            await eventually(lambda: "[pasted" in ui.input_buffer.text)
-            label = ui.input_buffer.text
-            second = "\n".join(f"second {i}" for i in range(1000)) + f"\nsee {label}"
-            keys.send_text("\x1b[200~" + second + "\x1b[201~")
-            await eventually(lambda: ui.input_buffer.text.count("[pasted") == 2)
-            keys.send_text("\r")
-            await eventually(lambda: len(provider.requests) == 1)
-            assert provider.requests[0].messages[-1].content == first + second
-            await eventually(lambda: ui.mode == "prompt")
-            keys.send_text("/quit\r")
-            assert await asyncio.wait_for(running, 3) == 0
-
-
-@timed
-async def test_an_empty_bracketed_paste_reads_the_clipboard_only_on_windows(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    slow = SlowClipboard("never read")
-    slow.gate.set()
-    monkeypatch.setattr(clipboard, "grab_text", slow)
-    monkeypatch.setattr("karox6.tui_keys._windows_terminal", lambda: False)
-
-    with create_pipe_input() as keys:
-        ui = _ui(tmp_path, keys)
-        app, _ = make_full_app(tmp_path, [], ui)
-        async with ui:
-            running = asyncio.create_task(app.run())
-            await eventually(lambda: ui.mode == "prompt")
-            keys.send_text("\x1b[200~\x1b[201~")
-            await asyncio.sleep(0.4)
-            assert slow.calls == 0
-            assert ui.input_buffer.text == ""
-            keys.send_text("/quit\r")
-            assert await asyncio.wait_for(running, 3) == 0
-
-
-def test_leaving_does_not_wait_for_a_clipboard_thread_that_is_blocked(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    gate = threading.Event()
-    seen: list[str] = []
-
-    def blocked() -> None:
-        seen.append("reading")
-        gate.wait(6)
-
-    monkeypatch.setattr(clipboard, "grab_text", blocked)
-
-    async def go() -> None:
-        with create_pipe_input() as keys:
-            ui = _ui(tmp_path, keys)
-            app, _ = make_full_app(tmp_path, [], ui)
-            async with ui:
-                running = asyncio.create_task(app.run())
-                await eventually(lambda: ui.mode == "prompt")
-                keys.send_text("\x16")
-                await eventually(lambda: bool(seen))
-                keys.send_text("\x04")  # Ctrl+D on an empty line leaves
-                assert await asyncio.wait_for(running, 3) == 0
-
-    started = time.monotonic()
-    try:
-        timed(go)()
-        assert time.monotonic() - started < 3.0  # asyncio.run did not wait for the thread
-    finally:
-        gate.set()
-
-
-def test_osc52_goes_out_from_the_event_loop_and_no_copy_loses_its_sequence(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    gate = threading.Event()
-
-    def fake_copy(text: str, *, emit_osc52: object = None) -> str:
-        if text == "slow":
-            gate.wait(5)
-        emit_osc52(clipboard.osc52(text))  # type: ignore[operator]
-        return "osc52"
-
-    monkeypatch.setattr(clipboard, "copy_text", fake_copy)
-    writers: list[int] = []
-
-    class ThreadedOutput(ScreenOutput):
-        def write_raw(self, data: str) -> None:
-            if data.startswith("\x1b]52"):
-                writers.append(threading.get_ident())
-            super().write_raw(data)
-
-    async def go() -> None:
-        out = ThreadedOutput()
-        with create_pipe_input() as keys:
-            ui = _ui(tmp_path, keys, out)
-            async with ui:
-                ui.copying.selection("slow")
-                await asyncio.sleep(0.05)
-                ui.copying.selection("fast")
-                await eventually(lambda: clipboard.osc52("fast") in out.text)
-                gate.set()
-                await eventually(lambda: clipboard.osc52("slow") in out.text)
-                assert set(writers) == {threading.get_ident()}
-
-    try:
-        timed(go)()
-    finally:
-        gate.set()
-
-
-# -- the mouse selection ---------------------------------------------------------------------
-
-
-def _drag(
-    t: TranscriptControl, start: tuple[int, int], end: tuple[int, int], width: int = 40
-) -> list[str]:
-    """Press at (row, character), drag, release: what the pane copies. The mouse names
-    the character it is over, a spot past the end of a row names the last one."""
-    got: list[str] = []
-    t.on_copy = got.append
-    t.create_content(width, 10)
-    t.mouse_handler(mouse(start[1], start[0], MouseEventType.MOUSE_DOWN, MouseButton.LEFT))
-    t.mouse_handler(mouse(end[1], end[0], MouseEventType.MOUSE_MOVE, MouseButton.LEFT))
-    t.mouse_handler(mouse(end[1], end[0], MouseEventType.MOUSE_UP, MouseButton.LEFT))
-    return got
-
-
-def test_a_drag_to_the_end_of_a_row_takes_the_last_character_wide_or_not() -> None:
-    t = TranscriptControl()
-    t.append("A界\nplain row\n")
-    assert _drag(t, (0, 0), (0, 1)) == ["A界"]  # 界 fills two cells, one character
-    assert _drag(t, (1, 0), (1, 11)) == ["plain row"]
-    assert _drag(t, (1, 0), (1, 4)) == ["plai"]  # inside a row the end is exclusive
-
-
-def test_a_selection_keeps_real_spaces_and_box_characters() -> None:
-    t = TranscriptControl()
-    t.append("a │ b ─ c  \nnext\n")
-    assert _drag(t, (0, 0), (1, 2)) == ["a │ b ─ c  \nne"]
-    t = TranscriptControl()
-    t.append("x  \n\n  y\n")
-    assert _drag(t, (0, 0), (2, 2)) == ["x  \n\n  y"]
-
-
-def test_copying_wrapped_rows_restores_the_whitespace_at_their_breaks() -> None:
-    t = TranscriptControl()
-    t.append("hello brave world\n")
-    assert _drag(t, (0, 0), (2, 99), width=10) == ["hello brave world"]
-
-    t = TranscriptControl()
-    t.append("- alpha beta\n")
-    assert _drag(t, (0, 0), (1, 99), width=10) == ["- alpha beta"]
-
-    t = TranscriptControl()
-    t.append("alpha  beta gamma\n")
-    assert _drag(t, (0, 0), (2, 99), width=8) == ["alpha  beta gamma"]
-
-
-def test_copying_a_wrapped_long_word_adds_no_invented_separator() -> None:
-    t = TranscriptControl()
-    t.append("/alpha/beta/gamma\n")
-    assert _drag(t, (0, 0), (2, 99), width=8) == ["/alpha/beta/gamma"]
-
-
-def test_only_what_the_chat_marked_as_decoration_is_left_out_of_a_copy() -> None:
-    paint = Palette(True)
-    paint.mark_frames = True
-    t = TranscriptControl()
-    t.append(paint.frame("│ ") + "quoted │ text\n" + paint.frame("─" * 5) + "\nbox │ ─ kept\n")
-    assert "\ue001" not in t.plain_text  # the marks are consumed, never shown
-    assert _drag(t, (0, 0), (2, 11)) == ["quoted │ text\n\nbox │ ─ kept"]
-    plain = Palette(True)  # a chat that does not run the full screen marks nothing
-    assert plain.frame("│ ") == plain("subtle", "│ ")
-
-
-def test_the_highlight_of_a_row_made_of_several_fragments_is_bounded() -> None:
-    sel = (0, 0, 0, 1)  # the first character only
-    line = [("red", "ab"), ("blue", "cdef")]
-    marked = mark_selection(line, 0, sel)
-    assert "".join(text for _, text in marked) == "abcdef"
-    assert [(s, t) for s, t in marked if "selected" in s] == [("red class:selected", "a")]
-    far = mark_selection(line, 0, (0, 5, 0, 6))  # the last character only
-    assert [t for s, t in far if "selected" in s] == ["f"]
-    assert "".join(text for _, text in far) == "abcdef"
-
-
-def test_a_selection_is_copied_as_it_was_when_the_drag_began_not_as_it_streams() -> None:
-    t = TranscriptControl()
-    t.create_content(40, 10)
-    t.text.set_live("**foo")  # the streaming line, before its closing marks arrive
-    t.create_content(40, 10)
-    row = len(t.text.rows)
-    got: list[str] = []
-    t.on_copy = got.append
-    t.mouse_handler(mouse(2, row, MouseEventType.MOUSE_DOWN, MouseButton.LEFT))
-    t.text.set_live("\x1b[1mfoo\x1b[0m")  # the line re-formats under the mouse: "**" is gone
-    t.create_content(40, 10)
-    t.mouse_handler(mouse(4, row, MouseEventType.MOUSE_MOVE, MouseButton.LEFT))
-    t.mouse_handler(mouse(4, row, MouseEventType.MOUSE_UP, MouseButton.LEFT))
-    assert got == ["foo"]
-
-
-def test_a_new_wrap_width_drops_a_selection_whose_rows_changed_meaning() -> None:
-    t = TranscriptControl()
-    t.append("some text here\n")
-    t.create_content(40, 10)
-    t.mouse_handler(mouse(0, 0, MouseEventType.MOUSE_DOWN, MouseButton.LEFT))
-    t.mouse_handler(mouse(5, 0, MouseEventType.MOUSE_MOVE, MouseButton.LEFT))
-    assert t.selection.plain() == "some "
-    t.create_content(10, 10)
-    assert t.selection.plain() == ""
-
-
-def test_a_real_mouse_drag_to_the_blank_right_of_a_wide_row_copies_all_of_it(
-    tmp_path: Path,
-) -> None:
-    """Through prompt_toolkit's own mouse handling, which names the last character for
-    any spot past the end of a row."""
-    copied: list[str] = []
-
-    async def go() -> None:
-        with create_pipe_input() as keys:
-            ui = FullScreenTui(
-                workspace=tmp_path / "ws",
-                home=tmp_path / "home",
-                input=keys,
-                output=ScreenOutput(),
-                complete_in_thread=False,
-                copy_to_clipboard=lambda text: copied.append(text) or "fake",
-            )
-            async with ui:
-                ui.write("A界\n")
-                await eventually(lambda: any("A界" in r for r in _rows(ui)))
-                row = next(i for i, r in enumerate(_rows(ui)) if "A界" in r)
-                y = row + 1  # terminal coordinates count from 1
-                keys.send_text(f"\x1b[<0;1;{y}M\x1b[<32;30;{y}M\x1b[<0;30;{y}m")
-                await eventually(lambda: bool(copied))
-
-    timed(go)()
-    assert copied == ["A界"]
-
-
-def _rows(ui: FullScreenTui) -> list[str]:
-    from fullscreen_kit import rendered_rows
-
-    return rendered_rows(ui)

@@ -38,36 +38,7 @@ def grep_py(
         path = base / rel
         if path.is_symlink() and not root.is_file():
             continue  # as rg does: a link may lead out of the folder that was asked for
-        try:
-            info = path.stat()
-            if not stat.S_ISREG(info.st_mode):
-                continue  # a named pipe would be waited for
-            large = info.st_size > _MAX_FILE_BYTES
-            if time.monotonic() > deadline:
-                unread.append(rel)
-                continue
-            data = b"" if large else path.read_bytes()
-        except OSError:
-            continue
-        lines: Iterable[str]
-        if large:
-            lines = _lines_of(path, deadline, rel, unread)
-        else:
-            if b"\0" in data[:8000]:
-                continue
-            text = data.decode("utf-8", "replace").replace("\r\n", "\n")
-            # Only "\n" ends a line, as in rg and read (splitlines also splits on \f, \x1c...).
-            lines = text.split("\n")
-            if any(len(line) > MATCH_LINE_CHARS for line in lines):
-                # Python's regex engine backtracks: ".*name" on a megabyte-long minified line
-                # is quadratic and would hang the tool. Long lines are searched in their
-                # first MATCH_LINE_CHARS characters only (rg, when installed, has no limit).
-                lines = [line[:MATCH_LINE_CHARS] for line in lines]
-                text = "\n".join(lines)
-            if not whole.search(text):
-                continue
-            if lines and lines[-1] == "":
-                lines.pop()
+        lines = _search_lines(path, deadline, rel, unread, whole)
         for number, line in enumerate(lines, 1):
             if match := regex.search(line):
                 shown = cut_line(line, match.start() + 1) if mode == "content" else ""
@@ -77,6 +48,40 @@ def grep_py(
                 if mode == "content" and len(hits) > _MAX_PY_HITS:
                     return hits, False, unread
     return hits, True, unread
+
+
+def _search_lines(
+    path: Path, deadline: float, rel: str, unread: list[str], whole: re.Pattern[str]
+) -> Iterable[str]:
+    try:
+        info = path.stat()
+        if not stat.S_ISREG(info.st_mode):
+            return ()  # a named pipe would be waited for
+        large = info.st_size > _MAX_FILE_BYTES
+        if time.monotonic() > deadline:
+            unread.append(rel)
+            return ()
+        data = b"" if large else path.read_bytes()
+    except OSError:
+        return ()
+    if large:
+        return _lines_of(path, deadline, rel, unread)
+    if b"\0" in data[:8000]:
+        return ()
+    text = data.decode("utf-8", "replace").replace("\r\n", "\n")
+    # Only "\n" ends a line, as in rg and read (splitlines also splits on \f, \x1c...).
+    lines = text.split("\n")
+    if any(len(line) > MATCH_LINE_CHARS for line in lines):
+        # Python's regex engine backtracks: ".*name" on a megabyte-long minified line
+        # is quadratic and would hang the tool. Long lines are searched in their
+        # first MATCH_LINE_CHARS characters only (rg, when installed, has no limit).
+        lines = [line[:MATCH_LINE_CHARS] for line in lines]
+        text = "\n".join(lines)
+    if not whole.search(text):
+        return ()
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
 
 
 def _lines_of(path: Path, deadline: float, rel: str, unread: list[str]) -> Iterator[str]:

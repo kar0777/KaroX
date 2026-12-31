@@ -45,7 +45,7 @@ def status_bar_fragments(snap: StatusSnapshot, glyph: dict[str, str], width: int
     cost = f"${snap.cost_usd:.2f}" if snap.cost_usd is not None else ""
     turn = f"{snap.turn_s:.1f}s" if snap.turn_s is not None else ""
 
-    def build(level: int, clip: int = 0) -> tuple[Fragments, Fragments]:
+    def model_and_project(level: int, clip: int) -> Fragments:
         left: Fragments = [("", " "), ("accent+bold", clip_cells(model, clip) if clip else model)]
         if level < 0 and (effort or snap.effort_default):
             left.append(("muted", f"{dot}effort {effort or snap.effort_default}"))
@@ -58,6 +58,10 @@ def status_bar_fragments(snap: StatusSnapshot, glyph: dict[str, str], width: int
             left.append(("muted", f"{dot}{shown}"))
         if snap.update and level < 5:
             left += [("muted", dot), ("warning", f"{glyph.get('up', '^')} {snap.update} /update")]
+        return left
+
+    def build(level: int, clip: int = 0) -> tuple[Fragments, Fragments]:
+        left = model_and_project(level, clip)
         right: Fragments = []
         if snap.context_window and level < 6:
             right.append(("muted", "ctx "))

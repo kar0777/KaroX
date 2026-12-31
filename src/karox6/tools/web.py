@@ -123,9 +123,6 @@ class BrowserTool:
     ) -> ToolResult:
         """One action on the page in ``tab``."""
         match action:
-            case "snapshot":
-                find, full = str(args.get("find") or ""), bool(args.get("full"))
-                return await self.view.page(tab, "", full_page=True, find=find, full=full)
             case "click" | "hover":
                 return await self.pointer.click(tab, args, ctx, hover=action == "hover")
             case "drag":
@@ -138,6 +135,20 @@ class BrowserTool:
                 option = str(args.get("text") or "")
                 blocked = await self.gates.payment(tab, option, f"choose {option!r}", ctx)
                 return blocked or await self.fields.select(tab, args)
+            case "js":
+                return await self._js(tab, args, ctx)
+            case "dialog":
+                return await self._answer(tab, args, ctx)
+            case "upload":
+                return await self.fields.upload(tab, args, ctx)
+        return await self._page_action(action, tab, args)
+
+    async def _page_action(self, action: str, tab: Tab, args: dict[str, Any]) -> ToolResult:
+        """Reading and navigating the page without an approval check."""
+        match action:
+            case "snapshot":
+                find, full = str(args.get("find") or ""), bool(args.get("full"))
+                return await self.view.page(tab, "", full_page=True, find=find, full=full)
             case "scroll":
                 return await self.pointer.scroll(tab, args)
             case "screenshot":
@@ -154,15 +165,9 @@ class BrowserTool:
                 return ToolResult(self.view.tab_list())
             case "tab" | "close_tab":
                 return await self._other_tab(action, args)
-            case "js":
-                return await self._js(tab, args, ctx)
             case "console":
                 self.view.console_seen[tab.target_id] = tab.console_total
                 return ToolResult("\n".join(tab.console) or "No errors or warnings on this page.")
-            case "dialog":
-                return await self._answer(tab, args, ctx)
-            case "upload":
-                return await self.fields.upload(tab, args, ctx)
         return failure(f"unknown action {action!r}; one of: {', '.join(ACTIONS)}")
 
     async def _with_refs(self, tab: Tab, args: dict[str, Any]) -> dict[str, Any] | ToolResult:

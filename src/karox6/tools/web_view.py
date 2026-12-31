@@ -65,6 +65,35 @@ def changed_lines(old: list[str], new: list[str]) -> list[str]:
     return out
 
 
+def _page_text(
+    tab: Tab, page: dict[str, Any], lines: list[str], header: str, find: str, *, whole_page: bool
+) -> tuple[str, str]:
+    """Remember this snapshot and omit the unchanged parts when possible."""
+    previous = tab.lines
+    tab.url = page["url"]
+    if not find:
+        tab.lines = lines
+    navigated = tab.navigated
+    tab.navigated = False
+    body: str
+    if find or whole_page or navigated or previous is None:
+        body = _whole(lines, page, find)
+    else:
+        diff = changed_lines(previous, lines)
+        whole = _whole(lines, page, find)
+        if not diff:
+            body = "No change on the page."
+        elif len("\n".join(diff)) > DIFF_SHARE * len(whole):
+            body = whole
+        else:
+            body = "Changed on the page (- gone, + new, ~ changed):\n" + "\n".join(diff)
+        if header == tab.header:
+            header = ""  # same page and title: said before
+    if header:
+        tab.header = header
+    return header, body
+
+
 class PageView:
     def __init__(self, web: BrowserTool) -> None:
         self.web = web
@@ -95,28 +124,7 @@ class PageView:
         if tab.frames and any("] frame " in line for line in lines):
             lines = await chrome.refs.with_frames(tab, lines, {**options, "find": None})
         header = _header(chrome, tab, page)
-        previous = tab.lines
-        tab.url = page["url"]
-        if not find:
-            tab.lines = lines
-        navigated = tab.navigated
-        tab.navigated = False
-        body: str
-        if find or full_page or full or navigated or previous is None:
-            body = _whole(lines, page, find)
-        else:
-            diff = changed_lines(previous, lines)
-            whole = _whole(lines, page, find)
-            if not diff:
-                body = "No change on the page."
-            elif len("\n".join(diff)) > DIFF_SHARE * len(whole):
-                body = whole
-            else:
-                body = "Changed on the page (- gone, + new, ~ changed):\n" + "\n".join(diff)
-            if header == tab.header:
-                header = ""  # same page and title: said before
-        if header:
-            tab.header = header
+        header, body = _page_text(tab, page, lines, header, find, whole_page=full_page or full)
         parts = [p for p in (said, header, body) if p]
         return ToolResult("\n".join(parts) + self.extras(tab))
 

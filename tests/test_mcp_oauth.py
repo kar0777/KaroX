@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
-from tests.test_mcp import TOKEN, make_manager
+from tests.mcp_kit import TOKEN, make_manager
 
 from karox6.mcp.oauth import OAuth
 from karox6.mcp.protocol import McpServer

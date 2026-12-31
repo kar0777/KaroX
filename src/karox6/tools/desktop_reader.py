@@ -98,14 +98,7 @@ class Reader:
             hits = [line for line in lines if wanted in line.casefold()]
             parts.append("\n".join(hits) if hits else f"(no line contains {find!r})")
             return "\n".join(parts)
-        changed = changed_lines(before, lines) if before and not whole else None
-        cap = FULL_CHARS if full else LOOK_CHARS
-        if changed is None or len("\n".join(changed)) > DIFF_SHARE * len("\n".join(lines)):
-            parts.append(clip(lines, cap) if lines else "(the window shows no controls)")
-        elif changed:
-            parts.append(clip(changed, cap))
-        else:
-            parts.append("No change in the window.")
+        parts.append(_window_changes(before, lines, whole, full))
         if stuck(target) and lines and lines[-1] not in parts[-1]:
             parts.append(lines[-1])  # a suspended app: repeat why nothing happens
         return "\n".join(parts)
@@ -123,3 +116,11 @@ class Reader:
                 break
             lines = again
         return header, lines
+
+
+def _window_changes(before: list[str], lines: list[str], whole: bool, full: bool) -> str:
+    changed = changed_lines(before, lines) if before and not whole else None
+    cap = FULL_CHARS if full else LOOK_CHARS
+    if changed is None or len("\n".join(changed)) > DIFF_SHARE * len("\n".join(lines)):
+        return clip(lines, cap) if lines else "(the window shows no controls)"
+    return clip(changed, cap) if changed else "No change in the window."

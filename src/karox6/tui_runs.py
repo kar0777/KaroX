@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass, field
 from typing import cast
 
 from prompt_toolkit.formatted_text import ANSI, StyleAndTextTuples
@@ -78,23 +79,17 @@ def _fill_runs(text: str) -> list[Run]:
     return out
 
 
-def _sgr_runs(text: str) -> list[Run]:
-    """``text`` (plain, or with SGR colour codes) as styled runs. The codes the chat itself
-    writes are read here directly (a run per colour change, not a fragment per character);
-    anything richer goes through prompt_toolkit's ANSI parser."""
-    if "\x1b" not in text:
-        return [("", text)] if text else []
-    out: list[Run] = []
-    color = ""
-    background = ""
-    flags: list[str] = []
-    pos = 0
-    for match in _SGR.finditer(text):
-        if match.start() > pos:
-            style = " ".join(x for x in (color, background, *flags) if x)
-            out.append((style, text[pos : match.start()]))
-        pos = match.end()
-        codes = [int(raw or 0) for raw in (match.group(1) or "0").split(";")]
+@dataclass(slots=True)
+class _SgrStyle:
+    color: str = ""
+    background: str = ""
+    flags: list[str] = field(default_factory=list)
+
+    def name(self) -> str:
+        return " ".join(x for x in (self.color, self.background, *self.flags) if x)
+
+    def apply(self, codes: list[int]) -> bool:
+        """False leaves the whole text to the full ANSI parser."""
         i = 0
         while i < len(codes):
             code = codes[i]
@@ -107,32 +102,57 @@ def _sgr_runs(text: str) -> list[Run]:
                     value = "#{:02x}{:02x}{:02x}".format(*codes[i + 2 : i + 5])
                     i += 5
                 else:
-                    return _merge(list(ANSI(text).__pt_formatted_text__()))
+                    return False
                 if code == 38:
-                    color = value
+                    self.color = value
                 else:
-                    background = f"bg:{value}"
+                    self.background = f"bg:{value}"
                 continue
-            if code == 0:
-                color, background, flags = "", "", []
-            elif code in _FG:
-                color = _FG[code]
-            elif code == 39:
-                color = ""
-            elif code == 49:
-                background = ""
-            elif code in _FLAGS:
-                if _FLAGS[code] not in flags:
-                    flags.append(_FLAGS[code])
-            elif code in _FLAG_OFF:
-                flags = [f for f in flags if f not in _FLAG_OFF[code]]
-            else:  # other backgrounds and rarer codes: the full parser knows them
-                return _merge(list(ANSI(text).__pt_formatted_text__()))
+            if not self._basic(code):
+                return False
             i += 1
+        return True
+
+    def _basic(self, code: int) -> bool:
+        if code == 0:
+            self.color, self.background = "", ""
+            self.flags.clear()
+        elif code in _FG:
+            self.color = _FG[code]
+        elif code == 39:
+            self.color = ""
+        elif code == 49:
+            self.background = ""
+        elif code in _FLAGS:
+            if _FLAGS[code] not in self.flags:
+                self.flags.append(_FLAGS[code])
+        elif code in _FLAG_OFF:
+            self.flags = [f for f in self.flags if f not in _FLAG_OFF[code]]
+        else:  # other backgrounds and rarer codes: the full parser knows them
+            return False
+        return True
+
+
+def _sgr_runs(text: str) -> list[Run]:
+    """``text`` (plain, or with SGR colour codes) as styled runs. The codes the chat itself
+    writes are read here directly (a run per colour change, not a fragment per character);
+    anything richer goes through prompt_toolkit's ANSI parser."""
+    if "\x1b" not in text:
+        return [("", text)] if text else []
+    out: list[Run] = []
+    style = _SgrStyle()
+    pos = 0
+    for match in _SGR.finditer(text):
+        if match.start() > pos:
+            out.append((style.name(), text[pos : match.start()]))
+        pos = match.end()
+        codes = [int(raw or 0) for raw in (match.group(1) or "0").split(";")]
+        if not style.apply(codes):
+            return _merge(list(ANSI(text).__pt_formatted_text__()))
     if "\x1b" in text[pos:]:  # some other escape sequence
         return _merge(list(ANSI(text).__pt_formatted_text__()))
     if pos < len(text):
-        out.append((" ".join(x for x in (color, background, *flags) if x), text[pos:]))
+        out.append((style.name(), text[pos:]))
     return out
 
 

@@ -93,29 +93,36 @@ def sse_error_status(code: Any, kind: Any) -> int:
 def http_error(status: int, text: str, headers: Any) -> ProviderError:
     snippet = " ".join(text.split())[:500]
     retry_after = retry_after_seconds(headers, text)
-    code: ErrorCode
-    lowered = snippet.lower()
+    code = _error_code(status, snippet.lower(), text, retry_after)
+    return ProviderError(code, snippet or f"HTTP {status}", status=status, retry_after=retry_after)
+
+
+def _error_code(status: int, lowered: str, text: str, retry_after: float | None) -> ErrorCode:
     # A gateway may wrap the reason deep in its own text. (Only the clear words are looked
     # for there: a server may also echo the request, which can speak of anything.)
     deep = " ".join(text[:5_000].lower().split())
     too_long = _TOO_LONG_RX.search(deep) is not None or any(hint in deep for hint in _TOO_LONG)
     if status in (402, 429) and any(hint in lowered for hint in _QUOTA_HINTS):
         short = retry_after is not None and retry_after <= QUOTA_SHORT_WAIT_S
-        code = "rate_limit" if status == 429 and short else "quota"
-    elif status == 429:
-        code = "rate_limit"
-    elif status in (401, 403):
-        code = "auth"
-    elif status in (408, 504):
-        code = "timeout"
-    elif status >= 500 and (too_long or any(hint in lowered for hint in _OVERFLOW_HINTS)):
+        return "rate_limit" if status == 429 and short else "quota"
+    if status == 429:
+        return "rate_limit"
+    if status in (401, 403):
+        return "auth"
+    if status in (408, 504):
+        return "timeout"
+    return _context_or_server_error(status, lowered, too_long)
+
+
+def _context_or_server_error(status: int, lowered: str, too_long: bool) -> ErrorCode:
+    if status >= 500:
         # Gateways wrap an upstream context overflow in a 500/502; retrying the same
         # oversized request cannot succeed.
-        code = "context_window"
-    elif status >= 500 or status == 409:
-        code = "server"
-    elif too_long or any(hint in lowered for hint in _CONTEXT_HINTS):
-        code = "context_window"
-    else:
-        code = "bad_request"
-    return ProviderError(code, snippet or f"HTTP {status}", status=status, retry_after=retry_after)
+        if too_long or any(hint in lowered for hint in _OVERFLOW_HINTS):
+            return "context_window"
+        return "server"
+    if status == 409:
+        return "server"
+    if too_long or any(hint in lowered for hint in _CONTEXT_HINTS):
+        return "context_window"
+    return "bad_request"

@@ -165,6 +165,9 @@ class RunManager:
             tick = run.tick
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(tick.wait(), timeout=wait_s)
+        return self._status_page(run, since, detail)
+
+    def _status_page(self, run: Run, since: int, detail: str) -> dict[str, Any]:
         events = run.events[max(since - run.dropped, 0) :]
         items: list[tuple[int, Any]]  # (event index, what the client gets for it)
         if detail == "brief":

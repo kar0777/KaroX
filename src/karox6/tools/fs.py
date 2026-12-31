@@ -136,20 +136,8 @@ def _read_file(
         return ToolResult(f"Error: cannot read {shown}: {exc}", is_error=True), 0
     codec = utf16(data)
     if codec is None and is_binary(data):
-        kind = IMAGE_TYPES.get(path.suffix.lower())
-        if kind is not None and len(data) <= IMAGE_MAX_BYTES:
-            # A picture: shown to a model that takes pictures, right after this result.
-            note = f"{shown} is a picture ({kind}, {len(data)} bytes); it follows this result."
-            return ToolResult(note, images=[path]), 0
-        return (
-            ToolResult(f"Error: {shown} is a binary file ({len(data)} bytes).", is_error=True),
-            0,
-        )
-    page = None if codec else code_page(data)
-    content = data[2:].decode(codec) if codec else data.decode(page) if page else decode(data)
-    lines = content.replace("\r\n", "\n").split("\n")
-    if lines and lines[-1] == "":
-        lines.pop()
+        return _binary_result(path, shown, data), 0
+    lines, page = _text_lines(data, codec)
     total = len(lines)
     offset = max(offset, 1)
     limit = max(limit, 1)
@@ -162,6 +150,31 @@ def _read_file(
         )
     ctx.files.observe(path, info)  # from here on the model sees the file as it is
     ctx.files.record_read(path)
+    return _numbered_lines(shown, lines, page, offset, limit, max_bytes=max_bytes)
+
+
+def _binary_result(path: Path, shown: str, data: bytes) -> ToolResult:
+    kind = IMAGE_TYPES.get(path.suffix.lower())
+    if kind is not None and len(data) <= IMAGE_MAX_BYTES:
+        # A picture: shown to a model that takes pictures, right after this result.
+        note = f"{shown} is a picture ({kind}, {len(data)} bytes); it follows this result."
+        return ToolResult(note, images=[path])
+    return ToolResult(f"Error: {shown} is a binary file ({len(data)} bytes).", is_error=True)
+
+
+def _text_lines(data: bytes, codec: str | None) -> tuple[list[str], str | None]:
+    page = None if codec else code_page(data)
+    content = data[2:].decode(codec) if codec else data.decode(page) if page else decode(data)
+    lines = content.replace("\r\n", "\n").split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines, page
+
+
+def _numbered_lines(
+    shown: str, lines: list[str], page: str | None, offset: int, limit: int, *, max_bytes: int
+) -> tuple[ToolResult, int]:
+    total = len(lines)
     out: list[str] = []
     size = 0
     last = offset - 1

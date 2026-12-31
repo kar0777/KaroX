@@ -83,30 +83,9 @@ class BroadRuns:
             return None
         if self.checked is not None and self.checked == _state(ctx):
             return None
-        python = found.python
-        if "/" in python.split()[-1]:
-            place = places[-1 if found.entered is None else found.entered]
-            if not (place / python.split()[-1]).is_file():
-                return None  # `source .venv/bin/activate` that failed, then another interpreter
-            if place != cwd:
-                python = (place / python).as_posix()
-        targets: list[str] = []
-        for target in found.targets:
-            many = re.search(r"[*?\[]", target) and "::" not in target
-            names = sorted(glob.glob(target, root_dir=cwd)) if many else [target]
-            there = many or (cwd / target.partition("::")[0]).exists()
-            if not names or len(names) > 100 or "**" in target or not there:
-                return None
-            targets += [n.replace("\\", "/") for n in names]
-        if not targets and not found.listed:
-            targets = [d for d in ("tests", "test") if (cwd / d).is_dir()] or ["."]
-        args: dict[str, object] = {"related_tests": targets}
-        if found.options:
-            args["pytest_args"] = found.options
-        if python != "python":
-            args["python"] = python
-        if cwd.resolve() != ctx.workspace.resolve():
-            args["workdir"] = cwd.as_posix()
+        args = _check_args(found, places, ctx)
+        if args is None:
+            return None
         if not self._first(found.key):
             return None
         listed = " (add the test files your command would have listed)" if found.listed else ""
@@ -132,6 +111,42 @@ class BroadRuns:
                 return False
             self.answered.add(key)
             return True
+
+
+def _check_args(found: Broad, places: list[Path], ctx: ToolContext) -> dict[str, object] | None:
+    cwd = places[-1]
+    python = found.python
+    if "/" in python.split()[-1]:
+        place = places[-1 if found.entered is None else found.entered]
+        if not (place / python.split()[-1]).is_file():
+            return None  # `source .venv/bin/activate` that failed, then another interpreter
+        if place != cwd:
+            python = (place / python).as_posix()
+    targets = _targets(found, cwd)
+    if targets is None:
+        return None
+    args: dict[str, object] = {"related_tests": targets}
+    if found.options:
+        args["pytest_args"] = found.options
+    if python != "python":
+        args["python"] = python
+    if cwd.resolve() != ctx.workspace.resolve():
+        args["workdir"] = cwd.as_posix()
+    return args
+
+
+def _targets(found: Broad, cwd: Path) -> list[str] | None:
+    targets: list[str] = []
+    for target in found.targets:
+        many = re.search(r"[*?\[]", target) and "::" not in target
+        names = sorted(glob.glob(target, root_dir=cwd)) if many else [target]
+        there = many or (cwd / target.partition("::")[0]).exists()
+        if not names or len(names) > 100 or "**" in target or not there:
+            return None
+        targets += [n.replace("\\", "/") for n in names]
+    if not targets and not found.listed:
+        targets = [d for d in ("tests", "test") if (cwd / d).is_dir()] or ["."]
+    return targets
 
 
 def _changed_code(ctx: ToolContext) -> bool:

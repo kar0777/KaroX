@@ -40,70 +40,87 @@ def statements(command: str) -> list[tuple[int, int, str]]:
     one, up to the first loop, condition or function: what those run is not known here."""
     out: list[tuple[int, int, str]] = []
     waiting: list[tuple[str, bool]] = []  # here-documents whose text begins on the next line
-    start, before, quote, depth, i = 0, "", "", 0, 0
-    size = len(command)
-    while i <= size:
+    start, before, depth, i = 0, "", 0, 0
+    while i <= len(command):
         char = command[i : i + 1]
-        if quote:
-            if char == "\\" and quote == '"':
-                i += 1
-            elif char == quote:
-                quote = ""
-            i += 1
+        if char in ('"', "'", "`"):
+            i = _after_quote(command, i)
+            if i > len(command):
+                return []
             continue
-        operator = ""
-        if char == "\\":
-            i += 2
-            continue
-        if char and char in "\"'`":
-            quote = char
-        elif char == "#" and (i == 0 or command[i - 1] in " \t\n;"):
-            while i < size and command[i] != "\n":
-                i += 1
-            continue
-        elif char == "(":
+        if char == "(":
             depth += 1
         elif char == ")":
             depth -= 1
-        elif command[i : i + 3] == "<<<":
-            i += 3
-            continue
-        elif match := re.compile(r"<<(-?)\s*(['\"]?)([\w.-]+)\2").match(command, i):
-            waiting.append((match[3], bool(match[1])))
-            i = match.end()
-            continue
-        elif char == "\n" and waiting:
-            for name, tabs in waiting:
-                while i < size:
-                    line_end = command.find("\n", i + 1)
-                    line_end = size if line_end < 0 else line_end
-                    line = command[i + 1 : line_end]
-                    i = line_end
-                    if (line.lstrip("\t") if tabs else line) == name:
-                        break
-            waiting = []
+        if char == "\n" and waiting:
+            i = _after_documents(command, i, waiting)
+            waiting.clear()
             operator = "\n"
-        elif depth == 0:
-            if command[i : i + 2] in ("&&", "||"):
-                operator = command[i : i + 2]
-            elif char in ("", ";", "\n"):
-                operator = char or "end"
-            elif char == "&" and command[i - 1 : i] != ">" and command[i : i + 2] != "&>":
-                operator = char
-        if operator:
-            text = command[start:i]
-            if re.match(
-                r"\s*(?:(?:for|while|until|if|case|select|function)\b|\{|[\w-]+\s*\(\))", text
-            ):
-                return out
-            if text.strip():
-                out.append((start, i, before))
-                before = operator
-            i += len(operator) if operator in ("&&", "||") else 1
-            start = i
+        elif (end := _skip_shell_text(command, i, waiting)) is not None:
+            i = end
             continue
-        i += 1
-    return [] if quote or depth else out
+        else:
+            operator = _operator(command, i) if depth == 0 else ""
+            if not operator:
+                i += 1
+                continue
+        text = command[start:i]
+        if re.match(r"\s*(?:(?:for|while|until|if|case|select|function)\b|\{|[\w-]+\s*\(\))", text):
+            return out
+        if text.strip():
+            out.append((start, i, before))
+            before = operator
+        i += len(operator) if operator in ("&&", "||") else 1
+        start = i
+    return [] if depth else out
+
+
+def _after_quote(command: str, i: int) -> int:
+    quote = command[i]
+    i += 1
+    while i < len(command) and command[i] != quote:
+        i += 2 if command[i] == "\\" and quote == '"' else 1
+    return i + 1
+
+
+def _skip_shell_text(command: str, i: int, waiting: list[tuple[str, bool]]) -> int | None:
+    char = command[i : i + 1]
+    if char == "\\":
+        return i + 2
+    if char == "#" and (i == 0 or command[i - 1] in " \t\n;"):
+        end = command.find("\n", i)
+        return len(command) if end < 0 else end
+    if command.startswith("<<<", i):
+        return i + 3
+    if match := re.compile(r"<<(-?)\s*(['\"]?)([\w.-]+)\2").match(command, i):
+        waiting.append((match[3], bool(match[1])))
+        return match.end()
+    return None
+
+
+def _after_documents(command: str, i: int, waiting: list[tuple[str, bool]]) -> int:
+    size = len(command)
+    for name, tabs in waiting:
+        while i < size:
+            line_end = command.find("\n", i + 1)
+            line_end = size if line_end < 0 else line_end
+            line = command[i + 1 : line_end]
+            i = line_end
+            if (line.lstrip("\t") if tabs else line) == name:
+                break
+    return i
+
+
+def _operator(command: str, i: int) -> str:
+    pair = command[i : i + 2]
+    char = pair[:1]
+    if pair in ("&&", "||"):
+        return pair
+    if char in ("", ";", "\n"):
+        return char or "end"
+    if char == "&" and command[i - 1 : i] != ">" and pair != "&>":
+        return char
+    return ""
 
 
 def pieces(command: str) -> list[tuple[str, bool]]:

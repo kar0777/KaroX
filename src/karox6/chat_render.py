@@ -15,7 +15,7 @@ from karox6.tui_markdown import Markdown
 from karox6.tui_text import clip_cells, open_fence, plain_text, thousands
 
 if TYPE_CHECKING:
-    from karox6.core.messages import ToolCall
+    from karox6.core.messages import Message, ToolCall
     from karox6.tui import ChatApp
 
 _EXIT_LINE = re.compile(r"^\[exit code:\s*-?\d+")
@@ -56,6 +56,15 @@ def _edit_diff_stats(name: str, arguments: str) -> tuple[int, int] | None:
     return None
 
 
+def _replayed_tool(m: Message, made: ToolCall | None) -> ev.ToolFinished:
+    name = made.name if made is not None else (m.name or "tool")
+    # The exit code is not stored with the message: its marker line tells it,
+    # so a failed command shows as failed again.
+    codes = _EXIT_CODE.findall(m.content)
+    meta = {"exit_code": int(codes[-1])} if codes else {}
+    return ev.ToolFinished(m.tool_call_id or "", name, m.is_error, m.content, -1, meta=meta)
+
+
 class Renderer:
     def __init__(
         self,
@@ -79,42 +88,14 @@ class Renderer:
     def show(self, event: ev.Event) -> None:
         chat = self.chat
         p, g = chat.paint, chat.glyph
-        if isinstance(event, ev.TextDelta):
-            self._open("text")
-            chat.work.phase = "Model responding"
-            self.streamed_text = True
-            text = plain_text(event.text)
-            done = self._md.feed(text)
-            if done:
-                chat.write(done)
-                self._stream_newline = done.endswith("\n")
-            if self.live is not None:
-                self.live(self._md.partial())
-            return
-        if isinstance(event, ev.ReasoningDelta):
-            chat.work.phase = "Model thinking"
-            if chat.show_reasoning:
-                self._open("reasoning")
-                text = plain_text(event.text)
-                chat.write(p("muted+italic", text))
-                if text:
-                    self._stream_newline = text.endswith("\n")
-            return
-        if isinstance(event, ev.AssistantMessage):
-            if event.text and not self.streamed_text:
-                self._open("text")
-                text = self._md.feed(plain_text(event.text).rstrip() + "\n") + self._md.flush()
-                chat.write(text)
-                self._stream_newline = text.endswith("\n")
-            self.streamed_text = False
-            self.end_stream()
+        if isinstance(event, ev.TextDelta | ev.ReasoningDelta | ev.AssistantMessage):
+            self._show_reply(event)
             return
         if isinstance(event, ev.UsageUpdate | ev.RunStarted):
             self._last_retry = ""  # a reply came (or a new turn): a new refusal is news
             self._flagged = event.flagged if isinstance(event, ev.UsageUpdate) else ""
-        if isinstance(
-            event, ev.UsageUpdate | ev.RunStarted | ev.ApprovalRequested | ev.ApprovalResolved
-        ):
+            return
+        if isinstance(event, ev.ApprovalRequested | ev.ApprovalResolved):
             return
         self.end_stream()
         if isinstance(event, ev.ToolStarted):
@@ -152,19 +133,54 @@ class Renderer:
                 chat.write(p("accent", f"  {g['arrow']} ") + p("muted", hint) + "\n")
             self._error_shown = True
         elif isinstance(event, ev.RunFinished):
-            chat.work.phase = "Finishing"
-            chat._last_turn_s = event.elapsed_s
-            chat.write(self._footer(event) + "\n")
-            if event.status == "completed" and (self._flagged or open_fence(event.final_text)):
-                chat.write(
-                    chat.paint(
-                        "muted",
-                        "  the answer may have been cut off by the provider; "
-                        'say "continue" to get the rest',
-                    )
-                    + "\n"
+            self._run_finished(event)
+
+    def _show_reply(self, event: ev.TextDelta | ev.ReasoningDelta | ev.AssistantMessage) -> None:
+        chat = self.chat
+        paint = chat.paint
+        if isinstance(event, ev.TextDelta):
+            self._open("text")
+            chat.work.phase = "Model responding"
+            self.streamed_text = True
+            text = plain_text(event.text)
+            done = self._md.feed(text)
+            if done:
+                chat.write(done)
+                self._stream_newline = done.endswith("\n")
+            if self.live is not None:
+                self.live(self._md.partial())
+        elif isinstance(event, ev.ReasoningDelta):
+            chat.work.phase = "Model thinking"
+            if chat.show_reasoning:
+                self._open("reasoning")
+                text = plain_text(event.text)
+                chat.write(paint("muted+italic", text))
+                if text:
+                    self._stream_newline = text.endswith("\n")
+        else:
+            if event.text and not self.streamed_text:
+                self._open("text")
+                text = self._md.feed(plain_text(event.text).rstrip() + "\n") + self._md.flush()
+                chat.write(text)
+                self._stream_newline = text.endswith("\n")
+            self.streamed_text = False
+            self.end_stream()
+
+    def _run_finished(self, event: ev.RunFinished) -> None:
+        chat = self.chat
+        chat.work.phase = "Finishing"
+        chat._last_turn_s = event.elapsed_s
+        chat.write(self._footer(event) + "\n")
+        if event.status == "completed" and (self._flagged or open_fence(event.final_text)):
+            chat.write(
+                chat.paint(
+                    "muted",
+                    "  the answer may have been cut off by the provider; "
+                    'say "continue" to get the rest',
                 )
-            self._error_shown = False
+                + "\n"
+            )
+        self._error_shown = False
 
     def _tool_finished(self, event: ev.ToolFinished) -> None:
         chat = self.chat
@@ -174,67 +190,14 @@ class Renderer:
         start = chat.work.active_tools.pop(event.call_id, None)
         chat.work.phase = "Model thinking"
         self.had_tools = True
-        p, g = chat.paint, chat.glyph
-        name = " ".join(plain_text(event.name).split())[:80]
-        target = plain_text(brief(start.arguments)) if start is not None else ""
-        pad = "    " if "/" in name else ""  # a subagent's call
-        failed = is_tool_failure(event)
-        bullet = p("error" if failed else "success", g["tool"])
-        # The tool line steps back (muted name and target): the model's own words stay
-        # the brightest text on screen; the bullet keeps the success / failure colour.
-        head = f"{pad}{bullet} {p('muted+bold', name)}" + (
-            f" {p('muted', target)}" if target else ""
-        )
-        mark = p("error", g["fail"]) if failed else p("success", g["ok"])
-        stats = (
-            _edit_diff_stats(event.name, start.arguments)
-            if start is not None and not failed
-            else None
-        )
-        if stats is None:
-            summary = plain_text(outcome(event)).replace(" · ", g["dot"])
-            detail = p("error" if failed else "muted", summary)
-        else:
-            detail = self.diff_stats(*stats)
-        # A replayed call (duration -1) took no time now: no duration shown.
-        took = (
-            p("muted", f"{g['dot']}{event.duration_ms / 1000:.1f}s")
-            if event.duration_ms >= 0
-            else ""
-        )
-        line = f"{head}  {mark}" + (f" {detail}" if detail else "") + f"{took}\n"
-        short = [line]
-        full = [line]
-        if start is not None and not failed:
-            # What the edit changed, right under its line (the whole change: /diff).
-            colors = {"-": "error+del_bg", "+": "success+add_bg", "…": "muted"}
-            # Tinted lines run to the edge, as a diff viewer draws them: "erase to the end
-            # of the line" paints the rest in the current background.
-            tinted = bool(p.enabled and p.theme.sgr("add_bg"))
-
-            def row(kind: str, text: str) -> str:
-                fill = "\x1b[K" if tinted and kind != "…" else ""
-                return f"{pad}  {p(colors[kind], text + fill)}\n"
-
-            short += [row(*r) for r in diff_preview(event.name, start.arguments, event.meta)]
-            full += [row(*r) for r in diff_preview(event.name, start.arguments, event.meta, 400)]
+        block = _ToolBlock(self, event, start)
         output = self._tool_output_lines(event)
-        if output and len(full) == 1:
-            shown = output[-200:]
-            lead = f"{pad}  {p('subtle', g['result'])}"
-            rest = f"{pad}    "
-            if len(output) > len(shown):
-                full.append(lead + p("muted", f"… {len(output) - len(shown)} earlier lines") + "\n")
-                lead = rest
-            for n, text in enumerate(shown):
-                full.append((lead if n == 0 else rest) + p("muted", text) + "\n")
-            if self.write_block is not None:
-                count = f"{len(output)} line{'s' if len(output) != 1 else ''}"
-                short.append(f"{pad}  " + p("subtle", f"… {count} (ctrl+o to expand)") + "\n")
-        if self.write_block is not None and full != short:
-            self.write_block("".join(short), "".join(full))
+        if output and len(block.full) == 1:
+            block.add_output(output)
+        if self.write_block is not None and block.full != block.short:
+            self.write_block("".join(block.short), "".join(block.full))
         else:
-            chat.write("".join(short))
+            chat.write("".join(block.short))
 
     def _tool_output_lines(self, event: ev.ToolFinished) -> list[str]:
         """The output worth expanding under a tool's line: a command's output, or the
@@ -262,11 +225,8 @@ class Renderer:
         usage = event.run_usage or event.usage
         files = event.files_changed if event.run_files is None else event.run_files
         g = chat.glyph
-        parts = [
-            f"{event.steps} steps",
-            f"{event.elapsed_s:.0f}s",
-            f"{thousands(usage.get('input_tokens', 0))} in / {thousands(usage.get('output_tokens', 0))} out",
-        ]
+        sent, received = (thousands(usage.get(k, 0)) for k in ("input_tokens", "output_tokens"))
+        parts = [f"{event.steps} steps", f"{event.elapsed_s:.0f}s", f"{sent} in / {received} out"]
         cost = event.run_cost_usd if event.run_usage else event.cost_usd
         if cost is not None:
             parts.append(f"${cost:.4f}")
@@ -325,17 +285,21 @@ class Renderer:
         start = asked[-turns] if len(asked) > turns else 0
         if start:
             chat.write(p("muted", f"… {start} earlier messages not shown") + "\n")
+
+        def show_user(m: Message) -> None:
+            if m.meta.get("kind") in (None, "compaction"):
+                lines = plain_text(m.content).split("\n")
+                if m.meta.get("kind"):
+                    lines = ["(summary of the earlier conversation)"]
+                self.end_stream()
+                head = p("accent+bold", g["prompt"]) + p("user", lines[0])
+                rest = [p("muted", g["more"]) + p("user", line) for line in lines[1:]]
+                chat.write("\n".join([head, *rest]) + "\n")
+
         calls: dict[str, ToolCall] = {}
         for m in messages[start:]:
             if m.role == "user":
-                if m.meta.get("kind") in (None, "compaction"):
-                    lines = plain_text(m.content).split("\n")
-                    if m.meta.get("kind"):
-                        lines = ["(summary of the earlier conversation)"]
-                    self.end_stream()
-                    head = p("accent+bold", g["prompt"]) + p("user", lines[0])
-                    rest = [p("muted", g["more"]) + p("user", line) for line in lines[1:]]
-                    chat.write("\n".join([head, *rest]) + "\n")
+                show_user(m)
             elif m.role == "assistant":
                 if m.content.strip():
                     self.show(ev.AssistantMessage(step=0, text=m.content))
@@ -343,16 +307,79 @@ class Renderer:
                     calls[call.id] = call
                     self.show(ev.ToolStarted(call.id, call.name, call.arguments))
             elif m.role == "tool":
-                made = calls.pop(m.tool_call_id or "", None)
-                name = made.name if made is not None else (m.name or "tool")
-                # The exit code is not stored with the message: its marker line tells it,
-                # so a failed command shows as failed again.
-                codes = _EXIT_CODE.findall(m.content)
-                meta = {"exit_code": int(codes[-1])} if codes else {}
-                finished = ev.ToolFinished(
-                    m.tool_call_id or "", name, m.is_error, m.content, -1, meta=meta
-                )
-                self.show(finished)
+                self.show(_replayed_tool(m, calls.pop(m.tool_call_id or "", None)))
         self.end_stream()
         chat.work.active_tools.clear()  # calls the history has no result for
         self.had_tools = False
+
+
+class _ToolBlock:
+    """The collapsed and expanded versions of one tool result."""
+
+    def __init__(
+        self, view: Renderer, event: ev.ToolFinished, start: ev.ToolStarted | None
+    ) -> None:
+        self.view = view
+        self.paint, self.glyph = view.chat.paint, view.chat.glyph
+        p, g = self.paint, self.glyph
+        name = " ".join(plain_text(event.name).split())[:80]
+        target = plain_text(brief(start.arguments)) if start is not None else ""
+        self.pad = "    " if "/" in name else ""  # a subagent's call
+        failed = is_tool_failure(event)
+        preview = None if failed else start
+
+        bullet = p("error" if failed else "success", g["tool"])
+        # The tool line steps back (muted name and target): the model's own words stay
+        # the brightest text on screen; the bullet keeps the success / failure colour.
+        head = f"{self.pad}{bullet} {p('muted+bold', name)}" + (
+            f" {p('muted', target)}" if target else ""
+        )
+        mark = p("error", g["fail"]) if failed else p("success", g["ok"])
+        stats = _edit_diff_stats(event.name, preview.arguments) if preview is not None else None
+        if stats is None:
+            summary = plain_text(outcome(event)).replace(" · ", g["dot"])
+            detail = p("error" if failed else "muted", summary)
+        else:
+            detail = view.diff_stats(*stats)
+        # A replayed call (duration -1) took no time now: no duration shown.
+        took = (
+            p("muted", f"{g['dot']}{event.duration_ms / 1000:.1f}s")
+            if event.duration_ms >= 0
+            else ""
+        )
+        line = f"{head}  {mark}" + (f" {detail}" if detail else "") + f"{took}\n"
+        self.short, self.full = [line], [line]
+        if preview is not None:
+            self._add_diff(event, preview)
+
+    def _add_diff(self, event: ev.ToolFinished, start: ev.ToolStarted) -> None:
+        p = self.paint
+        # What the edit changed, right under its line (the whole change: /diff).
+        colors = {"-": "error+del_bg", "+": "success+add_bg", "…": "muted"}
+        # Tinted lines run to the edge, as a diff viewer draws them: "erase to the end
+        # of the line" paints the rest in the current background.
+        tinted = bool(p.enabled and p.theme.sgr("add_bg"))
+
+        def row(kind: str, text: str) -> str:
+            fill = "\x1b[K" if tinted and kind != "…" else ""
+            return f"{self.pad}  {p(colors[kind], text + fill)}\n"
+
+        args = event.name, start.arguments, event.meta
+        self.short += [row(*r) for r in diff_preview(*args)]
+        self.full += [row(*r) for r in diff_preview(*args, 400)]
+
+    def add_output(self, output: list[str]) -> None:
+        p, g = self.paint, self.glyph
+        shown = output[-200:]
+        lead = f"{self.pad}  {p('subtle', g['result'])}"
+        rest = f"{self.pad}    "
+        if len(output) > len(shown):
+            self.full.append(
+                lead + p("muted", f"… {len(output) - len(shown)} earlier lines") + "\n"
+            )
+            lead = rest
+        for n, text in enumerate(shown):
+            self.full.append((lead if n == 0 else rest) + p("muted", text) + "\n")
+        if self.view.write_block is not None:
+            count = f"{len(output)} line{'s' if len(output) != 1 else ''}"
+            self.short.append(f"{self.pad}  " + p("subtle", f"… {count} (ctrl+o to expand)") + "\n")
