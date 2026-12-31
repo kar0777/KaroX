@@ -1,6 +1,6 @@
-"""A model on this computer gets ready while the first message is typed: the server loads it
-and it reads KaroX's instructions, which its cache keeps. Without a graphics card that is
-half a minute the first answer does not have to wait for."""
+"""A model on this computer gets ready while the user types: it is loaded and reads KaroX's
+instructions, later the conversation so far, and its cache keeps what it read. Without a
+graphics card that is half a minute and more the answer does not have to wait for."""
 
 from __future__ import annotations
 
@@ -18,6 +18,12 @@ if TYPE_CHECKING:
     from karox6.tui import ChatApp
 
 
+# Models such as Qwen 3.5 keep their state only at a few points of a prompt: 4 tokens before
+# its end and, in Ollama, 1,024 before that. One of them has to be where the next message
+# begins, or a little before.
+FILLER = " ." * 1000
+
+
 class ReadAhead:
     def __init__(self, chat: ChatApp) -> None:
         self.chat = chat
@@ -26,7 +32,8 @@ class ReadAhead:
         self._over = False
 
     def start(self) -> None:
-        if is_local(self.chat.effort_base_url):
+        if is_local(self.chat.effort_base_url) and (self._task is None or self._task.done()):
+            self._over, self._reading = False, None
             self._task = asyncio.create_task(self._run())
 
     async def _run(self) -> None:
@@ -45,18 +52,18 @@ class ReadAhead:
             await self._reading
 
     async def _read(self, provider: Provider, request: ModelRequest) -> None:
-        """Without a user message: models such as Qwen 3.5 keep their state only at a few
-        points of the prompt, one of them four tokens before its end. There it is where the
-        first message will begin; behind a message of any length it is useless."""
+        """A new conversation ends where the first message will begin. A longer one needs a
+        message at its end: with it, most templates leave out the thinking before it."""
         request = replace(request, max_output_tokens=1)
-        try:
-            await provider.complete(request)
-        except ProviderError:  # a chat template that insists on a user message
-            stand_in = [*request.messages, Message("user", ".")]
-            await provider.complete(replace(request, messages=stand_in))
+        if not request.messages:
+            with contextlib.suppress(ProviderError):  # a template that insists on a message
+                await provider.complete(request)
+                return
+        stand_in = [*request.messages, Message("user", FILLER)]
+        await provider.complete(replace(request, messages=stand_in))
 
     def stop(self) -> None:
-        """The first message is here. What was read so far stays in the server's cache; a
+        """The message is here. What was read so far stays in the server's cache; a
         model that is still being loaded is not stopped, the message needs it as well."""
         self._over = True
         if self._reading is not None:

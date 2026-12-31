@@ -271,7 +271,9 @@ class ChatApp:
         if self.adopt_model is not None:
             raise NoModelYet  # before the progress display starts
         phase = "Preparing session" if self._initialize is not None else "Model thinking"
-        return await self.work.run_turn(lambda: self._consume(text, label), phase)
+        status = await self.work.run_turn(lambda: self._consume(text, label), phase)
+        self.ahead.start()
+        return status
 
     # -- background work ------------------------------------------------------------
 

@@ -132,6 +132,10 @@ KaroX asks for 32,768, or for 16,384 or 8,192 when that would push the model off
 card or does not fit the memory. A larger `num_ctx` of your own model is kept, and
 `--context-window 65536` asks for more. Nothing has to be set up in Ollama.
 
+**No waiting while you type.** A model on this computer is loaded when the chat opens and reads
+KaroX's instructions, and later the conversation so far, while you type. MCP servers start at
+once then as well, not with the first message.
+
 The other servers set the window when they start. KaroX reads it and says what to change when
 it is too small to work in; 32,768 is a good size (LM Studio: *Context Length* of the loaded
 model; llama.cpp: `-c 32768`; vLLM: `--max-model-len`).

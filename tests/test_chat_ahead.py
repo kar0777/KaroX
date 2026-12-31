@@ -6,6 +6,7 @@ import pytest
 from tests.scripted import ScriptedProvider, Turn
 from tests.tui_kit import FakeTerm, make_app
 
+from karox6.chat_ahead import FILLER
 from karox6.core.config import SessionConfig
 from karox6.providers.base import ProviderError
 
@@ -15,9 +16,9 @@ LOCAL = "http://127.0.0.1:11434/v1"
 class LocalModel(ScriptedProvider):
     def __init__(self, turns, reads=0.0, picky=False):
         super().__init__(turns)
-        self.picky = picky
+        self.picky, self.aheads = picky, []
         self.reads, self.log, self.expected = reads, [], True
-        self.last = "." if picky else "read"
+        self.last = "all" if picky else "read"
 
     async def load(self, model):
         self.log.append(f"load {model}")
@@ -25,16 +26,17 @@ class LocalModel(ScriptedProvider):
 
     async def complete(self, request, on_delta=None):
         text = request.messages[-1].content if request.messages else "read"
+        text = "all" if text == FILLER else text
         self.log.append(text)
         if text == "read" and self.picky:
             raise ProviderError("invalid_request", "No user query found in messages.")
-        if text in ("read", "."):
+        if text in ("read", "all"):
             try:
                 await asyncio.sleep(self.reads)
             except asyncio.CancelledError:
                 self.log.append("stopped")
                 raise
-            self.ahead = request
+            self.aheads.append(request)
             return None
         return await ScriptedProvider.complete(self, request, on_delta)
 
@@ -44,7 +46,7 @@ class SlowTyper(FakeTerm):
 
     async def read_line(self, prompt):
         for _ in range(500 if self.model.expected else 5):
-            if self.model.log[-1:] == [self.model.last]:
+            if self.model.log[-1:] in (["all"], [self.model.last]):
                 break
             await asyncio.sleep(0.02)
         return await super().read_line(prompt)
@@ -71,10 +73,11 @@ def chat(tmp_path, provider, url=LOCAL, lines=("hello", "/quit")):
 def test_the_instructions_are_read_before_the_first_message(tmp_path):
     model = LocalModel([Turn(text="hi")])
     app, opened = chat(tmp_path, model)
-    assert model.log == ["load test", "read", "hello"]
+    assert model.log[:3] == ["load test", "read", "hello"]
     first = model.requests[0]
-    assert (model.ahead.system, model.ahead.tools) == (first.system, first.tools)
-    assert model.ahead.max_output_tokens == 1
+    ahead = model.aheads[0]
+    assert (ahead.system, ahead.tools) == (first.system, first.tools)
+    assert ahead.max_output_tokens == 1
     assert [m.content for m in app.session.messages] == ["hello", "hi"]  # no trace of it
     assert opened == [1]
 
@@ -82,7 +85,7 @@ def test_the_instructions_are_read_before_the_first_message(tmp_path):
 def test_the_first_message_does_not_wait_for_it(tmp_path):
     model = LocalModel([Turn(text="hi")], reads=60)
     app, _ = chat(tmp_path, model)
-    assert model.log == ["load test", "read", "stopped", "hello"]
+    assert model.log[:4] == ["load test", "read", "stopped", "hello"]
     assert app.session.messages[-1].content == "hi"
 
 
@@ -102,4 +105,12 @@ def test_leaving_the_chat_ends_it(tmp_path):
 def test_a_server_that_insists_on_a_user_message_gets_one(tmp_path):
     model = LocalModel([Turn(text="hi")], picky=True)
     chat(tmp_path, model)
-    assert model.log == ["load test", "read", ".", "hello"]
+    assert model.log == ["load test", "read", "all", "hello", "load test", "all"]
+
+
+def test_between_messages_the_conversation_is_read(tmp_path):
+    model = LocalModel([Turn(text="hi"), Turn(text="bye")])
+    app, _ = chat(tmp_path, model, lines=("hello", "more", "/quit"))
+    assert model.log[:6] == ["load test", "read", "hello", "load test", "all", "more"]
+    assert [m.content for m in model.aheads[1].messages] == ["hello", "hi", FILLER]
+    assert [m.content for m in app.session.messages] == ["hello", "hi", "more", "bye"]
