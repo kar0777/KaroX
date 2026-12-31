@@ -32,23 +32,34 @@ class ReadAhead:
         self._over = False
 
     def start(self) -> None:
-        if is_local(self.chat.effort_base_url) and (self._task is None or self._task.done()):
+        """Read what the next message will begin with: at the start, after a finished turn,
+        after a change of the model or the conversation."""
+        self._drop()
+        chat = self.chat
+        url = getattr(chat.provider, "base_url", None) or chat.effort_base_url
+        if is_local(url):
             self._over, self._reading = False, None
             self._task = asyncio.create_task(self._run())
+
+    def _drop(self) -> None:
+        self.stop()
+        if self._task is not None:
+            self._task.cancel()  # also a model that is still being loaded: another is wanted
 
     async def _run(self) -> None:
         # What goes wrong here goes wrong with the first message too, and is said there.
         with contextlib.suppress(Exception):
             await self.chat._ensure_session()
             session = self.chat.session
-            load = getattr(session.provider, "load", None)
+            provider = session.provider
+            load = getattr(provider, "load", None)
             if load is None:
                 return
             request = session.requests.build()
             await load(request.model)
             if self._over:
                 return
-            self._reading = asyncio.create_task(self._read(session.provider, request))
+            self._reading = asyncio.create_task(self._read(provider, request))
             await self._reading
 
     async def _read(self, provider: Provider, request: ModelRequest) -> None:
@@ -70,8 +81,7 @@ class ReadAhead:
             self._reading.cancel()
 
     async def close(self) -> None:
-        self.stop()
+        self._drop()
         if self._task is not None:
-            self._task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._task

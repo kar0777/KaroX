@@ -128,6 +128,7 @@ class ModelChoice:
         with contextlib.suppress(Exception):
             await old.aclose()
         self._check_effort()
+        chat.ahead.start()
         chat.write(f"now using {model}\n")
 
     async def provider_command(self, arg: str) -> None:
@@ -307,5 +308,6 @@ class ModelChoice:
             chat.config.model = chosen
             chat.session.forget_model_state(provider_changed=False)
             self._check_effort()
+            chat.ahead.start()
         chat.write(f"model: {chat.config.model}\n")
         chat.write(chat.paint("dim", f"  {chat.session.model().describe()}") + "\n")

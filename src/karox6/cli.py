@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -137,9 +138,15 @@ def _local(argv: list[str], settings: dict[str, Any]) -> tuple[list[str], dict[s
         return None
     server, model = chosen
     values = {"provider": "openai-chat", "base_url": server.base_url, "model": model}
+    # Its own key name, which holds none: the unnamed key belongs to another server.
+    values["saved_key"] = f"local-{server.key}"
+    if not any(a.startswith("--api-key-env") for a in rest):
+        for name in ("KAROX_API_KEY", str(settings.get("api_key_env") or "")):
+            os.environ.pop(name, None)  # not for this server, nor for the agent's commands
+        settings = {**settings, "api_key_env": ""}
     if not saved_providers() and not settings.get("model"):  # the first start: `karox` from now on
         save_provider(server.key, values)
-    kept = {k: v for k, v in settings.items() if k not in PROVIDER_KEYS}
+    kept = {k: v for k, v in settings.items() if k not in PROVIDER_KEYS or k == "api_key_env"}
     return (rest if rest[:1] in (["run"], ["chat"]) else ["chat", *rest]), {**kept, **values}
 
 

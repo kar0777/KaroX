@@ -114,3 +114,26 @@ def test_between_messages_the_conversation_is_read(tmp_path):
     assert model.log[:6] == ["load test", "read", "hello", "load test", "all", "more"]
     assert [m.content for m in model.aheads[1].messages] == ["hello", "hi", FILLER]
     assert [m.content for m in app.session.messages] == ["hello", "hi", "more", "bye"]
+
+
+def test_a_stopped_turn_is_not_read_again_and_a_new_model_is(tmp_path):
+    model = LocalModel([])
+    app, _ = make_app(tmp_path, [], SlowTyper(()), effort_base_url=LOCAL)
+    app.provider = app.session.provider = model
+
+    async def talk():
+        async def stopped(action, phase):
+            return "cancelled"
+
+        app.work.run_turn = stopped
+        await app.turn("hello")
+        await asyncio.sleep(0.05)
+        assert model.log == []
+        app.models.switch("other")
+        await asyncio.sleep(0.05)
+        app.sessions.start_new()
+        await asyncio.sleep(0.05)
+        await app.close()
+
+    asyncio.run(talk())
+    assert model.log == ["load other", "read", "load other", "read"]

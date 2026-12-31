@@ -62,7 +62,10 @@ class _Handler(BaseHTTPRequestHandler):
             body = json.loads(raw or b"{}")
         except ValueError:
             body = {}
-        reply, number = model._next(body)
+        if body.get("max_tokens") == 1:  # a local model is read ahead (chat_ahead)
+            reply, number = Reply(text="."), 0
+        else:
+            reply, number = model._next(body)
         try:
             if reply.first_byte_delay:
                 time.sleep(reply.first_byte_delay)

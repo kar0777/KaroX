@@ -2,12 +2,14 @@
 
 import asyncio
 import json
+from dataclasses import replace
 
 import httpx
 import pytest
 
 from karox6.core.config import SessionConfig
 from karox6.core.messages import Message, ToolCall
+from karox6.effort import parse_effort
 from karox6.providers import is_local, make_provider
 from karox6.providers.base import ModelRequest, ProviderError, ToolSpec
 from karox6.providers.local import LocalProvider
@@ -193,17 +195,23 @@ def test_other_servers_say_their_window(pages, window):
 
 
 def test_which_servers_are_local():
-    named = ("http://gpu-box.example.org:11434/v1", "http://nas.local/v1")
+    named = ("http://gpu-box:11434/v1", "http://nas.local/v1")
     for url in (URL, "http://localhost:1234/v1", "http://192.168.1.5:8000/v1", *named):
         assert is_local(url)
     for url in (None, "", "https://api.openai.com/v1", "https://8.8.8.8/v1", "http://x:port"):
         assert not is_local(url)
+    # An Ollama somewhere else: its window matters, but nothing goes to it unasked.
+    away = "http://gpu.example.org:11434/v1"
+    assert isinstance(make_provider("openai-chat", base_url=away, api_key=None), LocalProvider)
+    assert not is_local(away)
 
 
 def test_a_small_window_is_used_and_not_thrown_away():
     assert SessionConfig("m").compaction_threshold(32_768) == 20_480  # was 8,000
     assert SessionConfig("m").compaction_threshold(16_384) == 10_240
     assert SessionConfig("m").compaction_threshold(200_000) == 152_000  # as before
+    long_replies = SessionConfig("m", max_output_tokens=32_000)
+    assert long_replies.compaction_threshold(64_000) + 32_000 < 64_000
 
 
 def test_read_gives_a_small_window_less_at_once(ctx):
@@ -212,3 +220,83 @@ def test_read_gives_a_small_window_less_at_once(ctx):
     result = asyncio.run(ReadTool().run({"file_path": "big.txt"}, ctx))
     assert 9_000 < len(result.content) < 10_400
     assert "to continue" in result.content
+
+
+def plain(model):
+    return ModelRequest(model=model, system="", messages=[Message("user", "hi")])
+
+
+def test_a_model_that_fails_leaves_the_one_before_it_working():
+    server = Ollama()
+    provider, _ = ask(server)
+
+    def broken(request):
+        if b'"nope"' in request.content:
+            return httpx.Response(404, json={"error": "model 'nope' not found"})
+        return server(request)
+
+    provider._client = httpx.AsyncClient(transport=httpx.MockTransport(broken))
+
+    async def both():
+        with pytest.raises(ProviderError, match="not found"):
+            await provider.complete(plain("nope"))
+        await provider.complete(plain("m"))
+
+    asyncio.run(both())
+    assert len(server.chats) == 2  # in its own protocol again
+
+
+def test_a_server_too_busy_to_say_what_it_is_is_asked_again():
+    server, busy = Ollama(), [True]
+
+    def answer(request):
+        if busy and request.url.path == "/api/version":
+            busy.pop()
+            raise httpx.ReadTimeout("busy")
+        if request.url.path.startswith("/api") and request.url.path != "/api/v0/models":
+            return server(request)
+        return plain_server({})(request)
+
+    provider, _ = ask(answer)
+    assert (provider.window, server.chats) == (None, [])
+    asyncio.run(provider.complete(plain("m")))
+    assert (provider.window, len(server.chats)) == (32_768, 1)
+
+
+def test_the_key_goes_with_every_request_and_own_fields_get_through():
+    server, keys = Ollama(), set()
+
+    def gateway(request):
+        keys.add(request.headers.get("Authorization"))
+        return server(request)
+
+    provider = make_provider("openai-chat", base_url=URL, api_key="k")
+    provider._client = httpx.AsyncClient(transport=httpx.MockTransport(gateway))
+    extra = {"think": False, "options": {"top_k": 5}, "store": True}
+    request = replace(plain("m"), extra_body=extra)
+    asyncio.run(provider.complete(request))
+    assert keys == {"Bearer k"}
+    sent = server.chats[0]
+    assert (sent["think"], sent["options"]["top_k"], "store" in sent) == (False, 5, False)
+
+
+def test_a_finished_reply_survives_a_broken_connection():
+    server = Ollama()
+
+    class Broken(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            for line in server.reply:
+                yield json.dumps(line).encode() + b"\n"
+            raise httpx.ReadError("reset")
+
+    def answer(request):
+        if request.url.path == "/api/chat":
+            return httpx.Response(200, stream=Broken())
+        return server(request)
+
+    assert ask(answer)[1].message.content == "Hello"
+
+
+def test_effort_none_turns_the_thinking_off():
+    assert parse_effort("none", "openai-chat", "qwen3.5:4b", None, URL) == "none"
+    assert parse_effort("none", "openai-chat", "some-model", None, "https://x.example/v1") is None

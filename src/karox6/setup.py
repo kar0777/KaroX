@@ -135,7 +135,8 @@ async def _on_offer(saved: dict[str, Any], find: Finder | None) -> list[Preset]:
         if server.models and server.base_url not in urls:
             shown = ", ".join(server.models[:2]) + (", ..." if len(server.models) > 2 else "")
             label = f"{server.name} on this computer: {shown} (free, no key)"
-            out.append(Preset(label, server.key, "openai-chat", server.base_url, "", keyless=True))
+            name = _free_name(server.key, server.base_url)
+            out.append(Preset(label, name, "openai-chat", server.base_url, "", keyless=True))
     return out
 
 

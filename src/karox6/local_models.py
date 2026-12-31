@@ -13,6 +13,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from karox6.providers import OLLAMA_PORT
@@ -121,7 +122,7 @@ def pull(server: LocalServer, model: str, write: Callable[[str], None]) -> None:
     import httpx
 
     url = server.base_url.removesuffix("/v1") + "/api/pull"
-    shown = -1
+    shown, done = -1, False
     try:
         with httpx.stream(
             "POST", url, json={"model": model}, timeout=None, trust_env=False
@@ -130,12 +131,15 @@ def pull(server: LocalServer, model: str, write: Callable[[str], None]) -> None:
                 step: dict[str, Any] = json.loads(line)
                 if step.get("error"):
                     raise ValueError(step["error"])
+                done = step.get("status") == "success"
                 percent = 100 * (step.get("completed") or 0) // (step.get("total") or 1)
                 if step.get("total") and percent != shown:
                     shown = percent
                     write(f"\r  {percent:3d}% of {step['total'] / GB:.1f} GB ")
     except httpx.HTTPError as exc:
         raise OSError(f"the connection to Ollama broke ({type(exc).__name__})") from exc
+    if not done:
+        raise OSError("Ollama stopped before the whole model was here")
     write("\r  downloaded.          \n")
 
 
@@ -149,7 +153,9 @@ def memory_bytes() -> int:
 
 
 def _card_memory() -> int:
-    tool = shutil.which("nvidia-smi")
+    # On Windows a search would begin in the project's own folder.
+    system = Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32" / "nvidia-smi.exe"
+    tool = str(system) if sys.platform == "win32" else shutil.which("nvidia-smi")
     if tool is None:
         return 0
     query = [tool, "--query-gpu=memory.total", "--format=csv,noheader,nounits"]

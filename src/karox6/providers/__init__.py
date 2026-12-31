@@ -11,21 +11,24 @@ KINDS = ("openai-chat", "openai-responses", "anthropic", "gemini")
 
 
 def is_local(base_url: str | None) -> bool:
-    """A model server on this computer or in the same network."""
+    """A model server on this computer or in the same network: no proxy stands before it, and
+    what KaroX asks early costs nothing."""
     import ipaddress
     from urllib.parse import urlsplit
 
     try:
         parts = urlsplit(base_url or "")
-        host, port = (parts.hostname or "").lower(), parts.port
+        host, _port = (parts.hostname or "").lower(), parts.port
     except ValueError:
         return False
-    if port == OLLAMA_PORT or host in ("localhost", "host.docker.internal"):
-        return True
     try:
         return ipaddress.ip_address(host).is_private
     except ValueError:
-        return host.endswith(".local")
+        return bool(host) and ("." not in host or host.endswith((".local", ".docker.internal")))
+
+
+def _maybe_ollama(base_url: str | None) -> bool:
+    return f":{OLLAMA_PORT}" in (base_url or "")
 
 
 def make_provider(
@@ -39,7 +42,7 @@ def make_provider(
     window: int | None = None,
 ) -> Provider:
     extra: dict[str, Any] = {"headers": dict(headers or {})}
-    if kind == "openai-chat" and is_local(base_url):
+    if kind == "openai-chat" and (is_local(base_url) or _maybe_ollama(base_url)):
         from karox6.providers.local import LocalProvider
 
         return LocalProvider(

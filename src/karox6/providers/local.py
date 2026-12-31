@@ -8,9 +8,9 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from karox6.providers import ollama
+from karox6.providers import is_local, ollama
 from karox6.providers.base import (
     DeltaCallback,
     ModelRequest,
@@ -23,6 +23,9 @@ from karox6.providers.base import (
 from karox6.providers.openai_chat import OpenAIChatProvider
 from karox6.providers.openai_errors import http_error
 from karox6.providers.openai_stream import Accumulator
+
+if TYPE_CHECKING:
+    import httpx
 
 ASK_TIMEOUT_S = 5.0
 TIGHT = 12_000  # below this a file or two fill the window
@@ -38,7 +41,7 @@ class LocalProvider(OpenAIChatProvider):
     _ollama: ollama.OllamaModel | None = field(default=None, repr=False)
 
     def _proxied(self) -> bool:
-        return not self.base_url.startswith("http://")
+        return not (self.base_url.startswith("http://") and is_local(self.base_url))
 
     async def _attempt(
         self, request: ModelRequest, on_delta: DeltaCallback | None = None
@@ -60,23 +63,43 @@ class LocalProvider(OpenAIChatProvider):
         import httpx
 
         async with self._loading:
+            http = self._http()
+            http.headers.update(self.headers)
+            if self.api_key:  # a server behind a gateway, or llama.cpp with --api-key
+                http.headers["Authorization"] = f"Bearer {self.api_key}"
             if self._asked == model:
                 return
+            self._asked = None  # until all of it worked
             try:
-                await self._ask(model)
+                sure = await self._ask(model)
             except httpx.TransportError as exc:
                 raise network_error(exc) from exc
-            self._asked = model
+            self._asked = model if sure else None
 
-    async def _ask(self, model: str) -> None:
-        """Which server this is and how large a window it gives ``model``."""
+    async def _ask(self, model: str) -> bool:
+        """Which server this is and how large a window it gives ``model``; False when it was
+        too busy to say, to ask again with the next request."""
+        import httpx
+
         root = self.base_url.rstrip("/").removesuffix("/v1")
-        self._ollama = None
-        if "version" in await self._get(root + "/api/version"):
+        self._ollama, sure = None, True
+        try:
+            reply = await self._http().get(root + "/api/version", timeout=ASK_TIMEOUT_S)
+            is_ollama = "version" in _page(reply)
+        except httpx.ConnectError:
+            raise
+        except httpx.TransportError:
+            is_ollama = sure = False
+        if is_ollama:
             self._ollama = await ollama.prepare(self._http(), root, model, self.wanted)
             self.window = self._ollama.window
         else:
             self.window = await self._window(root, model)
+        self._advise(model)
+        return sure
+
+    def _advise(self, model: str) -> None:
+        self.tip = ""
         if self.window and self.window < TIGHT:
             self.tip = f"{model} has a window of only {self.window:,} tokens here. " + (
                 "There is no memory for more: a smaller model will work better."
@@ -101,22 +124,20 @@ class LocalProvider(OpenAIChatProvider):
         """What the server says there; nothing when it has no such page."""
         import httpx
 
-        headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
         try:
-            reply = await self._http().get(url, headers=headers, timeout=ASK_TIMEOUT_S)
-            data = reply.json() if reply.status_code == 200 else {}
-        except (httpx.HTTPError, ValueError):
+            return _page(await self._http().get(url, timeout=ASK_TIMEOUT_S))
+        except httpx.HTTPError:
             return {}
-        return data if isinstance(data, dict) else {}
 
     async def _native(
         self, request: ModelRequest, served: ollama.OllamaModel, on_delta: DeltaCallback | None
     ) -> ModelResponse:
         body = self.build_body(request)
         native = ollama.native_body(body, served)
+        native.update({k: v for k, v in request.extra_body.items() if k in ollama.OWN_FIELDS})
         acc = Accumulator()
         async with self._http().stream(
-            "POST", served.root + "/api/chat", **json_post(native, dict(self.headers))
+            "POST", served.root + "/api/chat", **json_post(native, {})
         ) as reply:
             if reply.status_code >= 400:
                 await reply.aread()
@@ -124,9 +145,19 @@ class LocalProvider(OpenAIChatProvider):
             async for line in stream_lines(reply, self.stream_idle_s, lambda: acc.flowing):
                 if line.strip():
                     acc.feed_chunk(ollama.as_chunk(json.loads(line), len(acc.calls)), on_delta)
+                if acc.finish_reason is not None:
+                    break  # all of it is here, whatever becomes of the connection
         if acc.finish_reason is None:
             raise ProviderError("transport", "stream ended before the response finished")
         return self._finished(acc, body, request)
+
+
+def _page(reply: httpx.Response) -> dict[str, Any]:
+    try:
+        data = reply.json() if reply.status_code == 200 else {}
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def _rows(value: Any) -> list[dict[str, Any]]:

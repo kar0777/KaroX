@@ -17,6 +17,7 @@ if TYPE_CHECKING:
 
 WINDOW = 32_768  # room for the instructions, a few files and the reply
 SMALLER = (16_384, 8_192)  # when the larger one does not fit on the card or in memory
+OWN_FIELDS = ("think", "format", "keep_alive")  # of /api/chat, for --extra-body
 KEEP_ALIVE = "15m"  # a long test run must not cost loading the model again
 
 

@@ -295,7 +295,8 @@ class ChatStart:
         args.saved_key = choice.name
         if choice.key_env:
             args.api_key_env = choice.key_env
-        elif choice.key:  # what was just typed, not a variable set for another server
+        elif choice.key or _local_url(choice.base_url):
+            # What was just typed, or none: not a variable set for another server.
             args.api_key_env = None
         elif self.stashed_key is not None and args.api_key_env:
             os.environ[args.api_key_env] = self.stashed_key  # _provider() takes it out again

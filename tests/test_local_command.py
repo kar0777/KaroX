@@ -2,12 +2,14 @@
 
 import asyncio
 import json
+import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from karox6 import cli, local_models
+from karox6 import cli, cli_session, local_models
+from karox6.credentials import save_key
 from karox6.local_models import LocalServer, choose, find_servers, pull, suggestion
 from karox6.providers import make_provider
 from karox6.settings import load_settings, saved_providers
@@ -102,7 +104,8 @@ def server():
         def do_POST(self):
             wanted = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["model"]
             steps = [{"status": "pulling"}, {"total": 200, "completed": 100}]
-            steps.append({"error": "no such model"} if wanted == "nope" else {"status": "success"})
+            ends = {"nope": {"error": "no such model"}, "half": {"status": "pulling"}}
+            steps.append(ends.get(wanted, {"status": "success"}))
             self._send("".join(json.dumps(s) + "\n" for s in steps).encode())
 
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), Pages)
@@ -120,6 +123,8 @@ def test_a_running_server_is_found_and_a_model_is_downloaded(server, monkeypatch
     assert " 50%" in said[0]
     with pytest.raises(ValueError, match="no such model"):
         pull(found[0], "nope", said.append)
+    with pytest.raises(OSError, match="stopped before"):
+        pull(found[0], "half", said.append)
     for url, proxied in ((found[0].base_url, False), ("https://api.example.com/v1", True)):
         client = make_provider("openai-chat", base_url=url, api_key=None)._http()
         assert client.trust_env is proxied
@@ -147,11 +152,14 @@ def test_the_key_of_the_usual_provider_does_not_go_to_the_local_server(monkeypat
     monkeypatch.setenv("KAROX_HOME", str(home))
     lines = 'model = "gpt"\nbase_url = "https://api.openai.com/v1"\nsaved_key = "openai"\n'
     (home / "config.toml").write_text(lines + 'api_key_env = "SECRET"\n')
+    save_key(home, "sk-unnamed")
+    monkeypatch.setenv("SECRET", "sk-secret")
+    monkeypatch.setenv("KAROX_API_KEY", "sk-karox")
     chosen = (LocalServer("Ollama", OLLAMA, ("m",)), "m")
     monkeypatch.setattr(local_models, "choose", lambda *a: chosen)
     seen = []
     monkeypatch.setattr(cli, "chat", lambda args, parser: seen.append(args) or 0)
     assert cli.main(["local"]) == 0
-    assert seen[0].api_key_env != "SECRET"
-    assert not getattr(seen[0], "saved_key", None)
+    assert cli_session.provider(seen[0]).api_key is None
+    assert not {"SECRET", "KAROX_API_KEY"} & set(os.environ)  # nor do the agent's commands see it
     assert load_settings()["model"] == "gpt"  # the user's default stays
