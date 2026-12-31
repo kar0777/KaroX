@@ -33,7 +33,7 @@ from karox6.browser.cdp import CDP, CDPError
 from karox6.browser.ws import ConnectionClosed
 from karox6.lifetime import Job, join_karox_job
 from karox6.tools.base import ToolContext, ToolResult
-from karox6.tools.proc import kill_tree
+from karox6.tools.proc import kill_tree, see_through
 
 TIME_LIMIT_S = 90.0
 LOAD_LIMIT_S = 40.0  # a page that has not loaded by then is shown as it is
@@ -549,7 +549,7 @@ async def _run(
             await asyncio.wait_for(asyncio.shield(reader), 5.0)
         return proc.returncode, tail.text()
     finally:
-        await _settle(_stop(proc, job, reader))
+        await see_through(_stop(proc, job, reader))
 
 
 async def _driven(
@@ -580,19 +580,6 @@ async def _driven(
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError, Exception):
                 await task
-
-
-async def _settle(cleanup: Any) -> None:
-    """Run ``cleanup`` to the end even when the caller is cancelled (again) meanwhile."""
-    task = asyncio.ensure_future(cleanup)
-    interrupted = False
-    while not task.done():
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError:
-            interrupted = True
-    if interrupted:
-        raise asyncio.CancelledError
 
 
 async def _stop(

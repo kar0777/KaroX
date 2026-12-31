@@ -1248,7 +1248,9 @@ class _TextRenderer:
             sys.stdout.flush()
             self._open_text = False
         if kind == "tool_started":
-            sys.stderr.write(f"> {data['name']} {_brief(data['arguments'])}\n")
+            from karox6.core.digest import brief
+
+            sys.stderr.write(f"> {data['name']} {brief(data['arguments'], 160)}\n")
         elif kind == "tool_finished":
             from karox6.core.digest import outcome
             from karox6.core.events import ToolFinished
@@ -1268,21 +1270,3 @@ class _TextRenderer:
                 f"{cost_text}; session {data['session_id']}\n"
             )
         sys.stderr.flush()
-
-
-def _brief(arguments: str, limit: int = 160) -> str:
-    try:
-        value = json.loads(arguments)
-    except json.JSONDecodeError:
-        value = arguments
-    if isinstance(value, dict):
-        for key in ("command", "file_path", "pattern", "job_id"):
-            if key in value:
-                text = str(value[key])
-                break
-        else:
-            text = json.dumps(value, ensure_ascii=False)
-    else:
-        text = str(value)
-    text = " ".join(text.split())
-    return text if len(text) <= limit else text[: limit - 3] + "..."

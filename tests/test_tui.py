@@ -162,10 +162,10 @@ def test_the_model_list_is_asked_again_with_a_new_key(tmp_path, monkeypatch):
     monkeypatch.setattr(catalog, "fetch", fetch)
     app, _ = make_app(tmp_path, [], FakeTerm())
     app.provider = provider = SimpleNamespace(base_url="http://server/v1", api_key="bad")
-    assert asyncio.run(app._provider_models()) is None
-    assert asyncio.run(app._provider_models()) is None
+    assert asyncio.run(app.models.provider_models()) is None
+    assert asyncio.run(app.models.provider_models()) is None
     provider.api_key = "good"
-    assert asyncio.run(app._provider_models()) == ["m1"]
+    assert asyncio.run(app.models.provider_models()) == ["m1"]
     assert asked == ["bad", "good"]
 
 
@@ -875,7 +875,7 @@ def test_switching_provider_moves_the_bridge_agent_with_its_key(tmp_path):
         bridge_env={"KAROX_BRIDGE_API_KEY": "sk-a"},
     )
     assert asyncio.run(app.run()) == 0
-    asyncio.run(app._use("anthropic", "https://b.test", "claude-x", "sk-b", "b"))
+    asyncio.run(app.models.use("anthropic", "https://b.test", "claude-x", "sk-b", "b"))
     assert app.bridge_agent_args == [
         "--provider",
         "anthropic",
@@ -887,10 +887,10 @@ def test_switching_provider_moves_the_bridge_agent_with_its_key(tmp_path):
         "KAROX_BRIDGE_API_KEY",
     ]
     assert app.bridge_env == {"KAROX_BRIDGE_API_KEY": "sk-b"}
-    asyncio.run(app._use("openai-chat", "http://local.test/v1", "q", None, "local"))
+    asyncio.run(app.models.use("openai-chat", "http://local.test/v1", "q", None, "local"))
     assert "--api-key-env" not in app.bridge_agent_args
     assert app.bridge_env == {}  # no key goes to a server that was given none
-    app._switch_model("q2")
+    app.models.switch("q2")
     assert app.bridge_agent_args[3] == "q2"
 
 
@@ -990,13 +990,13 @@ def test_only_the_agent_bridge_gets_the_models_key(tmp_path):
     async def ready():
         return True
 
-    app._bridge_instance = Bridge()
-    app._tailscale_ready = ready
+    app.bridge.instance = Bridge()
+    app.bridge.ready = ready
 
     async def both():
-        await app._bridge("")  # direct: ChatGPT's model runs the tools
+        await app.bridge.command("")  # direct: ChatGPT's model runs the tools
         await asyncio.gather(*app._job_tasks)  # it starts beside the chat
-        await app._bridge("agent")
+        await app.bridge.command("agent")
         await asyncio.gather(*app._job_tasks)
 
     asyncio.run(both())

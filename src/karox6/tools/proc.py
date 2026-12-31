@@ -146,6 +146,19 @@ def own_group() -> dict[str, Any]:
     return {"start_new_session": True}
 
 
+async def see_through(cleanup: Any) -> None:
+    """Run ``cleanup`` to the end even when the caller is cancelled (again) meanwhile."""
+    task = asyncio.ensure_future(cleanup)
+    interrupted = False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            interrupted = True
+    if interrupted:
+        raise asyncio.CancelledError
+
+
 class ProcessRun:
     """One running child process whose merged stdout/stderr streams into ``log_path``."""
 
@@ -306,15 +319,7 @@ class ProcessRun:
         timeouts) is seen through even if the caller is cancelled again meanwhile, so a
         second Ctrl+C or a shutdown cannot leave the command running. A cancellation that
         arrived during the kill is raised afterwards."""
-        kill = asyncio.ensure_future(self.kill())
-        interrupted = False
-        while not kill.done():
-            try:
-                await asyncio.shield(kill)
-            except asyncio.CancelledError:
-                interrupted = True
-        if interrupted:
-            raise asyncio.CancelledError
+        await see_through(self.kill())
 
     async def interrupt(self, grace_s: float) -> bool:
         """Ctrl+C for the command, so that it can still write its report; True when it

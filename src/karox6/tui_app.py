@@ -2175,8 +2175,9 @@ class FullScreenTui:
             if self._transcript.scroll_page_down():
                 event.app.invalidate()
 
+        @keys.add("end", filter=Condition(_end_should_scroll) & ~is_searching)
         @keys.add("c-end", eager=True)
-        def _ctrl_end(event: KeyPressEvent) -> None:
+        def _to_bottom(event: KeyPressEvent) -> None:
             if self._transcript.scroll_to_bottom():
                 event.app.invalidate()
 
@@ -2189,11 +2190,6 @@ class FullScreenTui:
         def _toggle_output(event: KeyPressEvent) -> None:
             self._transcript.toggle_blocks()
             event.app.invalidate()
-
-        @keys.add("end", filter=Condition(_end_should_scroll) & ~is_searching)
-        def _end_jump_bottom(event: KeyPressEvent) -> None:
-            if self._transcript.scroll_to_bottom():
-                event.app.invalidate()
 
     def _alt_key(self, event: KeyPressEvent) -> bool:
         """Alt+Enter and Alt+V arrive as Escape plus the key in one read. Where Escape

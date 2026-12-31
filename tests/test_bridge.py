@@ -78,7 +78,7 @@ def test_chat_bridge_command_shows_the_card_and_stops_on_exit(tmp_path):
         write=out.append,
     )
     oauth_url = URL.rsplit("/", 1)[0]
-    app.bridge.launcher = stand_in(
+    app.bridge.process.launcher = stand_in(
         tmp_path,
         f"""
         print("  Connector URL (public internet, Tailscale): {URL}", file=sys.stderr)
@@ -91,14 +91,14 @@ def test_chat_bridge_command_shows_the_card_and_stops_on_exit(tmp_path):
     async def ready():  # not the real Tailscale of the machine running the tests
         return True
 
-    app._tailscale_ready = ready
+    app.bridge.ready = ready
     asyncio.run(app.run())
     text = "".join(out)
     assert text.count(oauth_url + " ") == 2  # the card: on start, then again
     assert text.count("ABCD-EFGH") == 2
     assert text.count(URL) == 1  # the secret link only on /bridge url
     assert "stopping the bridge" in text
-    assert not app.bridge.running()
+    assert not app.bridge.process.running()
 
 
 def test_a_quit_stops_a_bridge_that_never_comes_up(tmp_path):
@@ -118,16 +118,16 @@ def test_a_quit_stops_a_bridge_that_never_comes_up(tmp_path):
         read_line=read_line,
         write=out.append,
     )
-    app.bridge.launcher = stand_in(tmp_path, "time.sleep(60)")
+    app.bridge.process.launcher = stand_in(tmp_path, "time.sleep(60)")
 
     async def ready():
         return True
 
-    app._tailscale_ready = ready
+    app.bridge.ready = ready
     began = time.monotonic()
     asyncio.run(app.run())
     assert time.monotonic() - began < 30
-    assert not app.bridge.running()
+    assert not app.bridge.process.running()
     assert "stopping the bridge" in "".join(out)
 
 
@@ -155,7 +155,7 @@ def test_status_does_not_show_the_bridge_token(tmp_path):
     async def read_line(_prompt):
         if not hasattr(app, "asked"):
             app.asked = True
-            app._bridge_instance = Running()
+            app.bridge.instance = Running()
             return "/status"
         return "/quit"
 

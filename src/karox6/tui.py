@@ -13,7 +13,6 @@ import asyncio
 import contextlib
 import functools
 import json
-import os
 import re
 import sys
 import time
@@ -25,6 +24,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlsplit
 
 from karox6 import __version__
+from karox6.chat_bridge import ChatBridge
 from karox6.chat_commands import (
     APPROVAL_MODES,
     BUILT_IN_NAMES,
@@ -34,6 +34,7 @@ from karox6.chat_commands import (
     SESSION_COMMANDS,
     format_help,
 )
+from karox6.chat_diff import show_diff
 from karox6.chat_features import (
     INIT_PROMPT,
     McpState,
@@ -47,6 +48,8 @@ from karox6.chat_features import (
 )
 from karox6.chat_input import CLEAR_SCREEN, PromptInterrupt, ReadLine, _plain_read
 from karox6.chat_mentions import _MENTION_RE, expand_file_mentions, format_bytes
+from karox6.chat_models import ModelChoice
+from karox6.chat_undo import TurnHistory
 from karox6.core import events as ev
 from karox6.core.digest import brief, clip, explain_error, is_tool_failure, outcome
 from karox6.effort import allowed_text, default_effort, resolve_effort
@@ -54,7 +57,6 @@ from karox6.tui_markdown import Markdown
 from karox6.tui_text import (
     Palette,
     StatusSnapshot,
-    _box,
     _git_branch,
     _glyphs,
     _k,
@@ -67,10 +69,8 @@ from karox6.tui_text import (
 if TYPE_CHECKING:
     from types import TracebackType
 
-    from karox6.bridge import Bridge
-    from karox6.core.checkpoint import Checkpoints
     from karox6.core.config import SessionConfig
-    from karox6.core.messages import Message, ToolCall
+    from karox6.core.messages import ToolCall
     from karox6.core.session import Session
     from karox6.tools.base import ApprovalRequest, Tool
     from karox6.tui_theme import Theme
@@ -96,11 +96,9 @@ class TurnView(Protocol):
 Write = Callable[[str], None]
 DisplayFactory = Callable[[Write, Callable[[], str], Callable[[], None]], "TurnView | None"]
 
-DIFF_CAP = 40_000
 _EXIT_LINE = re.compile(r"^\[exit code:\s*-?\d+")
 _EXIT_CODE = re.compile(r"^\[exit code:\s*(-?\d{1,10})\b", re.MULTILINE)
 REPLAY_TURNS = 10  # exchanges a resumed session shows
-MODELS_SHOWN = 60  # /models lines
 
 
 def _edit_diff_stats(name: str, arguments: str) -> tuple[int, int] | None:
@@ -132,41 +130,6 @@ def _edit_diff_stats(name: str, arguments: str) -> tuple[int, int] | None:
     return None
 
 
-def _diff_summary(diff_text: str) -> tuple[int, int, int]:
-    """Return (files_changed, added_lines, removed_lines) from a unified git diff."""
-    files = 0
-    added = 0
-    removed = 0
-    in_hunk = False
-    for line in diff_text.splitlines():
-        if line.startswith("diff --git "):
-            files += 1
-            in_hunk = False
-        elif line.startswith("@@ "):
-            in_hunk = True
-        elif in_hunk and line.startswith("+"):
-            added += 1
-        elif in_hunk and line.startswith("-"):
-            removed += 1
-    return files, added, removed
-
-
-@dataclass(slots=True)
-class _TurnRecord:
-    """One finished turn, as /undo needs it."""
-
-    prompt: str
-    anchor: Any  # the conversation's last message before the turn (None: it was empty)
-    # workspace snapshots, taken in the background (None: not recorded)
-    before: asyncio.Future[str | None] | None
-    after: asyncio.Future[str | None] | None
-    session_id: str
-
-
-UNDO_DEPTH = 50  # turns /undo can step back through
-SNAPSHOT_WAIT_S = 5.0  # a turn waits this long for its "before" snapshot, then starts
-SNAPSHOT_CHANGE_WAIT_S = 30.0  # and its first change of a file this long for the same
-SNAPSHOT_AFTER_WAIT_S = 3.0  # and this long, when it ends, for the snapshot of its result
 JOB_GRACE_S = 1.5  # a quit waits this long for background work (an update, the bridge)
 
 
@@ -272,14 +235,8 @@ class ChatApp:
         # The full-screen list picker (title, items, current) -> choice or None; without
         # it /model and /provider print numbered lists.
         self.picker: Callable[..., Awaitable[str | None]] | None = None
-        self._model_list: tuple[Any, list[str] | None] | None = None  # server and key, its models
-        self._shown_models: list[str] = []  # what a number in /model picks from
-        self._model_notes: dict[str, str] = {}  # model -> "1M · pictures" (from the list)
-        self._checkpoints: Checkpoints | None = None
-        self._turns: list[_TurnRecord] = []  # what /undo can take back, oldest first
-        # the workspace before this session's work
-        self._first_snapshot: asyncio.Future[str | None] | None = None
-        self._undone: list[tuple[_TurnRecord, list[Message]]] = []  # what /redo can put back
+        self.models = ModelChoice(self)
+        self.history = TurnHistory(self)
         self._pending_images: list[Path] = []  # pictures waiting for the next message
         self._next_images: list[Path] | None = None  # set: a sent message's own pictures
         # Pictures a command attached (/paste, or a sent command's draft pictures): they go
@@ -288,9 +245,7 @@ class ChatApp:
         self.session: Session
         if initialize is None:
             self.session = self._new_session(**(session_kwargs or {}))
-        self._bridge_instance: Bridge | None = None
-        self._bridge_start: asyncio.Future[Any] | None = None  # /bridge, while it starts
-        self._bridge_model = ""  # the model the running bridge was started with
+        self.bridge = ChatBridge(self)
         self.bridge_agent_args = list(bridge_agent_args or [])
         self.bridge_env = dict(bridge_env or {})
         # Set while the chat has no model yet: takes the first /setup choice (the caller
@@ -309,14 +264,6 @@ class ChatApp:
         self._updating = False
 
     # -- lifecycle ------------------------------------------------------------------
-
-    @property
-    def bridge(self) -> Bridge:
-        from karox6.bridge import Bridge
-
-        if self._bridge_instance is None:
-            self._bridge_instance = Bridge(self.config.home)
-        return self._bridge_instance
 
     async def _ensure_session(self) -> None:
         if self.adopt_model is not None:
@@ -369,7 +316,7 @@ class ChatApp:
         if self.snapshots:
             # The first snapshot reads the whole project: start it while the user types.
             # Held here: a task that nothing refers to may be collected before it ends.
-            self._warmup = asyncio.ensure_future(self._snapshot())
+            self._warmup = asyncio.ensure_future(self.history.snapshot())
         exit_armed = False
         while True:
             try:
@@ -422,23 +369,12 @@ class ChatApp:
             with contextlib.suppress(Exception):
                 await self._session_task
             self._session_task = None
-        start = self._bridge_start
-        if start is not None and not start.done():
-            # A moment to come up; a start that hangs (no Tailscale URL) is stopped
-            # below instead of holding the quit for its whole timeout.
-            await asyncio.wait({start}, timeout=JOB_GRACE_S)
-        if self._bridge_instance is not None and self._bridge_instance.running():
-            self.write("stopping the bridge...\n")
-            await asyncio.to_thread(self._bridge_instance.stop)
-        if start is not None:  # its process is gone: the start ends at once now
-            with contextlib.suppress(Exception):
-                await start
+        await self.bridge.close(JOB_GRACE_S)
         session = getattr(self, "session", None)  # none yet when the chat ends early
         if session is not None:  # the servers its turns started
             with contextlib.suppress(Exception):
                 await session.close()
-        if self._checkpoints is not None:
-            self._checkpoints.abort()  # a snapshot still being taken must not delay the exit
+        self.history.abort()
 
     def _branch_name(self) -> str:
         if self._branch is None:
@@ -682,7 +618,7 @@ class ChatApp:
         self._phase = "Model thinking"
         status = "error"
         count = 0
-        record = await self._record_start(prompt)
+        record = await self.history.begin(prompt)
         recorded = False
         try:
             async with contextlib.aclosing(self.session.run(text, images)) as events:
@@ -693,7 +629,7 @@ class ChatApp:
                         # means the turn is over, so a Ctrl+C after it is for the prompt.
                         self._phase = "Finishing"
                         recorded = True
-                        await self._record_end(record)
+                        await self.history.finish_and_wait(record)
                         if status == "cancelled":
                             continue  # the turn prints its stop marker after cleanup
                     self.render(event)
@@ -702,7 +638,7 @@ class ChatApp:
                         await asyncio.sleep(0)
         finally:
             if not recorded:  # stopped or failed part-way: recorded in the background
-                self._record_close(record)
+                self.history.finish(record)
         return status
 
     # -- pictures -------------------------------------------------------------------
@@ -831,76 +767,6 @@ class ChatApp:
 
     # -- undo -----------------------------------------------------------------------
 
-    def _store(self) -> Checkpoints:
-        from karox6.core.checkpoint import Checkpoints
-
-        if self._checkpoints is None:
-            self._checkpoints = Checkpoints(self.config.home, Path(self.config.workspace))
-        return self._checkpoints
-
-    async def _snapshot(self, last: asyncio.Future[str | None] | None = None) -> str | None:
-        """The workspace recorded now, once ``last`` is done; None when snapshots are off or
-        unavailable."""
-        if not self.snapshots:
-            return None
-        if last is not None:
-            await asyncio.wait({last})
-        return await asyncio.to_thread(self._store().snapshot)
-
-    async def _record_start(self, prompt: str) -> _TurnRecord:
-        """Begin the snapshot before the turn. A slow one (a huge project, a busy computer)
-        goes on beside the first request to the model; the first change waits for it."""
-        messages = self.session.messages
-        record = _TurnRecord(
-            prompt=prompt,
-            anchor=messages[-1] if messages else None,
-            before=None,
-            after=None,
-            session_id=self.session.session_id,
-        )
-        if self.snapshots and not self._store().disabled:
-            last = self._turns[-1].after if self._turns else None
-            record.before = asyncio.ensure_future(self._snapshot(last))
-            if self._first_snapshot is None:
-                self._first_snapshot = record.before
-            await asyncio.wait({record.before}, timeout=SNAPSHOT_WAIT_S)
-            self.session.before_change = lambda: self._before_known(record)
-        return record
-
-    async def _before_known(self, record: _TurnRecord) -> None:
-        """The turn is about to change files: from here on its first snapshot would be wrong."""
-        before = record.before
-        if before is None:
-            return
-        await asyncio.wait({before}, timeout=SNAPSHOT_CHANGE_WAIT_S)
-        if before.done() and before.result() is not None:
-            return
-        record.before = None
-        if self._first_snapshot is before:
-            self._first_snapshot = None
-        why = self._store().disabled or "recording the project takes too long"
-        text = f"/undo will not bring back the files of this turn ({why})"
-        self.write(self.paint("yellow", f"  {text}") + "\n")
-
-    def _record_close(self, record: _TurnRecord) -> None:
-        """The turn is over (finished, failed or stopped): it can be undone. The snapshot
-        of its result starts now, in a thread."""
-        self._turns.append(record)
-        del self._turns[:-UNDO_DEPTH]
-        self._undone.clear()  # a new turn: nothing left to redo
-        self.session.before_change = None
-        if record.before is not None:
-            record.after = asyncio.ensure_future(self._snapshot(record.before))
-
-    async def _record_end(self, record: _TurnRecord) -> None:
-        """Close the turn's record and wait for the snapshot of its result, so that what
-        the user changes next is never taken for the turn's work; only a recording slower
-        than SNAPSHOT_AFTER_WAIT_S (a huge project) is left to finish in the background."""
-        self._record_close(record)
-        if record.after is not None:
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(asyncio.shield(record.after), SNAPSHOT_AFTER_WAIT_S)
-
     def replay_history(self, turns: int = REPLAY_TURNS) -> None:
         """A resumed session: its last ``turns`` exchanges as they looked when they ran
         (messages, answers, one line per tool call), so the user sees where it stopped."""
@@ -963,96 +829,6 @@ class ChatApp:
             return
         self.write(f"exported to {_plain_text(str(target))}\n")
 
-    def _forget_turns(self) -> None:
-        self._turns.clear()
-        self._undone.clear()
-        self._first_snapshot = None
-
-    def _rewind_to(self, record: _TurnRecord) -> list[Message] | None:
-        """Drop the turn's messages; None when its start is no longer in the history
-        (compaction replaced it)."""
-        messages = self.session.messages
-        if record.anchor is None:
-            return self.session.rewind(0)
-        for index in range(len(messages) - 1, -1, -1):
-            if messages[index] is record.anchor:
-                return self.session.rewind(index + 1)
-        return None
-
-    async def _move_files(self, record: _TurnRecord, *, back: bool) -> str:
-        """Move the turn's files back (undo) or forward (redo); a line for the user."""
-        before = await record.before if record.before is not None else None
-        after = await record.after if record.after is not None else None
-        if before is None or after is None:
-            why = self._store().disabled if self.snapshots else "snapshots are off (--no-undo)"
-            return f"files were not recorded ({why or 'no snapshot'}): only the messages moved"
-        source, target = (after, before) if back else (before, after)
-        current = await self._snapshot()
-        if current is None:
-            return f"files left as they are ({self._store().disabled})"
-        from karox6.core.checkpoint import CheckpointError
-
-        try:
-            changed, skipped = await asyncio.to_thread(self._store().move, source, target, current)
-        except (CheckpointError, OSError) as exc:
-            return f"files left as they are ({exc})"
-        if not changed and not skipped:
-            return "no files to change"
-        parts = []
-        if changed:
-            shown = ", ".join(_plain_text(p) for p in changed[:6])
-            more = f" and {len(changed) - 6} more" if len(changed) > 6 else ""
-            verb = "restored" if back else "re-applied"
-            plural = "s" if len(changed) != 1 else ""
-            parts.append(f"{verb} {len(changed)} file{plural}: {shown}{more}")
-        if skipped:
-            shown = ", ".join(_plain_text(p) for p in skipped[:6])
-            parts.append(f"left alone (changed since): {shown}")
-        return "; ".join(parts)
-
-    async def _undo(self) -> None:
-        if not self._turns:
-            self.write("nothing to undo (only turns of this chat can be taken back)\n")
-            return
-        record = self._turns.pop()
-        files = await self._move_files(record, back=True)
-        dropped = self._rewind_to(record)
-        title = clip(_plain_text(record.prompt), 70)
-        self.write(f"undid: {self.paint('bold', title)}\n")
-        self.write(self.paint("dim", f"  {files}") + "\n")
-        if dropped is None:
-            # The turn's start was summarised away: the model must still learn of it.
-            self.session.note_for_model(
-                "undo",
-                "[The user undid the last turn: the files it changed are back to their state "
-                "before it. Do not assume those changes exist.]",
-            )
-            self.write(self.paint("dim", "  the conversation was compacted since: kept") + "\n")
-        self._undone.append((record, dropped or []))
-        if self._prefill is not None and dropped is not None:
-            self._prefill(record.prompt)
-            hint = "  your message is back in the input line; /redo puts the turn back"
-        else:
-            hint = "  /redo puts the turn back"
-        self.write(self.paint("dim", hint) + "\n")
-
-    async def _redo(self) -> None:
-        if not self._undone:
-            self.write("nothing to redo\n")
-            return
-        record, dropped = self._undone.pop()
-        files = await self._move_files(record, back=False)
-        if dropped:
-            self.session.extend(dropped)
-        else:  # the undo left a note instead (_undo): it no longer holds
-            self.session.note_for_model(
-                "redo", "[The user put that turn back: the files hold its changes again.]"
-            )
-        self._turns.append(record)
-        title = clip(_plain_text(record.prompt), 70)
-        self.write(f"redid: {self.paint('bold', title)}\n")
-        self.write(self.paint("dim", f"  {files}") + "\n")
-
     def _fork(self) -> None:
         old = self.session
         if not old.messages:
@@ -1061,7 +837,7 @@ class ChatApp:
         fresh = self._new_session()
         fresh.take_history(old.messages, old.usage, old.cost_usd, old.session_id)
         self.session = fresh
-        self._forget_turns()
+        self.history.forget()
         self.write(
             f"forked: now in {fresh.session_id}, a copy of {old.session_id} "
             f"({len(fresh.messages)} messages)\n"
@@ -1374,10 +1150,10 @@ class ChatApp:
             # No model yet: the bridge and the plain commands work, the model commands
             # all mean "set one up".
             if name in ("/setup", "/key", "/model", "/models", "/provider"):
-                await self._first_setup()
+                await self.models.first_setup()
                 return None
             if name == "/bridge":
-                await self._bridge(arg)
+                await self.bridge.command(arg)
                 return None
         if name in SESSION_COMMANDS:
             await self._ensure_session()
@@ -1401,7 +1177,7 @@ class ChatApp:
 
     def _start_new(self) -> None:
         self.session = self._new_session()
-        self._forget_turns()
+        self.history.forget()
         self.write(f"new session {self.session.session_id}\n")
 
     async def _init(self, arg: str) -> None:
@@ -1446,7 +1222,7 @@ class ChatApp:
             self.write(self.paint("red", str(exc)) + "\n")
         else:
             self.session = self._new_session(**kwargs)
-            self._forget_turns()
+            self.history.forget()
             count = len(self.session.messages)
             self.replay_history()
             self.write(f"resumed {self.session.session_id} ({count} messages)\n")
@@ -1673,26 +1449,6 @@ class ChatApp:
             self.write("nothing to compact\n")
         return "completed"
 
-    async def _set_key(self) -> None:
-        from karox6.credentials import save_key
-
-        try:
-            key = (
-                await self.read_secret("API key (hidden; Enter keeps the current one): ")
-            ).strip()
-        except (EOFError, KeyboardInterrupt):
-            self.write("key unchanged\n")
-            return
-        if not key:
-            self.write("key unchanged\n")
-            return
-        where = save_key(self.config.home, key, self.key_name)
-        if hasattr(self.provider, "api_key"):
-            self.provider.api_key = key
-        if self.bridge_env:
-            self.bridge_env = {name: key for name in self.bridge_env}
-        self.write(f"key saved (encrypted for your user) in {where}; in use now\n")
-
     async def _open_resumed(self) -> bool:
         """``--resume``: load the saved session and show its last exchanges. False: it
         could not be loaded (said here once; the next start makes a new session)."""
@@ -1713,318 +1469,6 @@ class ChatApp:
             + self.paint("accent", "/setup")
             + " adds a model with its API key.\n"
         )
-
-    async def _first_setup(self) -> None:
-        """/setup while the chat has no model: the choice becomes the chat's model."""
-        adopt = self.adopt_model
-        try:
-            choice = await self._choose_model()
-        except (EOFError, KeyboardInterrupt):
-            choice = None
-        if choice is None or adopt is None:
-            self.write("still no model: /bridge works without one\n")
-            return
-        adopt(choice)
-        self.adopt_model = None
-        self.config.model = choice.model
-        self.config.provider_name = choice.provider
-        self.key_name = choice.name
-        # Start the session now: the provider takes its key out of the environment
-        # before anything else (a /bridge started later) could inherit it.
-        try:
-            if not (self.replay_on_start and await self._open_resumed()):
-                await self._ensure_session()  # a new session (also when the resume failed)
-        except Exception as exc:  # the next task tries again
-            self.write(self.paint("red", f"could not start with this model: {exc}") + "\n")
-            return
-        self.write(f"model: {choice.model}. Type a task to start.\n")
-
-    async def _choose_model(self) -> Any:
-        """The questions of /setup: a setup.Choice, or None. Leaving them raises."""
-        from karox6.setup import run_setup
-
-        return await run_setup(
-            self.read_answer,
-            self.read_secret,
-            self.write,
-            self.config.home,
-            picker=self.picker,
-            busy=self.busy,
-        )
-
-    async def _setup(self) -> None:
-        try:
-            choice = await self._choose_model()
-        except (EOFError, KeyboardInterrupt):
-            self.write("setup cancelled\n")
-            return
-        if choice is None:
-            return
-        await self._use(choice.provider, choice.base_url, choice.model, choice.key, choice.name)
-
-    async def _use(
-        self, kind: str, base_url: str, model: str, key: str | None, key_name: str
-    ) -> None:
-        """Talk to another provider (or model) from the next request on."""
-        from karox6.providers import make_provider
-
-        old = self.provider
-        self.provider = make_provider(kind, base_url=base_url or None, api_key=key)
-        self.session.provider = self.provider
-        switched = kind != self.config.provider_name or base_url != getattr(
-            old, "base_url", base_url
-        )
-        self.session.forget_model_state(provider_changed=switched)
-        self.config.model = model
-        self.config.provider_name = kind
-        self.key_name = key_name
-        # The bridge agent talks to this provider now (never the old server with the new
-        # key, nor the new server with the old one).
-        self.bridge_agent_args = ["--provider", kind, "--model", model]
-        if base_url:
-            self.bridge_agent_args += ["--base-url", base_url]
-        self.bridge_env = {}
-        if key:
-            self.bridge_agent_args += ["--api-key-env", "KAROX_BRIDGE_API_KEY"]
-            self.bridge_env = {"KAROX_BRIDGE_API_KEY": key}
-        with contextlib.suppress(Exception):
-            await old.aclose()
-        self._check_effort_for_model()
-        self.write(f"now using {model}\n")
-
-    async def _provider(self, arg: str) -> None:
-        from karox6.credentials import load_key
-        from karox6.settings import SettingsError, save_provider, saved_providers
-
-        saved = saved_providers()
-        if not arg and self.picker is not None:
-            labels = {
-                f"{n}: {t['model']} ({t.get('base_url') or t.get('provider', '')})": n
-                for n, t in saved.items()
-            }
-            new = "+ another provider (setup)"
-            here = getattr(self.provider, "base_url", "")
-            current = next(
-                (lbl for lbl, n in labels.items() if saved[n].get("base_url") == here), None
-            )
-            picked = await self.picker("Provider", [*labels, new], current)
-            if picked is None:
-                return
-            if picked == new:
-                await self._setup()
-                return
-            arg = labels.get(picked, "")
-        if not arg:
-            if not saved:
-                self.write("no saved providers yet: /setup adds one\n")
-                return
-            here = getattr(self.provider, "base_url", "")
-            for name, row in saved.items():
-                mark = "*" if row.get("base_url") == here else " "
-                where = row.get("base_url") or row.get("provider", "")
-                self.write(f" {mark} {name}: {row['model']} ({where})\n")
-            self.write(self.paint("dim", "  /provider NAME switches; /setup adds one") + "\n")
-            return
-        table = saved.get(arg)
-        if table is None:
-            names = ", ".join(saved) or "none yet"
-            line = f"no saved provider {arg!r} (saved: {names})"
-            self.write(self.paint("yellow", line) + "\n")
-            return
-        # A profile written by hand has no saved_key: its own name, never the unnamed key
-        # (that one belongs to whatever an older setup saved, maybe another server).
-        key_name = str(table.get("saved_key") or arg)
-        env = table.get("api_key_env")
-        key = os.environ.get(env) if isinstance(env, str) and env else None
-        key = key or load_key(self.config.home, key_name)
-        kind = str(table.get("provider") or "openai-chat")
-        await self._use(kind, str(table.get("base_url") or ""), str(table["model"]), key, key_name)
-        try:
-            save_provider(arg, table)  # the next start uses it too
-        except SettingsError as exc:
-            self.write(self.paint("yellow", f"not saved as the default: {exc}") + "\n")
-        if key is None:
-            self.write(self.paint("yellow", "  no key saved for it: /key adds one") + "\n")
-
-    async def _provider_models(self) -> list[str] | None:
-        """The current provider's chat models (cached per server); None when it has no list."""
-        from karox6.providers.catalog import CatalogError, fetch
-
-        key = getattr(self.provider, "api_key", None)
-        where = (self.config.provider_name, getattr(self.provider, "base_url", None), key)
-        if not where[1]:
-            return None  # not a server KaroX talks to over HTTP (a scripted test provider)
-        if self._model_list is not None and self._model_list[0] == where:
-            return self._model_list[1]  # also a failure: asked once per server and key
-        found: list[str] | None
-        try:
-            with self.busy("asking the provider for its models"):
-                found, self._model_notes = await fetch(where[0], where[1], key, self.config.home)
-            # What the list said (window, pictures) is in models.json now: read it again.
-            self.session.reread_model_facts()
-        except CatalogError as exc:
-            self.write(self.paint("yellow", f"no model list: {_plain_text(str(exc))}") + "\n")
-            found = None
-        self._model_list = (where, found)
-        return found
-
-    def _show_models(self, models: list[str], hint: str) -> None:
-        from karox6.providers.catalog import columns
-
-        shown = models[:MODELS_SHOWN]
-        width = self._columns() if self._columns else 100
-        for line in columns(shown, width=width, mark=self.config.model):
-            self.write(line + "\n")
-        more = ""
-        if len(models) > len(shown):
-            more = f"{len(models) - len(shown)} more (/models TEXT filters); "
-        self.write(self.paint("dim", f"  {more}{hint}") + "\n")
-        self._shown_models = shown
-
-    async def _models(self, arg: str) -> None:
-        from karox6.providers.catalog import pick
-
-        models = await self._provider_models()
-        if models is None:
-            return
-        if arg:
-            chosen, matches = pick(models, arg)
-            models = [chosen] if chosen else matches
-        if not models:
-            self.write(f"no model matches {arg!r}\n")
-            return
-        self._show_models(models, "/model NUMBER or NAME switches")
-
-    async def _model(self, arg: str) -> None:
-        from karox6.providers.catalog import pick
-
-        if not arg:
-            models = await self._provider_models()
-            if models and self.picker is not None:
-                picked = await self.picker(
-                    "Model", models, self.config.model, notes=self._model_notes
-                )
-                if picked is not None:
-                    self._switch_model(picked)
-                return
-            self.write(f"model: {self.config.model}\n")
-            self.write(self.paint("dim", f"  {self.session.model().describe()}") + "\n")
-            if models:
-                self._show_models(models, "/model NUMBER or NAME (or part of one) switches")
-            return
-        chosen: str | None = None
-        if arg.isdigit() and self._shown_models and 1 <= int(arg) <= len(self._shown_models):
-            chosen = self._shown_models[int(arg) - 1]
-        else:
-            models = await self._provider_models() or []
-            found, matches = pick(models, arg) if models and not arg.isdigit() else (None, [])
-            if found is None and len(matches) == 1:
-                found = matches[0]
-            if found is None and len(matches) > 1:
-                self._show_models(matches, "/model NUMBER picks one of these")
-                return
-            chosen = found or arg
-            if found is None and models:
-                note = f"  {arg} is not in the provider's list; using it as typed"
-                self.write(self.paint("yellow", note) + "\n")
-        self._switch_model(chosen)
-
-    def _check_effort_for_model(self) -> None:
-        """An effort chosen for one model may not exist on the one switched to."""
-        effort = self.config.reasoning_effort if self.config.effort_chosen else None
-        if not effort and self.config.effort_chosen:
-            return
-        try:
-            self.config.reasoning_effort, note = resolve_effort(
-                effort,
-                self.config.provider_name,
-                self.config.model,
-                self.config.model_efforts,
-                getattr(self.provider, "base_url", None),
-            )
-        except ValueError as exc:
-            self.config.reasoning_effort = None
-            self.write(self.paint("yellow", f"{exc}; using the provider default") + "\n")
-        else:
-            if note:
-                self.write(note + "\n")
-
-    def _switch_model(self, chosen: str) -> None:
-        args = self.bridge_agent_args
-        if "--model" in args and args.index("--model") + 1 < len(args):
-            args[args.index("--model") + 1] = chosen  # the bridge agent uses it too
-        if chosen != self.config.model:
-            self.config.model = chosen
-            self.session.forget_model_state(provider_changed=False)
-            self._check_effort_for_model()
-        self.write(f"model: {self.config.model}\n")
-        self.write(self.paint("dim", f"  {self.session.model().describe()}") + "\n")
-
-    async def _bridge(self, arg: str) -> None:
-        from karox6.bridge import BridgeError
-
-        b = self.bridge
-        if self._bridge_start is not None and not self._bridge_start.done():
-            self.write("the bridge is starting (see the line above the input)\n")
-            return
-        if arg == "stop":
-            if not b.running():
-                self.write("the bridge is not running\n")
-                return
-            with self.busy("stopping the bridge"):
-                left = await asyncio.to_thread(b.stop)
-            route = left or "its Tailscale route is removed"
-            self.write(f"bridge stopped ({route})\n")
-            return
-        if arg in ("url", "log"):
-            if not b.running():
-                self.write("the bridge is not running: /bridge starts it\n")
-            elif arg == "url":
-                self.write(
-                    "Secret link for clients set to 'No authentication' (anyone with it can "
-                    "use KaroX here):\n  " + self.paint("cyan", b.url or "") + "\n"
-                )
-            else:
-                notes = b.activity()
-                self.write(
-                    "\n".join(f"  {n}" for n in notes) + "\n" if notes else "  no requests yet\n"
-                )
-            return
-        if b.running() and b.url:
-            self._bridge_card()
-            return
-        if arg not in ("", "direct", "agent"):
-            self.write("usage: /bridge [agent] | /bridge url | /bridge log | /bridge stop\n")
-            return
-        mode = "agent" if arg == "agent" else "direct"
-        if mode == "agent" and not self.bridge_agent_args:
-            self.write(self.paint("red", "agent mode needs the chat's provider settings") + "\n")
-            return
-        if not await self._tailscale_ready():
-            return
-        started = asyncio.ensure_future(
-            asyncio.to_thread(
-                b.start,
-                mode=mode,
-                root=Path(self.config.workspace).resolve(),  # also with no session yet
-                agent_args=list(self.bridge_agent_args),  # not the list /model edits
-                # Only the agent bridge talks to a model: a direct one must not hand the
-                # key to the tools ChatGPT runs.
-                env=self.bridge_env if mode == "agent" else {},
-            )
-        )
-        self._bridge_start = started
-        self._bridge_model = self.config.model  # what its agent mode runs
-
-        async def wait(_job: Job) -> None:
-            try:
-                await asyncio.shield(started)  # a quit waits for it in close()
-            except (BridgeError, OSError) as exc:
-                self.say(self.paint("red", str(exc)) + "\n")
-                return
-            self._bridge_card()
-
-        self.background("starting the bridge (Tailscale Funnel)", wait)
 
     def _mcp_sign_in(self, name: str, *, out: bool) -> None:
         """``/mcp login SERVER``: the browser signs in while the chat goes on."""
@@ -2064,106 +1508,6 @@ class ChatApp:
 
         self.background(f"signing in to {name}", work)
 
-    async def _tailscale_ready(self) -> bool:
-        """Before the first /bridge: install Tailscale and sign in, with the user's yes."""
-        from karox6.mcp import tailscale_setup as ts
-
-        loop = asyncio.get_running_loop()
-
-        def out(line: str) -> None:  # from worker threads
-            loop.call_soon_threadsafe(self.write, self.paint("dim", "  " + line) + "\n")
-
-        async def yes(question: str) -> bool:
-            try:
-                answer = await self.read_answer(question + " [Y/n] ")
-            except (EOFError, KeyboardInterrupt):
-                return False
-            return answer.strip().lower() in ("", "y", "yes", "д", "да")
-
-        with self.busy("checking Tailscale"):
-            current = await asyncio.to_thread(ts.state)
-        if current.kind == "missing":
-            plan = ts.install_plan()
-            self.write(
-                "\n" + self.paint("bold", "The bridge needs Tailscale") + "\n"
-                "  Tailscale (free) gives this computer an HTTPS address, so ChatGPT and Claude\n"
-                "  can reach KaroX. The address only answers while the bridge runs, and every\n"
-                "  client must be approved with a code shown here.\n"
-            )
-            if plan.argv is None:
-                self.write("  Install it, sign in, then type /bridge again:\n")
-                for line in plan.manual.splitlines():
-                    self.write("    " + self.paint("cyan", line) + "\n")
-                return False
-            if not await yes(f"Install Tailscale now with {plan.label}?"):
-                self.write(f"  Later: {self.paint('cyan', plan.manual)}, then /bridge\n")
-                return False
-            self.write(self.paint("dim", "installing Tailscale...") + "\n")
-            with self.busy("installing Tailscale"):
-                installed = await asyncio.to_thread(ts.install, plan, out)
-            if not installed:
-                self.write(
-                    self.paint("red", "Tailscale did not install.")
-                    + f" Try by hand: {self.paint('cyan', plan.manual)} ({ts.DOWNLOAD})\n"
-                )
-                return False
-            self.write(self.paint("green", "Tailscale is installed") + "\n")
-            current = await asyncio.to_thread(ts.state)
-        if current.kind in ("signed_out", "stopped") and current.exe:
-            self.write(
-                "\nTailscale needs you to sign in once (Google, Microsoft, GitHub or Apple "
-                "account; free for personal use).\n"
-            )
-            if not await yes("Sign in now?"):
-                self.write("  Later: open the Tailscale app and sign in, then /bridge\n")
-                return False
-            with self.busy("waiting for the Tailscale sign-in in the browser"):
-                current = await asyncio.to_thread(ts.sign_in, current.exe, out)
-            if current.kind in ("signed_out", "stopped"):
-                self.write(
-                    self.paint("red", "Not signed in yet.")
-                    + " Finish signing in in the browser or the Tailscale app, then /bridge\n"
-                )
-                return False
-            self.write(self.paint("green", "Tailscale is connected") + "\n")
-        if current.kind == "no_dns":
-            self.write(
-                self.paint("yellow", "One setting is left in Tailscale:")
-                + f" open {self.paint('cyan', ts.DNS_PAGE)}, turn on MagicDNS and"
-                " HTTPS Certificates, then /bridge\n"
-            )
-            return False
-        return current.kind == "ready"
-
-    def _bridge_card(self) -> None:
-        b = self.bridge
-        pin = b.pin or ""
-        pin = f"{pin[:4]}-{pin[4:]}" if len(pin) == 8 else pin
-        how = (
-            "ChatGPT's model uses KaroX tools"
-            if b.mode == "direct"
-            else (f"tasks go to {self._bridge_model or self.config.model}")
-        )
-        rows: list[tuple[str, str]] = [
-            (
-                "",
-                self.paint("green", self.glyph["tool"] + " online")
-                + f"  {b.where} · {b.mode} ({how})",
-            ),
-            ("", ""),
-            ("URL", self.paint("cyan", b.oauth_url or "")),
-            ("Auth", "OAuth"),
-            ("Code", self.paint("bold", pin) + self.paint("dim", "  type it on the KaroX page")),
-            ("", ""),
-            ("ChatGPT", "Settings > Apps > Advanced: Developer mode > Create app:"),
-            ("", "paste the URL, choose OAuth, Create; approve with the code"),
-            ("Claude", "Settings > Connectors > Add custom connector: the URL"),
-            ("", ""),
-            ("Project", str(b.root)),
-            ("", self.paint("dim", "/bridge url secret no-auth link · /bridge log · /bridge stop")),
-        ]
-        self.say(_box("KaroX bridge", rows, self.glyph.get("box", "ascii") == "fancy") + "\n")
-
     def _context_summary(self, *, with_threshold: bool = False) -> str:
         used = self.session.context_tokens() if self.session.messages else 0
         window = self.config.effective_window(self.session.window_hint())
@@ -2190,7 +1534,7 @@ class ChatApp:
         ]
         if self.config.price:
             lines.append(f"cost       ${s.cost_usd:.4f}")
-        bridge = self._bridge_instance
+        bridge = self.bridge.instance
         if bridge is not None and bridge.running():
             # not the whole address: it ends with the key to this computer
             host = urlsplit(bridge.url or "").hostname or "starting"
@@ -2218,70 +1562,18 @@ class ChatApp:
             )
         self.write("\n".join(lines) + "\n")
 
-    async def _show_diff(self) -> None:
-        from karox6.mcp.runs import git_diff
-
-        workspace = self.session.workspace
-        text, untracked = await asyncio.to_thread(git_diff, workspace, self.session.files.git_base)
-        if text is None and self._first_snapshot is not None:
-            # no git repository: the session's own snapshots (the ones /undo uses) know
-            # what the workspace looked like before this session's first turn
-            first, now = await self._first_snapshot, await self._snapshot()
-            if first is not None and now is not None:
-                with contextlib.suppress(Exception):
-                    text = await asyncio.to_thread(self._store().diff, first, now)
-                    untracked = []
-        if text is None:
-            changed = await asyncio.to_thread(self.session.files.changed_files)
-            self.write("not a git repository; files changed this session:\n")
-            for path in changed or ["(none)"]:
-                self.write(f"  {_plain_text(path)}\n")
-            return
-        if not text.strip() and not untracked:
-            self.write("no changes\n")
-            return
-        if text.strip():
-            files, added, removed = _diff_summary(text)
-            label = f"{files} file{'s' if files != 1 else ''} changed"
-            self.write(f"{self.paint('dim', label)}  {self._paint_diff_stats(added, removed)}\n")
-        shown = text[:DIFF_CAP]
-        in_hunk = False
-        for line in shown.splitlines():
-            if line.startswith("diff --git "):
-                in_hunk = False
-            elif line.startswith("@@ "):
-                in_hunk = True
-            self.write(self._diff_line(_plain_text(line), in_hunk=in_hunk) + "\n")
-        if len(text) > DIFF_CAP:
-            self.write(self.paint("dim", f"... {len(text) - DIFF_CAP} more characters") + "\n")
-        if untracked:
-            self.write(self.paint("bold", "untracked:") + "\n")
-            for path in untracked[:50]:
-                self.write(self.paint("green", f"  {_plain_text(path)}") + "\n")
-
-    def _diff_line(self, line: str, *, in_hunk: bool) -> str:
-        if not in_hunk and line.startswith(("+++ ", "--- ", "diff --git ", "index ")):
-            return self.paint("bold", line)
-        if line.startswith("+"):
-            return self.paint("success+add_bg", line)
-        if line.startswith("-"):
-            return self.paint("error+del_bg", line)
-        if line.startswith("@@"):
-            return self.paint("cyan", line)
-        return line
-
 
 # /name -> what it does with the text after it; the async ones are awaited.
 _HANDLERS: dict[str, Callable[[ChatApp, str], Awaitable[None] | None]] = {
     "/help": lambda app, _: app._show_help(),
     "/clear": lambda app, _: app._clear_screen(),
-    "/diff": lambda app, _: app._show_diff(),
+    "/diff": lambda app, _: show_diff(app),
     "/status": lambda app, _: app._show_status(),
     "/cost": lambda app, _: app._show_cost(),
     "/compact": lambda app, arg: app._compact(arg),
     "/new": lambda app, _: app._start_new(),
-    "/undo": lambda app, _: app._undo(),
-    "/redo": lambda app, _: app._redo(),
+    "/undo": lambda app, _: app.history.undo(),
+    "/redo": lambda app, _: app.history.redo(),
     "/fork": lambda app, _: app._fork(),
     "/skills": lambda app, arg: app._show_skills(arg),
     "/init": lambda app, arg: app._init(arg),
@@ -2292,12 +1584,12 @@ _HANDLERS: dict[str, Callable[[ChatApp, str], Awaitable[None] | None]] = {
     "/sessions": lambda app, _: app._list_sessions(),
     "/resume": lambda app, arg: app._resume(arg),
     "/approve": lambda app, arg: app._set_approval(arg),
-    "/key": lambda app, _: app._set_key(),
-    "/model": lambda app, arg: app._model(arg),
-    "/models": lambda app, arg: app._models(arg),
-    "/provider": lambda app, arg: app._provider(arg),
-    "/setup": lambda app, _: app._setup(),
-    "/bridge": lambda app, arg: app._bridge(arg),
+    "/key": lambda app, _: app.models.key_command(),
+    "/model": lambda app, arg: app.models.model_command(arg),
+    "/models": lambda app, arg: app.models.models_command(arg),
+    "/provider": lambda app, arg: app.models.provider_command(arg),
+    "/setup": lambda app, _: app.models.setup(),
+    "/bridge": lambda app, arg: app.bridge.command(arg),
     "/update": lambda app, arg: app._update(arg.lower()),
     "/effort": lambda app, arg: app._set_effort(arg),
     "/reasoning": lambda app, arg: app._set_reasoning(arg.lower()),

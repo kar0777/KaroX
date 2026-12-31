@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 
 from karox6.providers.base import (
     STREAM_IDLE_S,
+    HttpClient,
     ProviderError,
     json_post,
     network_error,
@@ -21,7 +22,7 @@ if TYPE_CHECKING:
 
 
 @dataclass(slots=True)
-class StreamProvider:
+class StreamProvider(HttpClient):
     base_url: str
     api_key: str | None = None
     timeout_s: float = 900.0
@@ -29,18 +30,6 @@ class StreamProvider:
     headers: dict[str, str] = field(default_factory=dict)
     stream_idle_s: float | None = STREAM_IDLE_S  # silence allowed once the answer flows
     _client: httpx.AsyncClient | None = None
-
-    def _http(self) -> httpx.AsyncClient:
-        if self._client is None:
-            import httpx
-
-            self._client = httpx.AsyncClient(timeout=httpx.Timeout(self.timeout_s, connect=30.0))
-        return self._client
-
-    async def aclose(self) -> None:
-        if self._client is not None:
-            await self._client.aclose()
-            self._client = None
 
     async def _stream(
         self,

@@ -133,6 +133,25 @@ class Provider(Protocol):
     async def aclose(self) -> None: ...
 
 
+class HttpClient:
+    """The connection pool of a provider: opened by its first request, kept for the next."""
+
+    timeout_s: float
+    _client: httpx.AsyncClient | None
+
+    def _http(self) -> httpx.AsyncClient:
+        if self._client is None:
+            import httpx
+
+            self._client = httpx.AsyncClient(timeout=httpx.Timeout(self.timeout_s, connect=30.0))
+        return self._client
+
+    async def aclose(self) -> None:
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
+
+
 @dataclass(slots=True)
 class RetryPolicy:
     """Defaults follow DSH (dsh-llm): 5 retries, 0.5 s doubling to 10 s, +-10% jitter.

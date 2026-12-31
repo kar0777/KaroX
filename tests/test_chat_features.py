@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 from tests.scripted import ScriptedProvider, Turn
 
-from karox6 import chat_features, cli, clipboard, tui
+from karox6 import chat_features, chat_undo, cli, clipboard
 from karox6.chat_features import (
     McpState,
     closest_command,
@@ -132,8 +132,8 @@ def slow_snapshots(monkeypatch, seconds, patience):
         return real(self)
 
     monkeypatch.setattr(Checkpoints, "snapshot", snapshot)
-    monkeypatch.setattr(tui, "SNAPSHOT_WAIT_S", 0.01)
-    monkeypatch.setattr(tui, "SNAPSHOT_CHANGE_WAIT_S", patience)
+    monkeypatch.setattr(chat_undo, "SNAPSHOT_WAIT_S", 0.01)
+    monkeypatch.setattr(chat_undo, "SNAPSHOT_CHANGE_WAIT_S", patience)
 
 
 @needs_git

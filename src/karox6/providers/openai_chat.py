@@ -21,6 +21,7 @@ from karox6.providers.base import (
     Delta,
     DeltaCallback,
     ErrorCode,
+    HttpClient,
     ModelRequest,
     ModelResponse,
     ProviderError,
@@ -132,7 +133,7 @@ def _thinking_toggle_api(family_key: str, base_url: str) -> bool:
 
 
 @dataclass(slots=True)
-class OpenAIChatProvider:
+class OpenAIChatProvider(HttpClient):
     base_url: str
     api_key: str | None = None
     name: str = "openai-chat"
@@ -144,14 +145,6 @@ class OpenAIChatProvider:
     # ``_learn``): the request is then built without it for the rest of the session.
     quirks: set[str] = field(default_factory=set)
     _client: httpx.AsyncClient | None = None
-
-    def _http(self) -> httpx.AsyncClient:
-        if self._client is None:
-            import httpx
-
-            timeout = httpx.Timeout(self.timeout_s, connect=30.0)
-            self._client = httpx.AsyncClient(timeout=timeout)
-        return self._client
 
     def _learn(self, exc: ProviderError) -> bool:
         """A request field this server refuses, read from its error: True when the next
@@ -168,11 +161,6 @@ class OpenAIChatProvider:
                 self.quirks.add(quirk)
                 return True
         return False
-
-    async def aclose(self) -> None:
-        if self._client is not None:
-            await self._client.aclose()
-            self._client = None
 
     def build_body(self, request: ModelRequest) -> dict[str, Any]:
         messages: list[dict[str, Any]] = []
