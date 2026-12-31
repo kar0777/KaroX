@@ -3019,3 +3019,10 @@ Asked for: a leap that costs nothing. Looked at first: what KaroX loses in long 
   By the written rule "between, stays off" (not GO; the limits for DROPPED were not reached). Taken out all the same: the condition for having it was 10% off the price with no solve lost. Code: tag `fold-tried`. Not shown: that shortening causes the extra requests or the lost solves (one of the three losses had no shortening).
 - Split without a change of behaviour: `ChatApp.command`, the full-screen constructor and its keys, `Session.__init__`, the Anthropic reply reader, the shell tool. Full suites run on GitHub now, branch `karox6/cleanup`: e6b9fce green on Linux, Windows and macOS.
 - Rare tools in one sentence: KEPT. Live on GLM (bench `data/prereg/brief1.md`): 12 of 12 right and 12 of 12 with a page tool that worked, as with the full texts; page work took 88 requests against 68 at equal input tokens, other work sends about 2,000 tokens less per request (not measured on whole sessions).
+
+## 2026-12-31: check of the clean-up, and its next part
+- `tui.py` 3,194 -> 2,359 lines: commands, `@file` mentions, completion and terminal input are `chat_commands.py`, `chat_mentions.py`, `chat_completer.py`, `chat_input.py`. The 30-way if over the commands is a table (`_HANDLERS`).
+- One place instead of two for: child process groups, the words that mean paying, reading a skill file, forgetting wrapped rows, putting a shortened conversation in place. `_warmup` looks unused but holds a background task.
+- `AnthropicProvider.build_body`, `Chrome._on_event`, `digest.outcome` split. Old against new on random input: 20,000 requests and 48,000 browser events the same; 60,000 one-line results the same except 33 directory listings of a form `read` never gives.
+- Three independent reviews of everything since b11 (Codex, read only) found nine faults, all of the clean-up or the new code, none seen by the tests; repaired with a test each (eab6481), the start under SIGTERM without one.
+- No unused function is left that a word count finds; what it still lists is called by a library (key bindings, pytest hooks, prompt_toolkit).
