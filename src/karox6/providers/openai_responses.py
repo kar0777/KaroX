@@ -26,49 +26,69 @@ from karox6.providers.openai_chat import cache_key_helps
 _UNCACHED_INSTRUCTIONS = re.compile(r"^(?:.*/)?gpt-(?:6\.[2-9]|[7-9])")
 
 
+def _response_error(event: dict[str, Any]) -> ProviderError:
+    nested = event.get("error") or (event.get("response") or {}).get("error")
+    # The `error` event itself has its code and message at the top level.
+    return stream_error(nested or {"code": event.get("code"), "message": event.get("message")})
+
+
+def _count_tokens(usage: Usage, u: dict[str, Any]) -> None:
+    usage.input_tokens = int(u.get("input_tokens") or 0)
+    usage.cached_tokens = int((u.get("input_tokens_details") or {}).get("cached_tokens") or 0)
+    usage.output_tokens = int(u.get("output_tokens") or 0)
+    usage.reasoning_tokens = int(
+        (u.get("output_tokens_details") or {}).get("reasoning_tokens") or 0
+    )
+
+
+def _input_items(messages: list[Message]) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for m in portable_calls(messages):
+        if m.role == "tool":
+            items.append(
+                {
+                    "type": "function_call_output",
+                    "call_id": m.tool_call_id or "",
+                    "output": m.content,
+                }
+            )
+        elif m.role == "assistant":
+            # Output order of the original response: reasoning, message, function calls.
+            items.extend(m.extra.get("responses_reasoning") or [])
+            if m.content:
+                items.append({"role": "assistant", "content": m.content})
+            for c in m.tool_calls:
+                items.append(
+                    {
+                        "type": "function_call",
+                        "call_id": c.id,
+                        "name": c.name,
+                        "arguments": c.arguments,
+                    }
+                )
+        elif m.images:
+            content: list[dict[str, Any]] = (
+                [{"type": "input_text", "text": m.content}] if m.content else []
+            )
+            for image in m.images:
+                payload = image_payload(image)
+                if payload is None:
+                    content.append({"type": "input_text", "text": image_note(image)})
+                else:
+                    url = f"data:{payload[0]};base64,{payload[1]}"
+                    content.append({"type": "input_image", "image_url": url})
+            items.append({"role": "user", "content": content})
+        else:
+            items.append({"role": "user", "content": m.content})
+    return items
+
+
 @dataclass(slots=True)
 class OpenAIResponsesProvider(StreamProvider):
     name: str = "openai-responses"
 
     def build_body(self, request: ModelRequest) -> dict[str, Any]:
-        items: list[dict[str, Any]] = []
-        for m in portable_calls(request.messages):
-            if m.role == "tool":
-                items.append(
-                    {
-                        "type": "function_call_output",
-                        "call_id": m.tool_call_id or "",
-                        "output": m.content,
-                    }
-                )
-            elif m.role == "assistant":
-                # Output order of the original response: reasoning, message, function calls.
-                items.extend(m.extra.get("responses_reasoning") or [])
-                if m.content:
-                    items.append({"role": "assistant", "content": m.content})
-                for c in m.tool_calls:
-                    items.append(
-                        {
-                            "type": "function_call",
-                            "call_id": c.id,
-                            "name": c.name,
-                            "arguments": c.arguments,
-                        }
-                    )
-            elif m.images:
-                content: list[dict[str, Any]] = (
-                    [{"type": "input_text", "text": m.content}] if m.content else []
-                )
-                for image in m.images:
-                    payload = image_payload(image)
-                    if payload is None:
-                        content.append({"type": "input_text", "text": image_note(image)})
-                    else:
-                        url = f"data:{payload[0]};base64,{payload[1]}"
-                        content.append({"type": "input_image", "image_url": url})
-                items.append({"role": "user", "content": content})
-            else:
-                items.append({"role": "user", "content": m.content})
+        items = _input_items(request.messages)
         body: dict[str, Any] = {
             "model": request.model,
             "input": items,
@@ -89,6 +109,9 @@ class OpenAIResponsesProvider(StreamProvider):
                     "name": t.name,
                     "description": t.description,
                     "parameters": t.parameters,
+                    # Left out, the API may make every argument required and allow no
+                    # other: a tool told of in one sentence could then never be used.
+                    "strict": False,
                 }
                 for t in request.tools
             ]
@@ -119,11 +142,7 @@ class OpenAIResponsesProvider(StreamProvider):
             nonlocal finish, model
             typ = event.get("type")
             if typ in ("error", "response.failed"):
-                nested = event.get("error") or (event.get("response") or {}).get("error")
-                # The `error` event itself has its code and message at the top level.
-                raise stream_error(
-                    nested or {"code": event.get("code"), "message": event.get("message")}
-                )
+                raise _response_error(event)
             if typ in (
                 "response.output_text.delta",
                 "response.refusal.delta",  # the model declines: that is its answer
@@ -144,15 +163,7 @@ class OpenAIResponsesProvider(StreamProvider):
             elif typ in ("response.completed", "response.incomplete"):
                 response = event.get("response") or {}
                 model = response.get("model") or model
-                u = response.get("usage") or {}
-                usage.input_tokens = int(u.get("input_tokens") or 0)
-                usage.cached_tokens = int(
-                    (u.get("input_tokens_details") or {}).get("cached_tokens") or 0
-                )
-                usage.output_tokens = int(u.get("output_tokens") or 0)
-                usage.reasoning_tokens = int(
-                    (u.get("output_tokens_details") or {}).get("reasoning_tokens") or 0
-                )
+                _count_tokens(usage, response.get("usage") or {})
                 # Cut by the output limit, stopped by a filter (not the model's answer,
                 # so not a normal end), or whole.
                 reason = (response.get("incomplete_details") or {}).get("reason")

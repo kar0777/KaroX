@@ -5,11 +5,12 @@ from prompt_toolkit.application import create_app_session
 from prompt_toolkit.data_structures import Size
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
+from tests.scripted import ScriptedProvider, Turn
 
-from karox6.core.session import SessionConfig
-from karox6.providers.scripted import ScriptedProvider, Turn
+from karox6.chat_input import terminal_io
+from karox6.core.config import SessionConfig
 from karox6.tools.base import ApprovalRequest, ToolResult
-from karox6.tui import ChatApp, terminal_io
+from karox6.tui import ChatApp
 from karox6.tui_terminal import TurnDisplay
 
 
@@ -105,7 +106,7 @@ def test_parallel_tools_finish_once_in_scrollback_with_live_status(tmp_path):
                 second.release.set()
                 await eventually(lambda: len(scrollback) == 1)
                 assert scrollback[0].startswith("● slow_b {}  ✓ done · ")
-                assert "Running slow_a" in app._progress()
+                assert "Running slow_a" in app.work._progress()
                 first.release.set()
                 assert await asyncio.wait_for(task, 2) == "completed"
             finally:

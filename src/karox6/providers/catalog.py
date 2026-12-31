@@ -243,11 +243,7 @@ def chat_entries(entries: Sequence[ModelEntry]) -> list[ModelEntry]:
 
 
 async def fetch(
-    kind: str,
-    base_url: str | None,
-    api_key: str | None,
-    home: Path | None,
-    lister: Any = None,
+    kind: str, base_url: str | None, api_key: str | None, home: Path | None, lister: Any = None
 ) -> tuple[list[str], dict[str, str]]:
     """The chat models to pick from and a note per model (``1M · pictures``); what the
     list says about each model is saved for the session (karox6.models, source

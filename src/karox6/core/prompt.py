@@ -76,22 +76,6 @@ def with_chat(base: str) -> str:
     return base.replace(_ALONE, CHAT_RULE, 1)
 
 
-# --page-tests, for a page or app the agent builds: its checks are kept and run again
-PAGE_TESTS_RULE = (
-    "- For a page or app you build, write page tests (browser action=test) as soon as its first "
-    "version is there. Go through the task sentence by sentence: each rule, number and limit it "
-    "states gets a test, with expected values worked out from the task, not from your code; then "
-    "combinations of rules, undo and reload. Run them again after every later change. A failing "
-    "test means the page or the test is wrong: find out which from the task. Single browser "
-    "steps are for looking into a failure, screenshots for the looks."
-)
-
-
-def with_page_tests(base: str) -> str:
-    """The rule at the end of the prompt's "Verify" part."""
-    return base.replace("\n\n# Efficiency", f"\n{PAGE_TESTS_RULE}\n\n# Efficiency", 1)
-
-
 def build_system_prompt(
     workspace: Path,
     shell: ShellInfo,
@@ -167,24 +151,21 @@ def project_inventory(workspace: Path, max_items: int = 12) -> list[str]:
         shown = ", ".join(i if len(i) <= 40 else i[:40] + "..." for i in items[:max_items])
         return shown + (f" (+{len(items) - max_items} more)" if len(items) > max_items else "")
 
-    py = [
-        n for n in ("pyproject.toml", "setup.py", "setup.cfg", "tox.ini", "pytest.ini") if text(n)
-    ]
-    if py:
-        pyproject = text("pyproject.toml") or ""
-        pytest_cfg = "[tool.pytest" in pyproject or text("pytest.ini") is not None
-        note = "; pytest configured" if pytest_cfg else ""
-        out.append(f"Python project files: {', '.join(py)}{note}")
-    for venv in (".venv", "venv"):
-        for exe in ("bin/python", "Scripts/python.exe"):
-            if (workspace / venv / exe).is_file():
-                out.append(f"Project virtualenv: {venv}/{exe}")
-                break
-        else:
-            continue
-        break
-    package = text("package.json")
-    if package is not None:
+    def add_python_files() -> None:
+        candidates = ("pyproject.toml", "setup.py", "setup.cfg", "tox.ini", "pytest.ini")
+        py = [name for name in candidates if text(name)]
+        if py:
+            pyproject = text("pyproject.toml") or ""
+            pytest_cfg = "[tool.pytest" in pyproject or text("pytest.ini") is not None
+            note = "; pytest configured" if pytest_cfg else ""
+            out.append(f"Python project files: {', '.join(py)}{note}")
+        for venv in (".venv", "venv"):
+            for exe in ("bin/python", "Scripts/python.exe"):
+                if (workspace / venv / exe).is_file():
+                    out.append(f"Project virtualenv: {venv}/{exe}")
+                    return
+
+    def package_scripts(package: str) -> str:
         import json
 
         try:
@@ -194,7 +175,12 @@ def project_inventory(workspace: Path, max_items: int = 12) -> list[str]:
         manager = next((m for f, m in _LOCKFILES if (workspace / f).is_file()), None)
         via = f" (lockfile: {manager})" if manager else ""
         listed = f"; scripts: {names(scripts)}" if scripts else ""
-        out.append(f"package.json{via}{listed}")
+        return f"package.json{via}{listed}"
+
+    add_python_files()
+    package = text("package.json")
+    if package is not None:
+        out.append(package_scripts(package))
     go_mod = text("go.mod")
     if go_mod is not None:
         module = re.search(r"^module\s+(\S+)", go_mod, re.M)
@@ -283,6 +269,6 @@ def git_summary(workspace: Path) -> str:
     return f"Git: repository on branch {branch}, {state}"
 
 
-def _git_root(workspace: Path) -> Path | None:
+def find_git_root(workspace: Path) -> Path | None:
     root = _git(workspace, "rev-parse", "--show-toplevel")
     return Path(root).resolve() if root else None

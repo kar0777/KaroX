@@ -6,7 +6,9 @@ import json
 import httpx
 import pytest
 
-from karox6.mcp.client import HttpConnection, McpClientError, expand_vars
+from karox6.mcp.connection import McpClientError
+from karox6.mcp.http_connection import HttpConnection
+from karox6.mcp.launch import expand_vars
 
 
 def reply(rid, **result):

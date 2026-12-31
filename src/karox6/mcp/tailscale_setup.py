@@ -20,7 +20,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from karox6.lifetime import bind_to_karox, join_karox_job
-from karox6.mcp.tunnel import Runner, _json_object, find_tailscale, run_cli
+from karox6.mcp.tunnel import Runner, find_tailscale, json_object, run_cli
 
 LOGIN_URL = re.compile(r"https://login\.tailscale\.com/\S+")
 DNS_PAGE = "https://login.tailscale.com/admin/dns"
@@ -43,7 +43,7 @@ def state(run: Runner = run_cli, exe: str | None = None) -> State:
     if not exe:
         return State("missing")
     code, out = run([exe, "status", "--json"], 20)
-    status = _json_object(out) if code == 0 or out.lstrip().startswith("{") else None
+    status = json_object(out) if code == 0 or out.lstrip().startswith("{") else None
     if status is None:
         return State("stopped", exe)
     backend = str(status.get("BackendState") or "")
@@ -84,9 +84,7 @@ def install_plan(
         )
     if platform == "darwin" and which("brew"):
         return InstallPlan(
-            ["brew", "install", "--cask", "tailscale"],
-            "Homebrew",
-            "brew install --cask tailscale",
+            ["brew", "install", "--cask", "tailscale"], "Homebrew", "brew install --cask tailscale"
         )
     if platform.startswith("linux"):
         return InstallPlan(

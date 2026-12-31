@@ -75,14 +75,45 @@ def _split_lines(text: str) -> list[str]:
 
 
 def _parse(text: str) -> list[_Operation]:
+    lines = _patch_lines(text)
+    operations: list[_Operation] = []
+    current: _Operation | None = None
+    hunk: _Hunk | None = None
+    for line in lines:
+        marker = line.rstrip() + " "  # so a marker without its path is still one
+        if operation := _file_operation(marker):
+            current = operation
+            operations.append(current)
+            hunk = None
+        elif current is None:
+            raise PatchError(f"Unexpected patch line: {line!r}")
+        elif marker.startswith("*** Move to: "):
+            _move_to(current, marker)
+        elif current.kind == "add":
+            if not line.startswith("+"):
+                raise PatchError(f"Invalid add line: {line!r}")
+            current.contents.append(line[1:])
+        elif current.kind == "delete":
+            raise PatchError(f"Unexpected delete line: {line!r}")
+        else:
+            hunk = _update_hunk(current, hunk, line)
+    if not operations:
+        raise PatchError("Empty patch")
+    for op in operations:
+        if op.kind == "update" and (not op.hunks or any(not h.lines for h in op.hunks)):
+            raise PatchError(f"Update has no hunk: {op.path}")
+    return operations
+
+
+def _patch_lines(text: str) -> list[str]:
     lines = _split_lines(text)
     while lines and not lines[0].strip():
         lines.pop(0)
     while lines and not lines[-1].strip():
         lines.pop()
-    if lines and re.fullmatch(r"(?:apply_patch\s+)?<<\s*['\"]?([\w]+)['\"]?", lines[0].strip()):
-        match = re.fullmatch(r"(?:apply_patch\s+)?<<\s*['\"]?([\w]+)['\"]?", lines.pop(0).strip())
-        assert match is not None
+    heredoc = re.compile(r"(?:apply_patch\s+)?<<\s*['\"]?([\w]+)['\"]?")
+    if lines and (match := heredoc.fullmatch(lines[0].strip())):
+        lines.pop(0)
         if not lines or lines[-1].strip() != match.group(1):
             raise PatchError("Missing heredoc terminator")
         lines.pop()
@@ -90,64 +121,54 @@ def _parse(text: str) -> list[_Operation]:
         lines.pop(0)
     if lines and lines[-1].rstrip() == "*** End Patch":
         lines.pop()
-    operations: list[_Operation] = []
-    current: _Operation | None = None
-    hunk: _Hunk | None = None
-    for line in lines:
-        marker = line.rstrip()
-        action = next(
-            (k for k in ("Add", "Update", "Delete") if marker.startswith(f"*** {k} File: ")), None
-        )
-        if action:
-            path = marker[len(f"*** {action} File: ") :].strip()
+    return lines
+
+
+_FILE_MARKERS: dict[str, Literal["add", "update", "delete"]] = {
+    "*** Add File: ": "add",
+    "*** Update File: ": "update",
+    "*** Delete File: ": "delete",
+}
+
+
+def _file_operation(marker: str) -> _Operation | None:
+    for prefix, kind in _FILE_MARKERS.items():
+        if marker.startswith(prefix):
+            path = marker[len(prefix) :].strip()
             if not path:
                 raise PatchError("Empty file path")
-            kind: Literal["add", "update", "delete"] = {
-                "Add": "add",
-                "Update": "update",
-                "Delete": "delete",
-            }[action]  # type: ignore[assignment]
-            current = _Operation(kind, path)
-            operations.append(current)
-            hunk = None
-        elif current is None:
-            raise PatchError(f"Unexpected patch line: {line!r}")
-        elif marker.startswith("*** Move to: "):
-            if current.kind != "update" or current.destination is not None or current.hunks:
-                raise PatchError("Move marker must immediately follow Update File")
-            current.destination = marker[len("*** Move to: ") :].strip()
-            if not current.destination:
-                raise PatchError("Empty move destination")
-        elif current.kind == "add":
-            if not line.startswith("+"):
-                raise PatchError(f"Invalid add line: {line!r}")
-            current.contents.append(line[1:])
-        elif current.kind == "delete":
-            raise PatchError(f"Unexpected delete line: {line!r}")
-        elif marker == "*** End of File":
-            if hunk is None or not hunk.lines or hunk.eof:
-                raise PatchError("Unexpected End of File marker")
-            hunk.eof = True
-            hunk = None
-        elif line == "@@" or line.startswith("@@ "):
-            header = line[2:].strip()
-            if hunk is None or hunk.lines:
-                hunk = _Hunk()
-                current.hunks.append(hunk)
-            hunk.headers.append(header)
-        elif line == "" or line[0] in " +-":
-            if hunk is None:
-                hunk = _Hunk()
-                current.hunks.append(hunk)
-            hunk.lines.append(line if line else " ")
-        else:
-            raise PatchError(f"Invalid patch line: {line!r}")
-    if not operations:
-        raise PatchError("Empty patch")
-    for op in operations:
-        if op.kind == "update" and (not op.hunks or any(not h.lines for h in op.hunks)):
-            raise PatchError(f"Update has no hunk: {op.path}")
-    return operations
+            return _Operation(kind, path)
+    return None
+
+
+def _move_to(current: _Operation, marker: str) -> None:
+    if current.kind != "update" or current.destination is not None or current.hunks:
+        raise PatchError("Move marker must immediately follow Update File")
+    current.destination = marker[len("*** Move to: ") :].strip()
+    if not current.destination:
+        raise PatchError("Empty move destination")
+
+
+def _update_hunk(current: _Operation, hunk: _Hunk | None, line: str) -> _Hunk | None:
+    if line.rstrip() == "*** End of File":
+        if hunk is None or not hunk.lines or hunk.eof:
+            raise PatchError("Unexpected End of File marker")
+        hunk.eof = True
+        return None
+    if line == "@@" or line.startswith("@@ "):
+        header = line[2:].strip()
+        if hunk is None or hunk.lines:
+            hunk = _Hunk()
+            current.hunks.append(hunk)
+        hunk.headers.append(header)
+    elif line == "" or line[0] in " +-":
+        if hunk is None:
+            hunk = _Hunk()
+            current.hunks.append(hunk)
+        hunk.lines.append(line if line else " ")
+    else:
+        raise PatchError(f"Invalid patch line: {line!r}")
+    return hunk
 
 
 def _normalize(line: str) -> str:

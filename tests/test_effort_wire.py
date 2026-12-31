@@ -21,10 +21,7 @@ def request(model: str) -> ModelRequest:
 def expected_openai_chat(model: str) -> dict:
     return {
         "model": model,
-        "messages": [
-            {"role": "system", "content": "sys"},
-            {"role": "user", "content": "hi"},
-        ],
+        "messages": [{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}],
         "stream": True,
         "stream_options": {"include_usage": True},
     }
@@ -47,13 +44,7 @@ def expected_anthropic(model: str) -> dict:
         "messages": [
             {
                 "role": "user",
-                "content": [
-                    {
-                        "type": "text",
-                        "text": "hi",
-                        "cache_control": {"type": "ephemeral"},
-                    }
-                ],
+                "content": [{"type": "text", "text": "hi", "cache_control": {"type": "ephemeral"}}],
             }
         ],
         "max_tokens": 32000,
@@ -70,11 +61,7 @@ def expected_gemini(_model: str) -> dict:
 
 
 PROVIDERS = {
-    "openai-chat": (
-        OpenAIChatProvider,
-        ("https://example.test/v1",),
-        expected_openai_chat,
-    ),
+    "openai-chat": (OpenAIChatProvider, ("https://example.test/v1",), expected_openai_chat),
     "openai-responses": (
         OpenAIResponsesProvider,
         ("https://example.test/v1",),

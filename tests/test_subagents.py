@@ -1,11 +1,14 @@
 import asyncio
 
+from tests.scripted import ScriptedProvider, Turn
+
 from karox6.core import session as session_mod
+from karox6.core import subagent
+from karox6.core.config import SessionConfig
 from karox6.core.messages import Message, ToolCall, Usage
-from karox6.core.session import Session, SessionConfig
+from karox6.core.session import Session
 from karox6.core.store import active_sessions
 from karox6.providers.base import ModelResponse
-from karox6.providers.scripted import ScriptedProvider, Turn
 from karox6.tools.agent import SUBAGENT_APPEND
 
 
@@ -97,7 +100,7 @@ def test_subagents_run_in_parallel(tmp_path):
 
 
 def test_subagent_step_limit(tmp_path, monkeypatch):
-    monkeypatch.setattr(session_mod, "SUBAGENT_MAX_STEPS", 2)
+    monkeypatch.setattr(subagent, "SUBAGENT_MAX_STEPS", 2)
     (tmp_path / "ws").mkdir()
     provider = ScriptedProvider(
         [

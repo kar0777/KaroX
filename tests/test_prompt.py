@@ -10,9 +10,11 @@ to add tests.
 import asyncio
 import re
 
+from tests.scripted import ScriptedProvider, Turn
+
+from karox6.core.config import SessionConfig
 from karox6.core.prompt import BASE_PROMPT, build_system_prompt
-from karox6.core.session import Session, SessionConfig
-from karox6.providers.scripted import ScriptedProvider, Turn
+from karox6.core.session import Session
 from karox6.tools.shell import detect_shell
 
 NAMED = re.compile(

@@ -1,6 +1,7 @@
 import asyncio
 import tomllib
 
+from karox6 import cli_args, cli_session
 from karox6.credentials import load_key, save_key
 from karox6.settings import save_settings
 from karox6.setup import PRESETS, run_setup
@@ -38,15 +39,14 @@ def test_save_settings_keeps_other_keys_and_profiles(tmp_path):
 
 
 def test_saved_key_is_used_when_no_variable_holds_one(tmp_path, monkeypatch):
-    from karox6 import cli
 
     monkeypatch.delenv("KAROX_API_KEY", raising=False)
     save_key(tmp_path, "sk-from-setup")
-    args = cli._parser().parse_args(["run", "t", "--model", "m", "--home", str(tmp_path)])
-    assert cli._provider(args).api_key == "sk-from-setup"
+    args = cli_args.build_parser().parse_args(["run", "t", "--model", "m", "--home", str(tmp_path)])
+    assert cli_session.provider(args).api_key == "sk-from-setup"
     monkeypatch.setenv("KAROX_API_KEY", "sk-env")
-    args = cli._parser().parse_args(["run", "t", "--model", "m", "--home", str(tmp_path)])
-    assert cli._provider(args).api_key == "sk-env"  # the environment wins
+    args = cli_args.build_parser().parse_args(["run", "t", "--model", "m", "--home", str(tmp_path)])
+    assert cli_session.provider(args).api_key == "sk-env"  # the environment wins
 
 
 def _talk(answers, key="sk-a"):
@@ -110,19 +110,18 @@ async def _no_list(kind, base_url, key):
 
 
 def test_the_saved_key_name_picks_the_key(tmp_path, monkeypatch):
-    from karox6 import cli
 
     monkeypatch.delenv("KAROX_API_KEY", raising=False)
     save_key(tmp_path, "sk-old")
     save_key(tmp_path, "sk-dahl", "dahl")
-    args = cli._parser({"saved_key": "dahl"}).parse_args(
+    args = cli_args.build_parser({"saved_key": "dahl"}).parse_args(
         ["run", "t", "--model", "m", "--home", str(tmp_path)]
     )
-    assert cli._provider(args).api_key == "sk-dahl"
-    args = cli._parser({"saved_key": "nothing-saved"}).parse_args(
+    assert cli_session.provider(args).api_key == "sk-dahl"
+    args = cli_args.build_parser({"saved_key": "nothing-saved"}).parse_args(
         ["run", "t", "--model", "m", "--home", str(tmp_path)]
     )
-    assert cli._provider(args).api_key is None  # never another provider's key
+    assert cli_session.provider(args).api_key is None  # never another provider's key
 
 
 def test_switching_providers_replaces_the_old_ones_keys(tmp_path):

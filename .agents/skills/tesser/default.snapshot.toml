@@ -1,0 +1,2 @@
+# What every box of this repo starts with: the locked dependencies.
+setup = "uv sync --locked --python 3.12"

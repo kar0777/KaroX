@@ -2976,4 +2976,63 @@ Asked for: a leap that costs nothing. Looked at first: what KaroX loses in long 
 - Situations (71 now) with dev27 and dev29: none failed on Linux, Windows and macOS, `/undo` without git in containers; b10 fails 21, 24 and 20.
 - Random games with the interface found a click on suggestions that had just closed: prompt_toolkit raised, and the chat stopped at "Press ENTER to continue". Repaired; 960 games afterwards are clean.
 - Corrected: the Linux suite noted as passed on 17a4db1 had one failing test (a wrong import in the test itself, which only runs where named pipes exist). "ok" in that log only says that the packages are there.
+- 6.0.0b11 is released (2026-12-30): tag v6.0.0b11 = ece313e on main, CI green there; `karox6/main` c2410c7 has the same source. Suite 2,603 tests, 0 failures on Windows (two lots repeated: one test still expected 250k, one ran into a stall of
+  the whole PC that hit an independent test at the same second) and on Linux. Installing and updating from the one-line script gives 6.0.0b11 on Linux; uninstalling there works through a terminal.
+- The user's goal since 2026-12-30: solve no less than the others, cost less, and the code itself must not be bad. Speed is second.
+- Where the money goes (36 pairs of the Sonnet 5.6 duel, `D:/early/night/price.py`): KaroX $18.10, Claude Code $17.84. KaroX: visible output 28%, thinking 25%, cache writes 38%, reading 9%. 389 against 386 requests, the written text is of
+  the same kinds in both; the largest temporary files are scripts that edit the project. A first request of 5.6k tokens against 19.3k saves only about $0.5 over 36 tasks. On one strong model trimming cannot give 25%.
+  Proposed: effort by difficulty, or KaroX with a cheap model against the others with a dear one. Open: the user's choice.
 - Looked at and not built: see D-032.
+
+## 2026-12-30: KaroX takes work off the model (local, not pushed)
+- Direction of the user: no more prompt tuning; the harness itself does what it can. New `core/headstart.py`, `--head-start`, off: with the first message KaroX names the 8 source files that match the task best
+  (BM25 over the tracked files, 0.13 s; on 80 held-out tasks a right file is among the first five in 84 %), the project's tools that are not installed and the last five sessions in the project with the files they changed.
+- Measured before building the memory: of 942 commands in 68 Haiku sessions 32 failed, about a dozen for not knowing the environment. Remembering "how tests run" would save next to nothing, so it is not kept.
+- `start1` (bench, free GLM): sessions up to the first change, with and without; the rule is in the bench's data/prereg/start1.md.
+- Clean-up on branch `cleanup` (tag `before-cleanup` holds the state before): fresh read, fresh look, early look and page tests are gone (switched off, never proven; 2,450 lines with their tests). Split into short
+  methods: the main loop (366 lines), the danger rules (245; 366,000 commands judged as before), the browser actions (162), the chat start (286, now `chat_start.py`). Full suite: 2,575 tests, 0 failures.
+- The runner of the full suite collected only 1,919 tests when PYTHONPATH was not set; it now refuses to start below 2,000.
+- `start1` result: NOT useful. 31 pairs, price 1.08 (needed 0.80). The model opens the right file with its first call instead of the third, but the money goes into understanding the code. The file search and the list of
+  missing tools are taken out again (tag `head-start-tried`). What stays is `core/memory.py` (`--memory`, off): the last five sessions in the project; not proven either way. It sends the first line of earlier tasks to the model.
+- Project memory, ceiling checked on old sessions ($0): 163 sessions with up to five earlier ones in the same repository had seen 8 % of the lines they read before the first change; in 37 real sessions of one developer it was
+  28 %. That part of a session is 17 % of its price, so even a perfect memory saves about 5 % at most. It is no lever for the price; no run was started. `--memory` stays off.
+- The rest of a session, split by price on 64 Haiku sessions (duel48h; `D:\early\mem\mid.py`, `quote.py`; the 100K step left out): conversation reread 32 %, cache writes 29 %, output 38 %. About two thirds of the output is not visible, so
+  it is thinking (an estimate from characters per token; GLM reports the same share). Most that could be saved by taking work off the model: git and lint calls 6 %, reads joined into one step 5 %, old code quoted in edits about 1 %,
+  failed edits 0 %. Nothing reaches 10 %. Full suite after the clean-up: 2,570 tests, 0 failures, 13 skipped.
+
+## 2026-12-30: what others do, checked against our own records
+- Read: puq code (arXiv 2612.11850), HarnessTax (2612.05657), Agency (2611.12122), SoL-Pi (2609.20519), code-mode study (2612.15434), Specialize by Subtraction (2612.08852), "What does a harness buy" (2610.04433), changelogs of OpenCode, Codex, Cursor, Amp, Devin.
+- Shared finding: the harness hardly changes what is solved, it changes the price (median 1.33x). Subagents 3-14x the price for no gain; earlier compaction 1.5-1.7x dearer; code mode dearer on Haiku.
+- KaroX on 66 Haiku sessions: fixed part of a request 13 % of all money (21 % in the mean session), 3 cache misses in 1,009 calls (1.4 %).
+- Candidate: a tool result over 6-10 KB is sent whole twice, then as a short excerpt with the path of the full text (SoL-Pi's ObservationPack). Replayed with the cache rewrite counted and 20-50 % fetched again
+  (`D:\early\mem\pack.py`, `pack2.py`): GLM 0.79-0.92, DeepSeek 0.94-0.96 (20 % fetched), Haiku 1.00-1.02, Sonnet 1.22 and more. So only behind a check that it pays at this model's prices. Not built, not tested live.
+- On a user's machine `browser`, `page_screenshot` and `desktop` add about 8,600 characters to every request; 1-2 % of the bench sessions used the first two.
+
+## 2026-12-30, evening: two ideas from the survey built (branch `cleanup`, not pushed)
+- `context/fold.py` (`--fold`, off): a tool result over 6,000 characters becomes an excerpt after two requests, where the reread it saves is worth more than caching the text behind it again. Never with Claude: its thinking is tied to the
+  unchanged history. Free A/B on GLM running: bench `data/prereg/fold1.md`, run 52743057649, `data/fold1_eval.py`.
+- `browser`, `page_screenshot`, `desktop` are one sentence each until called without arguments (about 2,000 tokens less in every request); in an empty folder or one with a page on top the first two stay whole. Not yet tried on a live model.
+- Full suite: 2,581 tests, 0 failures, 13 skipped. An earlier pass failed two real-Chrome tests while the PC was short of memory; they pass alone.
+
+## 2026-12-30, night: `--fold` NOT TAKEN; the long functions split
+- fold1 (24 pairs, GLM-5.3-Flash, all valid), fold / plain: solves 19 against 22, price 1.09 [0.85, 1.39], requests 1.15. In the shortened sessions the same requests were 0.77 of their price whole, but the sessions were not cheaper: the saving per request does not reach the bill.
+  By the written rule "between, stays off" (not GO; the limits for DROPPED were not reached). Taken out all the same: the condition for having it was 10% off the price with no solve lost. Code: tag `fold-tried`. Not shown: that shortening causes the extra requests or the lost solves (one of the three losses had no shortening).
+- Split without a change of behaviour: `ChatApp.command`, the full-screen constructor and its keys, `Session.__init__`, the Anthropic reply reader, the shell tool. Full suites run on GitHub now, branch `karox6/cleanup`: e6b9fce green on Linux, Windows and macOS.
+- Rare tools in one sentence: KEPT. Live on GLM (bench `data/prereg/brief1.md`): 12 of 12 right and 12 of 12 with a page tool that worked, as with the full texts; page work took 88 requests against 68 at equal input tokens, other work sends about 2,000 tokens less per request (not measured on whole sessions).
+
+## 2026-12-31: check of the clean-up, and its next part
+- `tui.py` 3,194 -> 2,359 lines: commands, `@file` mentions, completion and terminal input are `chat_commands.py`, `chat_mentions.py`, `chat_completer.py`, `chat_input.py`. The 30-way if over the commands is a table (`_HANDLERS`).
+- One place instead of two for: child process groups, the words that mean paying, reading a skill file, forgetting wrapped rows, putting a shortened conversation in place. `_warmup` looks unused but holds a background task.
+- `AnthropicProvider.build_body`, `Chrome._on_event`, `digest.outcome` split. Old against new on random input: 20,000 requests and 48,000 browser events the same; 60,000 one-line results the same except 33 directory listings of a form `read` never gives.
+- Three independent reviews of everything since b11 (Codex, read only) found nine faults, all of the clean-up or the new code, none seen by the tests; repaired with a test each (eab6481), the start under SIGTERM without one.
+- No unused function is left that a word count finds; what it still lists is called by a library (key bindings, pytest hooks, prompt_toolkit).
+
+## 2026-12-31, later: no file over 400 lines, no function over 20 branches
+- 27 source files and 28 test files were longer than 400 lines (longest 2,359); now none. `scripts/code_size.py` fails CI for a longer file or a function with more than 20 branches; no exceptions. 16 to 20 branches are allowed: splitting those would move code around without making it easier to read.
+- Moved first, simplified after. Names other modules use have no underscore. The effort tables of 43 models are one rule with exceptions, equal to the tables.
+- 53 functions split by three Codex helpers, each compared with its old version on random input, and read line by line afterwards.
+- Tests split by topic with shared kits (`tests/*_kit.py`); three provider protocols share nine tests. No test was dropped: 1,454 test functions before, 1,436 after (27 became 9 with three cases each).
+- Looking for the slowest tests showed a fault of KaroX itself: SIGINT ignored by the commands of a KaroX started in the background (see CHANGELOG).
+- Whole suite: 140 files in about 140 s on a 4-core cloud machine; on GitHub, one after another, 9 to 13 minutes.
+- Breaking the safety code on purpose: tests caught 126 of 150 breaks; the gaps that mattered (expiry of tokens, long `rm` flags, hooks after a refusal) have tests now.
+- An independent review of the division found one fault: before the first message `/effort` had lost the address given on the command line, so OpenRouter's levels were not applied. Lists filled by another module at import time are whole where they are defined again. Random input and the 71 situations give the same results as 6.0.0b11 on Linux, Windows and macOS.

@@ -218,3 +218,16 @@ def test_a_file_may_become_a_folder(tmp_path):
     (tmp_path / "a").write_text("x\n")
     apply_patch(patch("*** Delete File: a\n*** Add File: a/b.txt\n+y"), tmp_path)
     assert (tmp_path / "a" / "b.txt").read_text() == "y\n"
+
+
+@pytest.mark.parametrize(
+    ("line", "says"),
+    [
+        ("*** Add File:", "Empty file path"),
+        ("*** Delete File: ", "Empty file path"),
+        ("*** Update File: a.txt\n*** Move to: ", "Empty move destination"),
+    ],
+)
+def test_a_marker_without_its_path_says_so(tmp_path: Path, line: str, says: str) -> None:
+    with pytest.raises(PatchError, match=says):
+        apply_patch(patch(line), tmp_path)

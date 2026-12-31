@@ -20,10 +20,10 @@ from collections.abc import Callable
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tests"))
+sys.path.insert(0, str(ROOT))
 
-from fake_model import FakeModel, Reply  # noqa: E402
-from term import Terminal  # noqa: E402
+from tests.fake_model import FakeModel, Reply  # noqa: E402
+from tests.term import Terminal  # noqa: E402
 
 ROWS, COLS = int(os.environ.get("FRAME_ROWS", "32")), int(os.environ.get("FRAME_COLS", "100"))
 

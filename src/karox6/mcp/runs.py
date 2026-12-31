@@ -13,25 +13,22 @@ import contextlib
 import json
 import math
 import secrets
-import subprocess
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from karox6.core.config import SessionConfig
 from karox6.core.digest import event_line
 from karox6.core.events import Event
-from karox6.core.session import Session, SessionConfig
+from karox6.core.session import Session
 from karox6.core.store import resume_kwargs
+from karox6.mcp.run_record import PendingApproval, Run, capped, git_diff, shrink
 from karox6.providers.base import Provider
 from karox6.tools.base import ApprovalRequest, Tool
-from karox6.tools.files import is_generated
 
 MAX_EVENTS = 4000
 MAX_RUNS = 200
-FIELD_CAP = 2000
-COMMAND_CAP = 20_000  # of a command to be approved: whoever says yes must see what it does
 DIFF_CAP = 40_000
 FINAL_CAP = 50_000
 REPLY_CAP = 100_000  # characters of one tool reply's JSON text, as reply_text prints it
@@ -46,62 +43,6 @@ def reply_text(data: Any) -> str:
 
 class RunError(Exception):
     """A client mistake (unknown run, bad workspace...): reported as a tool error."""
-
-
-@dataclass(slots=True)
-class PendingApproval:
-    approval_id: str
-    request: ApprovalRequest
-    future: asyncio.Future[bool]
-
-    def view(self) -> dict[str, str]:
-        return {
-            "approval_id": self.approval_id,
-            "tool": self.request.tool,
-            "command": _middle_cut(self.request.summary, COMMAND_CAP),
-            "rule": self.request.rule,
-            "reason": self.request.reason,
-        }
-
-
-@dataclass(slots=True)
-class Run:
-    run_id: str
-    session: Session
-    task: str
-    request_id: str | None
-    started: float = field(default_factory=time.time)
-    finished: float | None = None
-    status: str = "running"
-    reason: str = ""
-    final_text: str = ""
-    events: list[dict[str, Any]] = field(default_factory=list)
-    dropped: int = 0
-    pending: dict[str, PendingApproval] = field(default_factory=dict)
-    worker: asyncio.Task[None] | None = None
-    tick: asyncio.Event = field(default_factory=asyncio.Event)
-    approvals: int = 0
-    calls: dict[str, str] = field(default_factory=dict)  # call id -> argument digest
-
-    @property
-    def running(self) -> bool:
-        return self.status == "running"
-
-    def notify(self) -> None:
-        self.tick.set()
-        self.tick = asyncio.Event()
-
-    def summary(self) -> dict[str, Any]:
-        return {
-            "run_id": self.run_id,
-            "session_id": self.session.session_id,
-            "status": self.status,
-            "workspace": str(self.session.workspace),
-            "task": _cap(self.task, 300),
-            "started": _iso(self.started),
-            "finished": _iso(self.finished) if self.finished else None,
-            "pending_approvals": [p.view() for p in self.pending.values()],
-        }
 
 
 ConfigFactory = Callable[[Path], SessionConfig]
@@ -224,6 +165,9 @@ class RunManager:
             tick = run.tick
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(tick.wait(), timeout=wait_s)
+        return self._status_page(run, since, detail)
+
+    def _status_page(self, run: Run, since: int, detail: str) -> dict[str, Any]:
         events = run.events[max(since - run.dropped, 0) :]
         items: list[tuple[int, Any]]  # (event index, what the client gets for it)
         if detail == "brief":
@@ -235,7 +179,7 @@ class RunManager:
         view[key] = []
         view.update(
             next=self._next(run),
-            final_text=_cap(run.final_text, FINAL_CAP) if not run.running else "",
+            final_text=capped(run.final_text, FINAL_CAP) if not run.running else "",
             reason=run.reason,
             usage=run.session.usage.to_dict(),
             cost_usd=round(run.session.cost_usd, 6),
@@ -340,7 +284,7 @@ class RunManager:
             # Runs live in memory only, so after a restart every old id lands here. Say so
             # plainly: a model told only "unknown run_id" tends to retry it or give up.
             raise RunError(
-                f"unknown run_id {_cap(run_id, 100)!r}: this KaroX server does not know it, "
+                f"unknown run_id {capped(run_id, 100)!r}: this KaroX server does not know it, "
                 "most likely because the server was restarted (runs are kept in memory "
                 "only). The run's work is still on disk in its workspace: start a new "
                 "karox_run there and check the changes with karox_diff on that run (or with "
@@ -401,7 +345,7 @@ class RunManager:
     def _record(self, run: Run, event: Event) -> None:
         if event.type in SKIPPED_EVENTS:
             return
-        data = {k: _shrink(v) for k, v in event.to_dict().items()}
+        data = {k: shrink(v) for k, v in event.to_dict().items()}
         data["i"] = self._next(run)
         line = event_line(event, run.calls)
         if line:
@@ -435,67 +379,3 @@ class RunManager:
         finally:
             run.pending.pop(approval_id, None)
             run.notify()
-
-
-def git_diff(workspace: Path, base: str | None = "HEAD") -> tuple[str | None, list[str]]:
-    def git(*args: str, input_text: str | None = None) -> subprocess.CompletedProcess[str]:
-        # never inherit stdin (the stdio MCP pipe): DEVNULL, or the given input
-        return subprocess.run(
-            ["git", "-C", str(workspace), *args],
-            stdin=subprocess.DEVNULL if input_text is None else None,
-            input=input_text,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=30,
-            check=False,
-        )
-
-    try:
-        inside = git("rev-parse", "--is-inside-work-tree")
-        if inside.returncode != 0 or inside.stdout.strip() != "true":
-            return None, []
-        ref = base
-        if ref is None:
-            empty = git("hash-object", "-t", "tree", "--stdin", input_text="")
-            ref = empty.stdout.strip() if empty.returncode == 0 and empty.stdout.strip() else "HEAD"
-        diff = git("diff", ref, "--no-color", "--", ".")
-        if diff.returncode != 0:  # no commits yet
-            diff = git("diff", "--no-color", "--", ".")
-        # -z: names as they are (core.quotePath would print "Ж.txt" as "\320\226.txt").
-        untracked = git("ls-files", "-z", "--others", "--exclude-standard", "--", ".")
-    except (OSError, subprocess.TimeoutExpired):
-        return None, []
-    paths = [line for line in untracked.stdout.split("\0") if line and not is_generated(line)]
-    return diff.stdout, paths[:500]
-
-
-def _shrink(value: Any) -> Any:
-    if isinstance(value, str):
-        return _cap(value, FIELD_CAP)
-    if isinstance(value, list):
-        return [_shrink(v) for v in value[:50]]
-    if isinstance(value, dict):
-        return {k: _shrink(v) for k, v in value.items()}
-    return value
-
-
-def _cap(text: str, limit: int) -> str:
-    if len(text) <= limit:
-        return text
-    return text[: limit - 40] + f"... [{len(text) - limit + 40} chars cut]"
-
-
-def _middle_cut(text: str, limit: int) -> str:
-    if len(text) <= limit:
-        return text
-    half = limit // 2
-    hidden = len(text) - 2 * half
-    return f"{text[:half]}\n[... {hidden} CHARACTERS NOT SHOWN ...]\n{text[-half:]}"
-
-
-def _iso(ts: float | None) -> str | None:
-    if ts is None:
-        return None
-    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))

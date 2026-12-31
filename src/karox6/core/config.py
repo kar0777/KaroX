@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from karox6.core.messages import Price
-from karox6.providers.base import RetryPolicy
+from karox6.providers.retry import RetryPolicy
 from karox6.settings import default_home
 
 # The user's decision (2026-11-17, again 2026-12-30). A conversation is shortened at 80% of it;
@@ -49,10 +49,7 @@ class SessionConfig:
     skills: bool = False  # list installed skills and offer the `skill` tool (CLI: on)
     hooks: bool = False  # run the user's and plugins' hooks (karox6.hooks; CLI: on)
     final_check: bool = False  # offer final_check: the last verification in one call (CLI: on)
-    fresh_read: bool = False  # a fresh read of newly built files before finishing (A/B)
-    fresh_look: bool = False  # the same with pictures of a newly built page (A/B)
-    fresh_early: bool = False  # both as soon as the agent begins to test, not at the end (A/B)
-    page_tests: bool = False  # the browser tool runs a file of page tests again and again (A/B)
+    memory: bool = False  # the project's last sessions, told with the first message (A/B)
     progress_guard: bool = True  # wrap-up notice after prolonged steps without progress
     retry: RetryPolicy = field(default_factory=RetryPolicy)
 

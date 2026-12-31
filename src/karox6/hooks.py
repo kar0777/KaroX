@@ -43,15 +43,13 @@ import contextlib
 import json
 import os
 import re
-import subprocess
-import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from karox6.lifetime import child_priority, join_karox_job
-from karox6.tools.proc import decode_output, kill_tree
+from karox6.lifetime import join_karox_job
+from karox6.tools.proc import decode_output, kill_tree, own_group
 from karox6.tools.shell import ShellInfo
 
 EVENTS = ("PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop", "SessionStart")
@@ -93,6 +91,21 @@ class Outcome:
     halt: bool = False  # {"continue": false}: end the run (reason: stopReason)
     updated_input: dict[str, Any] | None = None  # PreToolUse: run the call with these
     ask: str | None = None  # PreToolUse: run the call only if the user says yes; why
+
+    def apply_decision(self, event: str, answer: dict[str, Any], specific: dict[str, Any]) -> None:
+        decision = str(answer.get("decision") or "").lower()
+        permission = str(specific.get("permissionDecision") or "").lower()
+        if answer.get("continue") is False:
+            self.halt = True
+            self.reason = str(answer.get("stopReason") or answer.get("reason") or "")
+        elif decision in ("block", "deny") or permission == "deny":
+            self.block = True
+            self.reason = str(
+                answer.get("reason") or specific.get("permissionDecisionReason") or ""
+            )
+        elif event == "PreToolUse" and permission == "ask":
+            self.ask = str(specific.get("permissionDecisionReason") or "a hook asks")[:500]
+        self.reason = self.reason[:MAX_OUTPUT_CHARS]
 
 
 def enabled(setting: Any = None) -> bool:
@@ -188,11 +201,7 @@ class Hooks:
         return any(h.event == event for h in self.hooks)
 
     async def run(
-        self,
-        event: str,
-        payload: dict[str, Any],
-        tool: str | None = None,
-        match: str | None = None,
+        self, event: str, payload: dict[str, Any], tool: str | None = None, match: str | None = None
     ) -> Outcome:
         """Run every hook of ``event`` whose matcher fits ``tool`` (or ``match``, e.g.
         SessionStart's source) one after another."""
@@ -251,19 +260,7 @@ class Hooks:
             return
         specific = answer.get("hookSpecificOutput")
         specific = specific if isinstance(specific, dict) else {}
-        decision = str(answer.get("decision") or "").lower()
-        permission = str(specific.get("permissionDecision") or "").lower()
-        if answer.get("continue") is False:
-            outcome.halt = True
-            outcome.reason = str(answer.get("stopReason") or answer.get("reason") or "")
-        elif decision in ("block", "deny") or permission == "deny":
-            outcome.block = True
-            outcome.reason = str(
-                answer.get("reason") or specific.get("permissionDecisionReason") or ""
-            )
-        elif event == "PreToolUse" and permission == "ask":
-            outcome.ask = str(specific.get("permissionDecisionReason") or "a hook asks")[:500]
-        outcome.reason = outcome.reason[:MAX_OUTPUT_CHARS]
+        outcome.apply_decision(event, answer, specific)
         updated = specific.get("updatedInput")
         if event == "PreToolUse" and isinstance(updated, dict) and not outcome.block:
             outcome.updated_input = updated
@@ -303,11 +300,6 @@ class Hooks:
     async def _spawn(
         self, hook: Hook, data: bytes, env: dict[str, str], script: Path | None
     ) -> tuple[int | None, str, str]:
-        kwargs: dict[str, Any] = {}
-        if sys.platform == "win32":
-            kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | child_priority()
-        else:
-            kwargs["start_new_session"] = True  # its own group: a timeout kills the whole tree
         join_karox_job()  # Windows: a hook also dies with KaroX
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -317,7 +309,7 @@ class Hooks:
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                **kwargs,
+                **own_group(),
             )
         except OSError as exc:
             return 1, "", f"cannot start: {exc}"

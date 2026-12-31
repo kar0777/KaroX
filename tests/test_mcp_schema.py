@@ -1,88 +1,22 @@
-"""Argument schemas of MCP servers in a form every API takes. The rules below are refusals
-the APIs were seen to give; each one fails the whole request, whatever tool is used."""
+"""Schemas of MCP tools in the words of each provider."""
+
+from __future__ import annotations
 
 import asyncio
-import random
-import re
 import time
 
 import pytest
+from tests.mcp_schema_kit import gemini_refuses, refused
+from tests.scripted import ScriptedProvider, Turn
 
-from karox6.core.session import Session, SessionConfig
-from karox6.mcp.client import McpServerHandle, McpTool
+from karox6.core.config import SessionConfig
+from karox6.core.session import Session
+from karox6.mcp.remote_tool import McpServerHandle, McpTool
 from karox6.mcp.schema import portable
 from karox6.mcp.shelf import shelve
 from karox6.providers.base import ProviderError
-from karox6.providers.gemini import _SCHEMA_KEYS, _schema
-from karox6.providers.scripted import ScriptedProvider, Turn
+from karox6.providers.gemini import _schema
 from karox6.tools.base import ToolArgsError, ToolResult, parse_arguments
-
-UNIONS = ("anyOf", "oneOf", "allOf")
-TYPES = {"string", "number", "integer", "boolean", "array", "object", "null"}
-
-
-def nested(schema):
-    """Every schema inside ``schema``, itself first."""
-    yield schema
-    for key in ("properties", "$defs", "definitions", "patternProperties"):
-        for child in schema.get(key, {}).values():
-            yield from nested(child)
-    for key in (*UNIONS, "prefixItems"):
-        for child in schema.get(key, []):
-            yield from nested(child)
-    for key in ("items", "additionalProperties", "not"):
-        if isinstance(schema.get(key), dict):
-            yield from nested(schema[key])
-
-
-def refused(schema):
-    """What OpenAI or Anthropic would refuse in an MCP tool's schema."""
-    if schema.get("type") != "object" or not isinstance(schema.get("properties"), dict):
-        return "no object with properties"
-    if any(k in schema for k in (*UNIONS, "enum", "const", "not", "$ref")):
-        return "a union at the top"
-    if not all(re.fullmatch(r"[a-zA-Z0-9_.-]{1,64}", k) for k in schema["properties"]):
-        return "property name"
-    for node in nested(schema):
-        if not isinstance(node, dict):
-            return "not a schema"
-        kinds = node.get("type", [])
-        kinds = kinds if isinstance(kinds, list) else [kinds]
-        if not set(kinds) <= TYPES:
-            return "type"
-        if "array" in kinds and not isinstance(node.get("items"), dict):
-            return "array without items"
-        if any(isinstance(node.get(k), bool) for k in ("exclusiveMinimum", "exclusiveMaximum")):
-            return "draft 4"
-        names = node.get("required", [])
-        if not isinstance(names, list) or len(set(names)) != len(names):
-            return "required"
-        if "pattern" in node:
-            re.compile(node["pattern"])
-        if "$ref" in node:
-            target = schema
-            for part in node["$ref"][2:].split("/") if node["$ref"] != "#" else ():
-                if part not in target:
-                    return "dangling $ref"
-                target = target[part]
-    return None
-
-
-def gemini_refuses(schema):
-    known = _SCHEMA_KEYS | {"type", "format", "enum", "items", "properties", "required", "anyOf"}
-    for node in nested(schema):
-        if set(node) - known:
-            return f"unknown name {set(node) - known}"
-        if not isinstance(node.get("type", ""), str):
-            return "a list of types"
-        if not all(isinstance(v, str) and v for v in node.get("enum", [])):
-            return "enum of something else than texts"
-        if not set(node.get("required", [])) <= set(node.get("properties", {})):
-            return "required without a property"
-        if node.get("type") == "array" and "items" not in node:
-            return "array without items"
-    return None
-
 
 NUMBER = {"type": "integer", "exclusiveMinimum": 0}
 REAL = {
@@ -272,67 +206,6 @@ def test_gemini_gets_its_own_words():
     assert fields["who"] == {"type": "string", "nullable": True}
     assert fields["tree"]["properties"]["next"]["type"] == "object"
     assert fields["additionalProperties"] == {"type": "boolean"}
-
-
-def odd_schema(r, depth=0):
-    """A schema as nobody should write it."""
-    node = {}
-    for key in r.sample(ODD_KEYS, r.randint(0, 6)):
-        if key in (*UNIONS, "prefixItems"):
-            node[key] = (
-                [odd_schema(r, depth + 1) for _ in range(r.randint(0, 3))] if depth < 4 else []
-            )
-        elif key in ("properties", "$defs", "definitions"):
-            names = r.sample(
-                ["a", "b", "$c", "d e", "", "id", "type", "\u00fc" * 70], r.randint(0, 4)
-            )
-            node[key] = {n: odd_schema(r, depth + 1) if depth < 4 else {} for n in names}
-        elif key in ("items", "additionalProperties", "not", "if", "then", "else"):
-            some = odd_schema(r, depth + 1) if depth < 4 else {}
-            node[key] = r.choice([some, some, True, False, None, [some, {}]])
-        else:
-            node[key] = r.choice(
-                ODD_VALUES.get(key, [None, 1, "x", [], {}, True, 1e300, float("nan")])
-            )
-    return node
-
-
-ODD_KEYS = [
-    *(*UNIONS, "prefixItems", "properties", "properties", "$defs", "definitions", "items"),
-    *("additionalProperties", "not", "if", "then", "else", "type", "type", "type", "required"),
-    *("enum", "const", "$ref", "exclusiveMinimum", "minimum", "pattern", "description", "format"),
-    *("$schema", "nullable", "maxItems", "default"),
-]
-ODD_VALUES = {
-    "type": [
-        "object",
-        "object",
-        "array",
-        "string",
-        ["array", "null"],
-        "any",
-        "INTEGER",
-        None,
-        5,
-        [],
-    ],
-    "required": [["a"], ["a", "a", "zz"], True, None, [1], "a"],
-    "enum": [[], ["x", ""], [1, None], [True, 1], None, "x"],
-    "$ref": ["#", "#/$defs/a", "#/definitions/b", "#/nowhere", "http://x/y", None, "#/anyOf/0"],
-    "pattern": ["^a$", "[", "\\p{L}+", None, 3],
-    "exclusiveMinimum": [True, False, 0, 2**70],
-}
-
-
-def test_random_schemas_are_always_taken():
-    r = random.Random(5)
-    for _ in range(3000):
-        given = odd_schema(r)
-        sent, own, _ = portable(given)
-        assert refused(sent) is None, given
-        assert set(own) <= set(sent["properties"])
-        assert gemini_refuses(_schema(sent)) is None, given
-        assert portable(sent)[0] == sent, given
 
 
 class Strict(ScriptedProvider):

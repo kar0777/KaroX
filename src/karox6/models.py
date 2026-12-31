@@ -26,9 +26,7 @@ from __future__ import annotations
 import contextlib
 import fnmatch
 import json
-import os
 import re
-import tempfile
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -227,22 +225,14 @@ def remember_listed(
 
 
 def _write(home: Path, data: dict[str, Any]) -> None:
+    from karox6.tools.atomic import write_atomic
+
     with contextlib.suppress(OSError):
-        home.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=home, prefix=".models-", suffix=".json")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(data, handle, indent=1, ensure_ascii=False)
-            os.replace(tmp, home / FILE_NAME)
-        except OSError:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp)
-            raise
+        write_atomic(home / FILE_NAME, json.dumps(data, indent=1, ensure_ascii=False).encode())
 
 
 _NO_IMAGES = re.compile(
-    r"image|vision|multimodal|multi-modal|image_url|content type|unsupported content",
-    re.IGNORECASE,
+    r"image|vision|multimodal|multi-modal|image_url|content type|unsupported content", re.IGNORECASE
 )
 
 

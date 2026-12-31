@@ -58,10 +58,7 @@ class TurnDisplay:
     """
 
     def __init__(
-        self,
-        write: Callable[[str], None],
-        status: Callable[[], str],
-        interrupt: Callable[[], None],
+        self, write: Callable[[str], None], status: Callable[[], str], interrupt: Callable[[], None]
     ) -> None:
         self._write = write
         self._pending: list[str] = []

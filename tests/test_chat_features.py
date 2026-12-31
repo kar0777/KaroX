@@ -1,90 +1,28 @@
-"""Chat features: /undo and /redo, /fork, /init, pictures, /mcp, the change preview."""
+"""/undo, /redo, /fork, /init, /mcp and hints."""
 
-import asyncio
-import contextlib
+from __future__ import annotations
+
 import json
-import os
 import shutil
-import struct
 import time
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from tests.chat_kit import chat
+from tests.scripted import Turn
 
-from karox6 import chat_features, cli, clipboard, tui
-from karox6.chat_features import (
-    McpState,
-    closest_command,
-    diff_preview,
-    find_images,
-    last_code_block,
-    mcp_report,
-    picture_chip,
-)
-from karox6.core.messages import Message
-from karox6.core.session import SessionConfig
+from karox6 import chat_features, chat_undo, cli_args
+from karox6.chat_features import McpState, closest_command, diff_preview, mcp_report
 from karox6.core.store import SessionStore
-from karox6.providers.anthropic import AnthropicProvider
-from karox6.providers.base import ModelRequest
-from karox6.providers.gemini import GeminiProvider
-from karox6.providers.openai_chat import to_wire
-from karox6.providers.openai_responses import OpenAIResponsesProvider
-from karox6.providers.scripted import ScriptedProvider, Turn
-from karox6.tools.screen import encode_png
-from karox6.tui import ChatApp
-from karox6.tui_text import Palette, _glyphs
+from karox6.tui_text import Palette, glyph_set
 
 needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
 PLAIN = Palette(False)
-GLYPH = _glyphs("utf-8")
-
-
-class Term:
-    """Scripted terminal: each line is text, or a callable run right before it is read."""
-
-    def __init__(self, lines):
-        self.lines = list(lines)
-        self.out = []
-
-    async def read_line(self, prompt):
-        if not self.lines:
-            raise EOFError
-        line = self.lines.pop(0)
-        if callable(line):
-            line()
-            return await self.read_line(prompt)
-        return line
-
-    def write(self, text):
-        self.out.append(text)
-
-    @property
-    def text(self):
-        return "".join(self.out)
-
-
-def chat(tmp_path, turns, lines, **kwargs):
-    ws = tmp_path / "ws"
-    ws.mkdir(exist_ok=True)
-    term = Term(lines)
-    provider = ScriptedProvider(list(turns))
-    app = ChatApp(
-        config=SessionConfig(model="test", workspace=ws, home=tmp_path / "home"),
-        provider=provider,
-        read_line=term.read_line,
-        write=term.write,
-        **kwargs,
-    )
-    assert asyncio.run(app.run()) == 0
-    return app, provider, term, ws
+GLYPH = glyph_set("utf-8")
 
 
 def write_turn(path, content, reply="done"):
     return [Turn(calls=[("write", {"file_path": path, "content": content})]), Turn(text=reply)]
-
-
-# -- /undo, /redo ---------------------------------------------------------------------
 
 
 @needs_git
@@ -132,8 +70,8 @@ def slow_snapshots(monkeypatch, seconds, patience):
         return real(self)
 
     monkeypatch.setattr(Checkpoints, "snapshot", snapshot)
-    monkeypatch.setattr(tui, "SNAPSHOT_WAIT_S", 0.01)
-    monkeypatch.setattr(tui, "SNAPSHOT_CHANGE_WAIT_S", patience)
+    monkeypatch.setattr(chat_undo, "SNAPSHOT_WAIT_S", 0.01)
+    monkeypatch.setattr(chat_undo, "SNAPSHOT_CHANGE_WAIT_S", patience)
 
 
 @needs_git
@@ -207,9 +145,6 @@ def test_a_new_turn_clears_redo_and_new_or_resume_clear_undo(tmp_path):
     assert "nothing to undo" in term.text  # /new: the old session's turns are not this one's
 
 
-# -- /fork ----------------------------------------------------------------------------
-
-
 def test_fork_continues_in_a_copy_and_leaves_the_original(tmp_path):
     turns = [Turn(text="first answer"), Turn(text="second answer")]
     app, provider, term, _ = chat(tmp_path, turns, ["/fork", "hello", "/fork", "more", "/quit"])
@@ -230,13 +165,12 @@ def test_fork_continues_in_a_copy_and_leaves_the_original(tmp_path):
 
 
 def test_cli_flags_continue_and_fork():
-    args = cli._parser({}).parse_args(["chat", "--model", "m", "--continue"])
+    args = cli_args.build_parser({}).parse_args(["chat", "--model", "m", "--continue"])
     assert args.resume == "last"
-    args = cli._parser({}).parse_args(["chat", "--model", "m", "--fork", "last", "--no-undo"])
+    args = cli_args.build_parser({}).parse_args(
+        ["chat", "--model", "m", "--fork", "last", "--no-undo"]
+    )
     assert (args.fork, args.resume, args.no_undo) == ("last", None, True)
-
-
-# -- /init ----------------------------------------------------------------------------
 
 
 def test_init_asks_for_agents_md_and_is_named_in_undo(tmp_path):
@@ -247,130 +181,6 @@ def test_init_asks_for_agents_md_and_is_named_in_undo(tmp_path):
     assert "Pay special attention to" not in first
     assert provider.requests[1].messages[-1].content.endswith("Pay special attention to: the tests")
     assert "undid: /init the tests" in term.text
-
-
-# -- pictures -------------------------------------------------------------------------
-
-
-def png(path: Path, width=2, height=2) -> Path:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(encode_png(width, height, bytes([200, 30, 30]) * (width * height)))
-    return path
-
-
-def test_a_picture_named_in_the_message_is_attached_and_kept_with_the_session(tmp_path):
-    ws = tmp_path / "ws"
-    png(ws / "shots" / "bug.png", 3, 2)
-    app, provider, term, _ = chat(
-        tmp_path,
-        [Turn(text="I see it"), Turn(text="still")],
-        ["why? @shots/bug.png", "and now?", "/quit"],
-    )
-    user = provider.requests[0].messages[-1]
-    assert user.content == "why? [image 1]"
-    assert len(user.images) == 1
-    stored = Path(user.images[0]["path"])
-    assert stored.parent == app.session.store.dir / "images"
-    assert stored.read_bytes() == (ws / "shots" / "bug.png").read_bytes()
-    assert user.images[0]["media_type"] == "image/png"
-    assert "[picture 1: 3x2 PNG, " in term.text
-    # the picture stays in the conversation on later requests and after a resume
-    assert provider.requests[1].messages[0].images == user.images
-    saved = SessionStore.load(tmp_path / "home", app.session.session_id)
-    assert saved.messages[0].images == user.images
-
-
-def test_finding_pictures_in_a_message(tmp_path):
-    png(tmp_path / "a.png")
-    png(tmp_path / "my shots" / "b c.JPG")
-    absolute = png(tmp_path / "abs.webp")
-    found = find_images(f'see @a.png and "my shots/b c.JPG" and {absolute} and @a.png', tmp_path)
-    assert [p.name for p in found.paths] == ["a.png", "b c.JPG", "abs.webp"]
-    assert found.text == "see [image 1] and [image 2] and [image 3] and [image 1]"
-    # a bare name in a sentence is not an attachment; a missing @picture is said
-    assert find_images("please fix a.png and logo.png", tmp_path).paths == []
-    missing = find_images("look @nope.png", tmp_path)
-    assert missing.paths == []
-    assert missing.warnings == ["skipped @nope.png (no such picture)"]
-    (tmp_path / "huge.png").write_bytes(b"x" * (5 * 1024 * 1024 + 1))
-    big = find_images("@huge.png", tmp_path)
-    assert big.paths == []
-    assert "pictures up to 5 MB" in big.warnings[0]
-    # numbering continues after pictures that are already waiting (from /paste)
-    assert find_images("@a.png", tmp_path, already=2).text == "[image 3]"
-
-
-def test_pictures_on_the_wire_for_every_provider(tmp_path):
-    picture = png(tmp_path / "p.png")
-    data = __import__("base64").b64encode(picture.read_bytes()).decode()
-    image = {"path": str(picture), "media_type": "image/png"}
-    gone = {"path": str(tmp_path / "deleted.png"), "media_type": "image/png"}
-    message = Message("user", "what is this?", images=[image, gone])
-    request = ModelRequest("m", "sys", [message])
-
-    wire = to_wire(message)
-    assert wire["content"][0] == {"type": "text", "text": "what is this?"}
-    assert wire["content"][1]["image_url"]["url"] == f"data:image/png;base64,{data}"
-    assert wire["content"][2] == {
-        "type": "text",
-        "text": "[image deleted.png is no longer available]",
-    }
-    assert to_wire(Message("user", "plain")) == {"role": "user", "content": "plain"}
-
-    blocks = AnthropicProvider("https://x").build_body(request)["messages"][0]["content"]
-    assert blocks[0] == {
-        "type": "image",
-        "source": {"type": "base64", "media_type": "image/png", "data": data},
-    }
-    assert [b["type"] for b in blocks] == ["image", "text", "text"]
-    assert blocks[-1]["text"] == "what is this?"
-
-    parts = GeminiProvider("https://x").build_body(request)["contents"][0]["parts"]
-    assert parts[0] == {"inlineData": {"mimeType": "image/png", "data": data}}
-    assert parts[-1]["text"] == "what is this?"
-
-    items = OpenAIResponsesProvider("https://x").build_body(request)["input"][0]["content"]
-    assert items[0] == {"type": "input_text", "text": "what is this?"}
-    assert items[1] == {"type": "input_image", "image_url": f"data:image/png;base64,{data}"}
-
-
-def test_paste_keeps_the_clipboard_picture_for_the_next_message(tmp_path, monkeypatch):
-    def grab(target):
-        return png(target, 4, 4)
-
-    monkeypatch.setattr(clipboard, "grab_image", grab)
-    _, provider, term, _ = chat(tmp_path, [Turn(text="ok")], ["/paste", "what is on it?", "/quit"])
-    assert "[picture 1: 4x4 PNG, " in term.text
-    user = provider.requests[0].messages[-1]
-    assert len(user.images) == 1
-    assert user.content == "what is on it?"
-
-    def nothing(target):
-        raise clipboard.ClipboardError("the clipboard holds no picture")
-
-    monkeypatch.setattr(clipboard, "grab_image", nothing)
-    _, provider, term, _ = chat(tmp_path, [Turn(text="ok")], ["/paste", "hello", "/quit"])
-    assert "the clipboard holds no picture" in term.text
-    assert provider.requests[0].messages[-1].images == []
-
-
-def test_windows_clipboard_bitmaps_become_png():
-    header = struct.pack("<IiiHHIIiiII", 40, 2, 2, 1, 24, 0, 0, 0, 0, 0, 0)
-    blue, red = bytes([255, 0, 0]), bytes([0, 0, 255])  # stored as B, G, R
-    bottom_up = header + blue * 2 + b"\0\0" + red * 2 + b"\0\0"  # rows padded to 4 bytes
-    out = clipboard.dib_to_png(bottom_up)
-    assert out == encode_png(2, 2, bytes([255, 0, 0]) * 2 + bytes([0, 0, 255]) * 2)  # red on top
-    top_down = struct.pack("<IiiHHIIiiII", 40, 1, -2, 1, 32, 0, 0, 0, 0, 0, 0)
-    out = clipboard.dib_to_png(top_down + bytes([1, 2, 3, 255]) + bytes([4, 5, 6, 255]))
-    assert out == encode_png(1, 2, bytes([3, 2, 1, 6, 5, 4]))
-    eight_bit = struct.pack("<IiiHHIIiiII", 40, 1, 1, 1, 8, 0, 0, 0, 0, 0, 0) + b"\0" * 8
-    with pytest.raises(clipboard.ClipboardError, match="8 bits per pixel"):
-        clipboard.dib_to_png(eight_bit)
-    with pytest.raises(clipboard.ClipboardError, match="cut short"):
-        clipboard.dib_to_png(header + b"\0" * 3)
-
-
-# -- the change preview ---------------------------------------------------------------
 
 
 def test_diff_preview_numbers_lines_and_caps_long_changes():
@@ -407,9 +217,6 @@ def test_an_edit_shows_what_it_changed_under_its_line(tmp_path):
     assert "+1 -1" in lines[at]
     assert lines[at + 1] == "      5 - print('hi')"
     assert lines[at + 2] == "      5 + print('hello')"
-
-
-# -- /mcp, hints ----------------------------------------------------------------------
 
 
 def test_mcp_screen(tmp_path):
@@ -462,278 +269,6 @@ def test_init_prompt_is_generic():
     assert "agents.md" in text
     assert "single test" in text
     assert "do not change any other file" in text
-
-
-PNG = b"\x89PNG\r\n\x1a\n" + b"picture"
-
-
-def _clipboard_tools(monkeypatch, present, outputs):
-    """Stand-ins for the clipboard programs: which exist, and what each one prints."""
-    calls = []
-    monkeypatch.setattr(clipboard.shutil, "which", lambda name: name if name in present else None)
-
-    def run(command):
-        calls.append(command[0])
-        return outputs.get(command[0])
-
-    monkeypatch.setattr(clipboard, "_run", run)
-    return calls
-
-
-def test_linux_clipboard_asks_wayland_first_then_x11(monkeypatch):
-    calls = _clipboard_tools(monkeypatch, {"wl-paste", "xclip"}, {"wl-paste": PNG})
-    assert clipboard._linux_png() == PNG
-    assert calls == ["wl-paste"]
-    # wl-paste is installed but the session is X11 (it prints nothing): xclip answers
-    calls = _clipboard_tools(monkeypatch, {"wl-paste", "xclip"}, {"xclip": PNG})
-    assert clipboard._linux_png() == PNG
-    assert calls == ["wl-paste", "xclip"]
-    # a tool is there and the clipboard holds text: no picture
-    _clipboard_tools(monkeypatch, {"xclip"}, {})
-    assert clipboard._linux_png() is None
-
-
-def test_linux_clipboard_without_a_tool_names_what_to_install(monkeypatch):
-    _clipboard_tools(monkeypatch, set(), {})
-    with pytest.raises(clipboard.ClipboardError, match=r"wl-paste \(Wayland\) or xclip"):
-        clipboard._linux_png()
-
-
-def test_mac_clipboard_through_pngpaste_or_applescript(tmp_path, monkeypatch):
-    target = tmp_path / "images" / "clipboard.png"
-    calls = _clipboard_tools(monkeypatch, {"pngpaste"}, {"pngpaste": PNG})
-    assert clipboard._mac_png(target) == PNG
-    assert calls == ["pngpaste"]
-
-    def osascript(command):  # the script writes the picture to the file it names
-        assert command[:2] == ["osascript", "-e"]
-        target.write_bytes(PNG)
-
-    monkeypatch.setattr(clipboard, "_run", osascript)
-    monkeypatch.setattr(clipboard.shutil, "which", lambda _name: None)
-    assert clipboard._mac_png(target) == PNG
-
-
-def test_mac_clipboard_without_a_picture_leaves_no_empty_file(tmp_path, monkeypatch):
-    target = tmp_path / "images" / "clipboard.png"
-
-    def osascript(_command):  # the script opens the file, then finds no picture to write
-        target.write_bytes(b"")
-
-    monkeypatch.setattr(clipboard, "_run", osascript)
-    monkeypatch.setattr(clipboard.shutil, "which", lambda _name: None)
-    assert clipboard._mac_png(target) is None
-    assert not target.exists()
-
-
-# -- clipboard text (drag copy, /copy, Ctrl+V) ----------------------------------------
-
-
-def test_copy_text_prefers_wl_copy_then_xclip_then_xsel(monkeypatch):
-    calls = []
-
-    def pipe(command, data):
-        calls.append((command[0], data))
-
-    monkeypatch.setattr(clipboard, "_pipe", pipe)
-    monkeypatch.setattr(clipboard.shutil, "which", lambda name: name if name != "pbcopy" else None)
-    monkeypatch.setattr(clipboard.sys, "platform", "linux")
-    assert clipboard.copy_text("Привет") == "wl-copy"
-    monkeypatch.setattr(clipboard.shutil, "which", lambda name: name if name in {"xsel"} else None)
-    assert clipboard.copy_text("text") == "xsel"
-    assert calls == [("wl-copy", "Привет".encode()), ("xsel", b"text")]
-
-
-def test_copy_text_falls_back_to_osc52_and_reports_why(monkeypatch):
-    sent = []
-    monkeypatch.setattr(clipboard.shutil, "which", lambda _name: None)
-    monkeypatch.setattr(clipboard.sys, "platform", "linux")
-    assert clipboard.copy_text("over ssh", emit_osc52=sent.append) == "osc52"
-    assert sent == [clipboard.osc52("over ssh")]
-    with pytest.raises(clipboard.ClipboardError, match="wl-copy, xclip or xsel"):
-        clipboard.copy_text("nothing works")
-
-
-def test_osc52_carries_the_text_base64_for_the_terminal():
-    import base64
-
-    seq = clipboard.osc52("привет мир")
-    assert seq.startswith("\x1b]52;c;")
-    assert seq.endswith("\x07")
-    assert base64.b64decode(seq[7:-1]) == "привет мир".encode()
-
-
-def test_grab_text_reads_the_available_tool(monkeypatch):
-    calls = []
-
-    def run(command):
-        calls.append(command[0])
-        return b"the text"
-
-    monkeypatch.setattr(clipboard, "_run", run)
-    monkeypatch.setattr(clipboard.shutil, "which", lambda name: name == "xclip")
-    monkeypatch.setattr(clipboard.sys, "platform", "linux")
-    assert clipboard.grab_text() == "the text"
-    assert calls == ["xclip"]
-    # an image-only clipboard reads as no text
-    monkeypatch.setattr(clipboard, "_run", lambda _c: b"")
-    assert clipboard.grab_text() is None
-    monkeypatch.setattr(clipboard.shutil, "which", lambda _name: None)
-    with pytest.raises(clipboard.ClipboardError, match="wl-paste"):
-        clipboard.grab_text()
-
-
-def test_the_fake_clipboard_dir_round_trips_text_and_pictures(tmp_path, monkeypatch):
-    fake = tmp_path / "clip"
-    monkeypatch.setenv("KAROX_FAKE_CLIPBOARD", str(fake))
-    assert clipboard.copy_text("скопировано") == "fake"
-    assert (fake / "text").read_text(encoding="utf-8") == "скопировано"
-    assert clipboard.grab_text() == "скопировано"
-    with pytest.raises(clipboard.ClipboardError, match="no picture"):
-        clipboard.grab_image(fake / "out.png")
-    png(fake / "image.png", 3, 2)
-    out = fake / "out.png"
-    assert clipboard.grab_image(out).read_bytes() == (fake / "image.png").read_bytes()
-    monkeypatch.delenv("KAROX_FAKE_CLIPBOARD")
-
-
-def test_pipe_reports_a_failed_tool(monkeypatch):
-    def boom(*_args, **_kwargs):
-        raise OSError("gone")
-
-    monkeypatch.setattr(clipboard.subprocess, "run", boom)
-    with pytest.raises(clipboard.ClipboardError, match="wl-copy failed to start"):
-        clipboard._pipe(["wl-copy"], b"x")
-
-
-@pytest.mark.skipif(
-    os.environ.get("KAROX_REAL_CLIPBOARD_TEST") != "1",
-    reason="touches the real clipboard; KAROX_REAL_CLIPBOARD_TEST=1 runs it",
-)
-def test_the_real_clipboard_survives_copy_and_restore(tmp_path):
-    """The user's own clipboard is saved whole (on Windows every memory format: text,
-    picture, files; elsewhere the text, and a clipboard holding a picture skips the
-    test, since no tool here can put it back), replaced by known texts, verified, and
-    put back in a ``finally``, so a failing check in the middle cannot lose it."""
-    import pickle
-    import sys
-
-    from clip_tools import restore, snapshot
-
-    sample = "karox6 clipboard test — привет"
-    if sys.platform == "win32":
-        api = clipboard._win32()
-        saved = snapshot(api)
-        (tmp_path / "clipboard-backup.pickle").write_bytes(pickle.dumps(saved))  # if all else fails
-        try:
-            clipboard.copy_text(sample)
-            assert clipboard.grab_text() == sample
-            long = "строка\n" * 5000  # a big block, and a text with a NUL in it
-            clipboard.copy_text(long)
-            assert clipboard.grab_text() == long
-            clipboard.copy_text("a\0b")
-            assert clipboard.grab_text() == "ab"
-        finally:
-            restore(api, saved)
-        assert dict(snapshot(api)) == dict(saved)
-        return
-    try:
-        clipboard.grab_image(tmp_path / "before.png")
-    except clipboard.ClipboardError:
-        pass
-    else:
-        pytest.skip("the clipboard holds a picture this platform could not put back")
-    before = None
-    with contextlib.suppress(clipboard.ClipboardError):
-        before = clipboard.grab_text()
-    try:
-        clipboard.copy_text(sample)
-        assert clipboard.grab_text() == sample
-    finally:
-        if before is not None:
-            clipboard.copy_text(before)
-
-
-# -- the chip a waiting or attached picture shows --------------------------------------
-
-
-def test_picture_chip_names_kind_size_and_dimensions(tmp_path):
-    path = png(tmp_path / "shot.png", 4, 3)
-    size = path.stat().st_size
-    assert picture_chip(path, 1) == f"[picture 1: 4x3 PNG, {size} B]"
-    assert picture_chip(path, 2).startswith("[picture 2:")
-    other = tmp_path / "scan.jpg"
-    other.write_bytes(b"x" * 2048)
-    assert picture_chip(other, 3) == "[picture 3: JPG, 2 KB]"
-    assert picture_chip(tmp_path / "gone.png", 1) == "[picture 1: PNG, 0 B]"
-
-
-def test_last_code_block_takes_the_last_fenced_block():
-    text = "one\n```py\nprint(1)\n```\ntwo\n```\nprint(2)\nprint(3)\n```\nend"
-    assert last_code_block(text) == "print(2)\nprint(3)"
-    assert last_code_block("no blocks here") is None
-
-
-# -- /copy ----------------------------------------------------------------------------
-
-
-def test_copy_puts_the_last_answer_or_its_code_on_the_clipboard(tmp_path):
-    copied = []
-    answer = "here is how:\n```py\nprint('hi')\n```\nuse it well"
-    _, _, term, _ = chat(
-        tmp_path,
-        [Turn(text="first answer"), Turn(text=answer)],
-        ["one", "two", "/copy", "/copy code", "/copy 2", "/copy 9", "/copy x", "/quit"],
-        copy_to_clipboard=lambda text: copied.append(text) or "fake",
-    )
-    assert copied == [answer, "print('hi')", "first answer"]
-    assert "copied" in term.text
-    assert "(code block)" in term.text
-    assert "there is no answer 9 (only 2 so far)" in term.text
-    assert "usage: /copy" in term.text
-
-
-def test_copy_without_an_answer_says_so_and_a_clipboard_error_is_shown(tmp_path):
-    from karox6.clipboard import ClipboardError
-
-    def refuse(_text):
-        raise ClipboardError("no clipboard tool found: install wl-copy")
-
-    _, _, term, _ = chat(
-        tmp_path, [], ["/copy", "hi", "/copy", "/copy code", "/quit"], copy_to_clipboard=refuse
-    )
-    assert "nothing to copy yet" in term.text
-    assert "no clipboard tool found" in term.text  # the real error, said readably
-    assert "the last answer has no code block" in term.text
-
-
-def test_the_applescript_names_the_file_even_with_quotes_in_its_path():
-    from pathlib import PurePosixPath
-
-    slash = chr(92)  # one backslash
-    script = clipboard._mac_script(PurePosixPath(f'/Users/o"brien/a{slash}b/clipboard.png'))
-    quoted = f'/Users/o{slash}"brien/a{slash}{slash}b/clipboard.png'
-    assert f'POSIX file "{quoted}" with write permission' in script
-
-
-def test_a_picture_never_replaces_an_earlier_one(tmp_path):
-    from karox6.chat_features import store_image
-
-    first, second = tmp_path / "a.png", tmp_path / "b.png"
-    first.write_bytes(b"first")
-    second.write_bytes(b"second")
-    kept = [store_image(tmp_path / "s", path) for path in (first, second)]
-    assert [Path(image["path"]).read_bytes() for image in kept] == [b"first", b"second"]
-    assert kept[0]["media_type"] == "image/png"
-
-
-def test_a_picture_pasted_while_the_answer_streams_is_told_after_it(tmp_path, monkeypatch):
-    monkeypatch.setattr(clipboard, "grab_image", lambda target: png(target, 4, 4))
-    app, _, term, _ = chat(tmp_path, [], ["/quit"])
-    app._turn_running, app._stream = True, "text"
-    asyncio.run(app.paste_image())
-    assert "goes with your" not in term.text
-    assert "goes with your" in "".join(app._held)
 
 
 @needs_git

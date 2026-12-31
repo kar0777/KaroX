@@ -4,12 +4,14 @@ import asyncio
 import contextlib
 
 import pytest
+from tests.scripted import ScriptedProvider, Turn
 
 from karox6.context.compaction import prune_tool_results
+from karox6.core.config import SessionConfig
 from karox6.core.messages import Message
 from karox6.core.rules import nested_instructions, project_instructions, touched
-from karox6.core.session import Session, SessionConfig
-from karox6.providers.scripted import ScriptedProvider, Turn
+from karox6.core.session import Session
+from karox6.core.tool_calls import ToolCalls
 
 
 def put(path, text):
@@ -143,7 +145,7 @@ def test_a_stop_while_rules_are_read_keeps_the_results(tmp_path, monkeypatch):
     async def stopped(*_args):
         raise asyncio.CancelledError
 
-    monkeypatch.setattr(Session, "_add_rules", stopped)
+    monkeypatch.setattr(ToolCalls, "_add_rules", stopped)
     config = SessionConfig(model="m", workspace=tmp_path, home=tmp_path / "home")
     calls = [("write", {"file_path": "a.txt", "content": "x\n"})]
     session = Session(config, ScriptedProvider([Turn(calls=calls), Turn(text="ok")]))

@@ -3,18 +3,16 @@ costs when the provider has a prompt cache."""
 
 import asyncio
 
+from tests.scripted import ScriptedProvider, Turn
+
 from karox6.context.compaction import COMPACTION_INSTRUCTION, PRUNE_MARKER
 from karox6.core import events as ev
+from karox6.core.config import SessionConfig
 from karox6.core.messages import Message, ToolCall, Usage
-from karox6.core.session import (
-    BARELY_BEGUN_NOTICE,
-    THINKING_CUT_NOTICE,
-    TRUNCATION_NOTICE,
-    Session,
-    SessionConfig,
-)
-from karox6.providers.base import ProviderError, RetryPolicy
-from karox6.providers.scripted import ScriptedProvider, Turn
+from karox6.core.session import Session
+from karox6.core.turn import BARELY_BEGUN_NOTICE, THINKING_CUT_NOTICE, TRUNCATION_NOTICE
+from karox6.providers.base import ProviderError
+from karox6.providers.retry import RetryPolicy
 
 
 def config(tmp_path, **kwargs):
@@ -164,7 +162,7 @@ def test_compact_command_follows_the_same_order(tmp_path):
         cfg = SessionConfig(model="test", workspace=tmp_path, home=tmp_path / f"home-{cached}")
         session = Session(cfg, provider)
         run(session)
-        compacted = asyncio.run(session.compact())
+        compacted = asyncio.run(session.context.compact())
         assert modes(compacted) == expected
         assert any(m.meta.get("kind") == "compaction" for m in session.messages)
 

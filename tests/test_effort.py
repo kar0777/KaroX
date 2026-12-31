@@ -1,8 +1,6 @@
 import pytest
 
 from karox6.effort import (
-    FAMILIES,
-    UNIVERSAL_EFFORTS,
     _canonical_effort,
     _effort_facts,
     allowed_text,
@@ -12,6 +10,7 @@ from karox6.effort import (
     family_for_model,
     resolve_effort,
 )
+from karox6.effort_families import FAMILIES, UNIVERSAL_EFFORTS
 
 
 def builtin_efforts(_provider, model, base_url=None):
@@ -140,8 +139,7 @@ def test_none_clamps_with_an_explanation_when_thinking_cannot_be_turned_off():
 
 
 @pytest.mark.parametrize(
-    ("typed", "wire"),
-    [("minimal", "low"), ("medium", "high"), ("xhigh", "high"), ("ultra", "max")],
+    ("typed", "wire"), [("minimal", "low"), ("medium", "high"), ("xhigh", "high"), ("ultra", "max")]
 )
 def test_deepseek_universal_levels_map_to_the_documented_native_levels(typed, wire):
     effort, note = resolve_effort(typed, "openai-chat", "deepseek-chat")

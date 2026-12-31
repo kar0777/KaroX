@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from karox6.core.messages import IMAGE_MAX_BYTES, IMAGE_TYPES
-from karox6.tui_text import _plain_text, clip_cells
+from karox6.tui_text import clip_cells, plain_text
 
 PREVIEW_LINES = 8  # changed lines shown under an edit; /diff shows everything
 PREVIEW_WIDTH = 160
@@ -71,7 +71,7 @@ def diff_preview(
                 hidden += 1
                 continue
             label = f"{number + offset:>5} " if number is not None else "  "
-            shown = clip_cells(_plain_text(text.expandtabs(4)), PREVIEW_WIDTH)
+            shown = clip_cells(plain_text(text.expandtabs(4)), PREVIEW_WIDTH)
             out.append((kind, f"{label}{kind} {shown}"))
     if hidden:
         out.append(("…", f"  … {hidden} more changed line{'s' if hidden != 1 else ''} (/diff)"))
@@ -175,7 +175,7 @@ def picture_chip(path: Path, number: int) -> str:
     kind = path.suffix.lstrip(".").upper() or "PNG"
     dims = ""
     if path.suffix.lower() == ".png":
-        from karox6.tools.screen import ScreenError, png_size
+        from karox6.tools.png import ScreenError, png_size
 
         try:
             with path.open("rb") as stream:
@@ -216,7 +216,8 @@ def mcp_report(
     server: str = "",
 ) -> str:
     """The ``/mcp`` screen: every configured server with its state, or one server's tools."""
-    from karox6.mcp.client import configured_servers, describe_server, tool_name
+    from karox6.mcp.client import configured_servers, describe_server
+    from karox6.mcp.remote_tool import tool_name
 
     if state is None:
         return "MCP servers are loaded with the first message; send one, then /mcp\n"
@@ -239,11 +240,11 @@ def mcp_report(
             known = ", ".join(servers) or "none"
             if reason is None and server not in servers:
                 return f"no MCP server named {server}; configured: {known}\n"
-            return f"{server}: not connected ({_plain_text(reason or 'unknown reason')})\n"
+            return f"{server}: not connected ({plain_text(reason or 'unknown reason')})\n"
         lines = [paint("bold", f"{server}") + f"  {len(handle.tools)} tools"]
         for spec in handle.tools:
-            about = _plain_text(" ".join(str(spec.get("description") or "").split()))
-            name = _plain_text(tool_name(server, str(spec.get("name"))))
+            about = plain_text(" ".join(str(spec.get("description") or "").split()))
+            name = plain_text(tool_name(server, str(spec.get("name"))))
             lines.append(f"  {paint('cyan', name)}  {paint('dim', clip_cells(about, 100))}")
         return "\n".join(lines) + "\n"
     lines = [paint("bold", "MCP servers") + paint("dim", f"  ({state.path})")]
@@ -258,9 +259,9 @@ def mcp_report(
             mark, status = paint("dim", "-"), "disabled in the config"
         else:
             mark = paint("red", glyph["fail"])
-            status = "failed: " + clip_cells(_plain_text(state.failures.get(name, "unknown")), 120)
+            status = "failed: " + clip_cells(plain_text(state.failures.get(name, "unknown")), 120)
         lines.append(f"  {mark} {paint('bold', name)}  {status}")
-        lines.append(paint("dim", f"      {kind}: {clip_cells(_plain_text(where), 110)}"))
+        lines.append(paint("dim", f"      {kind}: {clip_cells(plain_text(where), 110)}"))
     hint = (
         "  /mcp NAME lists a server's tools, /mcp login NAME signs in to a remote one; "
         "changes apply on restart"
@@ -298,18 +299,18 @@ def conversation_markdown(messages: list[Any], title: str) -> str:
         if m.role == "user":
             kind = m.meta.get("kind")
             if kind == "compaction":
-                out += ["## Summary of the earlier conversation", "", _plain_text(m.content), ""]
+                out += ["## Summary of the earlier conversation", "", plain_text(m.content), ""]
             elif not kind:
-                out += ["## You", "", _plain_text(m.content), ""]
+                out += ["## You", "", plain_text(m.content), ""]
         elif m.role == "assistant":
             if m.content.strip():
-                out += ["## KaroX", "", _plain_text(m.content).strip(), ""]
+                out += ["## KaroX", "", plain_text(m.content).strip(), ""]
             for call in m.tool_calls:
                 names[call.id] = call.name
-                target = _plain_text(brief(call.arguments))
+                target = plain_text(brief(call.arguments))
                 out.append(f"- `{call.name}` {target}".rstrip())
         elif m.role == "tool":
-            lines = _plain_text(m.content).rstrip("\n").splitlines()
+            lines = plain_text(m.content).rstrip("\n").splitlines()
             if not lines:
                 continue
             shown = lines[:EXPORT_OUTPUT_LINES]

@@ -100,66 +100,21 @@ def open_tailscale(
     """Route ``https://<this machine>.ts.net[:port][/mount]/`` to
     ``http://<local_host>:<local_port>``; ``Tunnel.url`` ends with the mount when one was
     needed (the local server then accepts paths with and without it)."""
-    exe = exe or find_tailscale()
-    if not exe:
-        raise TunnelError(
-            "Tailscale is not installed (or not on PATH): get it from "
-            "https://tailscale.com/download, sign in, then start KaroX again"
-        )
-    code, out = run([exe, "status", "--json"], 20)
-    status = _json_object(out) if code == 0 else None
-    if status is None:
-        raise TunnelError(
-            "Tailscale does not answer: open the Tailscale app (or run `tailscale up`). "
-            + _short(out)
-        )
-    state = status.get("BackendState")
-    if state != "Running":
-        raise TunnelError(
-            f"Tailscale is not connected (state: {state or 'unknown'}): open the Tailscale "
-            "app and sign in, or run `tailscale up`"
-        )
-    me = status.get("Self")
-    host = str(me.get("DNSName") or "").rstrip(".") if isinstance(me, dict) else ""
-    if not host:
-        raise TunnelError(
-            "this machine has no tailnet DNS name: turn on MagicDNS and HTTPS certificates "
-            "on the DNS page of the Tailscale admin console"
-        )
+    exe, host = _tailscale_host(exe, run)
     if local_host in ("", "0.0.0.0", "::", "localhost"):
         local_host = "127.0.0.1"
     shown = f"[{local_host}]" if ":" in local_host else local_host
     target = f"http://{shown}:{local_port}"
     # Never guess: a config we could not read may hold another program's routes.
     config = _serve_config(exe, run)
-    # Hosted connectors (ChatGPT) only reach the standard port 443. When another program
-    # serves the root of 443, KaroX adds its own path there (`mount`) and leaves that
-    # program's routes as they are; 8443 and 10000 are the last resort.
-    found: int | None = 443
-    path = "/"
-    if not usable(config, host, 443, target, public=public):
-        if mount and mount_free(
-            config, host, mount, target, public=public, alive=alive or loopback_alive
-        ):
-            path = mount
-        else:
-            found = free_port(config, host, target, public=public)
-    if found is None:
-        raise TunnelError(
-            "the HTTPS ports Tailscale can publish (443, 8443, 10000) all serve something "
-            "else already (see `tailscale serve status`); free one with "
-            "`tailscale funnel --https=<port> off`"
-        )
-    port = found
+    port, path = _choose_route(config, host, target, public=public, mount=mount, alive=alive)
     kind = "funnel" if public else "serve"
     url = f"https://{host}" if port == 443 else f"https://{host}:{port}"
     url += "" if path == "/" else path
     publish = [exe, kind, "--bg", "--yes", f"--https={port}", target]
-    if path != "/":
-        publish[-1:-1] = [f"--set-path={path}"]
-
     sign_in: dict[str, str] = {}
     if path != "/":
+        publish[-1:-1] = [f"--set-path={path}"]
         sign_in = {f"/.well-known/{d}{path}": f"{target}/.well-known/{d}" for d in DISCOVERY}
 
     def publish_sign_in(now: dict[str, Any]) -> None:
@@ -251,10 +206,68 @@ def open_tailscale(
     return Tunnel(url=url, public=public, stop=stop, keep=keep)
 
 
+def _tailscale_host(exe: str | None, run: Runner) -> tuple[str, str]:
+    exe = exe or find_tailscale()
+    if not exe:
+        raise TunnelError(
+            "Tailscale is not installed (or not on PATH): get it from "
+            "https://tailscale.com/download, sign in, then start KaroX again"
+        )
+    code, out = run([exe, "status", "--json"], 20)
+    status = json_object(out) if code == 0 else None
+    if status is None:
+        raise TunnelError(
+            "Tailscale does not answer: open the Tailscale app (or run `tailscale up`). "
+            + _short(out)
+        )
+    state = status.get("BackendState")
+    if state != "Running":
+        raise TunnelError(
+            f"Tailscale is not connected (state: {state or 'unknown'}): open the Tailscale "
+            "app and sign in, or run `tailscale up`"
+        )
+    me = status.get("Self")
+    host = str(me.get("DNSName") or "").rstrip(".") if isinstance(me, dict) else ""
+    if not host:
+        raise TunnelError(
+            "this machine has no tailnet DNS name: turn on MagicDNS and HTTPS certificates "
+            "on the DNS page of the Tailscale admin console"
+        )
+    return exe, host
+
+
+def _choose_route(
+    config: dict[str, Any],
+    host: str,
+    target: str,
+    *,
+    public: bool,
+    mount: str,
+    alive: Callable[[str], bool] | None,
+) -> tuple[int, str]:
+    # Hosted connectors (ChatGPT) only reach the standard port 443. When another program
+    # serves the root of 443, KaroX adds its own path there (`mount`) and leaves that
+    # program's routes as they are; 8443 and 10000 are the last resort.
+    if usable(config, host, 443, target, public=public):
+        return 443, "/"
+    if mount and mount_free(
+        config, host, mount, target, public=public, alive=alive or loopback_alive
+    ):
+        return 443, mount
+    found = free_port(config, host, target, public=public)
+    if found is None:
+        raise TunnelError(
+            "the HTTPS ports Tailscale can publish (443, 8443, 10000) all serve something "
+            "else already (see `tailscale serve status`); free one with "
+            "`tailscale funnel --https=<port> off`"
+        )
+    return found, "/"
+
+
 def _serve_config(exe: str, run: Runner) -> dict[str, Any]:
     code, out = run([exe, "serve", "status", "--json"], 20)
     text = out.strip()
-    config = {} if code == 0 and text in ("", "null", "{}") else _json_object(text)
+    config = {} if code == 0 and text in ("", "null", "{}") else json_object(text)
     if code != 0 or config is None:
         raise TunnelError(
             "could not read the current Tailscale routes (`tailscale serve status --json`), "
@@ -371,7 +384,7 @@ def _section(config: dict[str, Any], name: str) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def _json_object(text: str) -> dict[str, Any] | None:
+def json_object(text: str) -> dict[str, Any] | None:
     try:
         value = json.loads(text)
     except ValueError:

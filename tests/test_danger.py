@@ -1,11 +1,13 @@
+"""Commands of a Unix shell that need a question, and harmless ones."""
+
+from __future__ import annotations
+
 from pathlib import Path
 
 import pytest
+from tests.danger_kit import CWD, HOME
 
 from karox6.tools.danger import check_command
-
-CWD = Path("/work/project")
-HOME = Path("/home/tester")
 
 DANGEROUS = [
     *[
@@ -47,6 +49,8 @@ DANGEROUS = [
     ("rm -rf ${HOME}/src", "rm.recursive-force-outside-cwd"),
     ("rm -f .git", "rm.git-metadata"),
     ("rm -r /work/project/.git", "rm.git-metadata"),
+    ("rm --force .git", "rm.git-metadata"),
+    ("rm --recursive /", "rm.recursive-force-root-or-home"),
     ("find .git -delete", "find.delete-git-metadata"),
     ("find /work/project/.git -exec rm {} ;", "find.delete-git-metadata"),
     ("find / -delete", "find.delete-root-or-home"),
@@ -135,7 +139,6 @@ DANGEROUS = [
     ('cmd /c "rd /s C:/"', "cmd.recursive-delete-root-or-home"),
     ('cmd /c "rmdir /s .git"', "cmd.recursive-delete-git-metadata"),
 ]
-
 SAFE = [
     "rm -rf build",
     "rm -rf /tmp/x",
@@ -155,6 +158,11 @@ SAFE = [
     'rm -rf "$WORKDIR/out"',
     "rm -f file.txt",
     "rm -r src/old",
+    "rm .git",  # without -r and -f it cannot delete a folder
+    "rm --verbose /other/file.txt",  # an "r" in a long option is not -r
+    "diskutil list",
+    'cmd /c "del C:/"',
+    'cmd /c "dir /s C:/"',
     "git push",
     "git push origin feature",
     "git push --tags",
@@ -184,31 +192,6 @@ def test_dangerous(command: str, rule: str) -> None:
 @pytest.mark.parametrize("command", SAFE)
 def test_safe(command: str) -> None:
     assert check_command(command, cwd=CWD, workspace=CWD, home=HOME) is None
-
-
-@pytest.mark.parametrize(
-    ("command", "rule"),
-    [
-        *[
-            (f"{cmd} {target} -Recurse", "powershell.remove-item-root-or-home")
-            for cmd in ("Remove-Item", "rm", "del", "rd", "rmdir", "ri")
-            for target in ("C:/", "$HOME", "~", "$env:USERPROFILE", "C:/Windows", "C:/Users")
-        ],
-        ("Remove-Item ../other -Recurse -Force", "powershell.remove-item-outside-cwd"),
-        ("rm -r -fo C:/work/data", "powershell.remove-item-outside-cwd"),
-        ('cmd /c "rd /s /q C:\\work\\data"', "cmd.recursive-delete-outside-cwd"),
-        ("Remove-Item .git", "powershell.remove-item-git-metadata"),
-        ("Remove-Item ./x/.git -Force", "powershell.remove-item-git-metadata"),
-        *[
-            (f"Remove-Item {target} -Recurse", "powershell.remove-item-cwd-self")
-            for target in (".", "*", ".\\*", "/work/project")
-        ],
-    ],
-)
-def test_powershell(command: str, rule: str) -> None:
-    result = check_command(command, shell="pwsh", cwd=CWD, workspace=CWD, home=HOME)
-    assert result is not None
-    assert result.rule == rule
 
 
 @pytest.mark.parametrize(
@@ -290,178 +273,7 @@ def test_evasion_lookalikes_are_safe(command: str) -> None:
     assert check_command(command, cwd=CWD, workspace=CWD, home=HOME) is None
 
 
-def test_powershell_subexpression() -> None:
-    result = check_command(
-        'Write-Output "$(Remove-Item C:/ -Recurse)"',
-        shell="pwsh",
-        cwd=CWD,
-        workspace=CWD,
-        home=HOME,
-    )
-    assert result is not None
-    assert result.rule == "powershell.remove-item-root-or-home"
-
-
-def test_powershell_safe() -> None:
-    assert (
-        check_command(
-            r"Remove-Item .\build -Recurse -Force", shell="pwsh", cwd=CWD, workspace=CWD, home=HOME
-        )
-        is None
-    )
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        "rm -rf tests/__pycache__ 2>/dev/null",
-        "rm -rf /tmp/x 2>/dev/null; true",
-        "rm -rf build 2>/dev/null",
-        "rm -rf build 2> /dev/null",
-        "rm -rf build 2>>/dev/null",
-        "rm -rf build 2>> /dev/null",
-        "rm -rf build >/dev/null",
-        "rm -rf build > /dev/null",
-        "rm -rf build >>/dev/null",
-        "rm -rf build >> /dev/null",
-        "rm -rf build </dev/null",
-        "rm -rf build < /dev/null",
-        "rm -rf build &>/dev/null",
-        "rm -rf build &> /dev/null",
-        "rm -rf build &>>/dev/null",
-        "rm -rf build &>> /dev/null",
-        "rm -rf build 2>&1",
-        "rm -rf build 2>& 1",
-        "rm -rf build >&2",
-        "rm -rf build >& 2",
-        "rm -rf build 0<&3",
-        "rm -rf build 0<& 3",
-        "rm -rf build 1>&2 2>/dev/null",
-        "rm -rf build >/dev/null 2>&1",
-        "rm -rf build 2>&-",
-        "rm -rf build >|/dev/null",
-        "rm -rf build 3<>/dev/null",
-        "rm -rf build <<<word",
-        "rm -rf build <<< word",
-        "rm -rf build <<</",
-        "rm -rf build <<< /",
-        "rm -rf build >/etc/out",
-        "rm -rf build </etc/passwd",
-        "2>/dev/null rm -rf build",
-        "sudo rm -rf build 2>/dev/null",
-        "find . -name '*.pyc' -delete 2>/dev/null",
-        "find . -exec rm -rf build {} \\; 2>/dev/null",
-        "fdisk -l 2>/dev/null",
-        "parted -l 2> /dev/null",
-        "git push origin feature 2>/dev/null",
-        "git push origin feature > +log",
-        'psql -c "SELECT 1" > "drop database.log"',
-        'cmd /c "rd /s build 2>nul"',
-        'cmd /c "rd /s build 2> .git"',
-        "head -c 512 < /dev/sda",
-    ],
-)
-def test_redirections_are_not_arguments_safe(command: str) -> None:
-    assert check_command(command, cwd=CWD, workspace=CWD, home=HOME) is None
-
-
-@pytest.mark.parametrize(
-    ("command", "rule"),
-    [
-        ("rm -rf / 2>/dev/null", "rm.recursive-force-root-or-home"),
-        ("rm -rf / 2> /dev/null", "rm.recursive-force-root-or-home"),
-        ("rm -rf ~ >/dev/null", "rm.recursive-force-root-or-home"),
-        ("rm -rf ~ &>/dev/null", "rm.recursive-force-root-or-home"),
-        ("rm -rf .. 2>&1", "rm.recursive-force-cwd-self"),
-        ("rm -rf .. 2>& 1", "rm.recursive-force-cwd-self"),
-        ("2>/dev/null rm -rf /", "rm.recursive-force-root-or-home"),
-        ("rm 2>/dev/null -rf /", "rm.recursive-force-root-or-home"),
-        ("rm -rf *>/dev/null", "rm.recursive-force-cwd-self"),
-        ("rm -rf />/dev/null", "rm.recursive-force-root-or-home"),
-        ("rm -rf ~>/dev/null", "rm.recursive-force-root-or-home"),
-        ("rm -rf ..>/dev/null", "rm.recursive-force-cwd-self"),
-        ('rm -rf / <<< "safe"', "rm.recursive-force-root-or-home"),
-        ('rm -rf build 2>"" /', "rm.recursive-force-root-or-home"),
-        ("cd / 2>/dev/null && rm -rf *", "rm.recursive-force-root-or-home"),
-        ("2>/dev/null cd / && rm -rf *", "rm.recursive-force-root-or-home"),
-        ("find / -delete 2>/dev/null", "find.delete-root-or-home"),
-        ("fdisk /dev/sda 2>/dev/null", "mkfs.device"),
-        ("git push -f origin main 2>/dev/null", "git.push-force"),
-        ("echo x >/dev/sda", "redirect.block-device"),
-        ("echo x 2>/dev/sda", "redirect.block-device"),
-        ("echo x &>/dev/sda", "redirect.block-device"),
-        ("echo x &>>/dev/nvme0n1", "redirect.block-device"),
-        (">/dev/sda", "redirect.block-device"),
-        ('psql <<<"DROP DATABASE x"', "sql.drop-database"),
-        ('sudo psql <<< "DROP DATABASE x"', "sql.drop-database"),
-        ('cmd /c "rd /s C:/ 2>nul"', "cmd.recursive-delete-root-or-home"),
-    ],
-)
-def test_redirections_preserve_real_detections(command: str, rule: str) -> None:
-    result = check_command(command, cwd=CWD, workspace=CWD, home=HOME)
-    assert result is not None, command
-    assert result.rule == rule
-
-
-@pytest.mark.parametrize(
-    "command",
-    [
-        "Remove-Item -Recurse x 2>$null",
-        "Remove-Item -Recurse x 2> $null",
-        "Remove-Item -Recurse x *>$null",
-        "Remove-Item -Recurse x *> $null",
-        "Remove-Item -Recurse x *>&1",
-        "Remove-Item -Recurse x 2>&1",
-        "Remove-Item -Recurse x > .git",
-        "Remove-Item -Recurse x 2> C:/",
-        "Remove-Item -Recurse x 3>>C:/log.txt",
-    ],
-)
-def test_powershell_redirections_safe(command: str) -> None:
-    assert check_command(command, shell="pwsh", cwd=CWD, workspace=CWD, home=HOME) is None
-
-
-@pytest.mark.parametrize(
-    ("command", "rule"),
-    [
-        ("Remove-Item -Recurse C:/ 2>$null", "powershell.remove-item-root-or-home"),
-        ("Remove-Item -Recurse ~ *>$null", "powershell.remove-item-root-or-home"),
-        ("Remove-Item -Recurse * 2>$null", "powershell.remove-item-cwd-self"),
-        ("Remove-Item -Recurse * > out.txt", "powershell.remove-item-cwd-self"),
-        ("Remove-Item -Recurse .git 2>$null", "powershell.remove-item-git-metadata"),
-    ],
-)
-def test_powershell_redirections_dangerous(command: str, rule: str) -> None:
-    result = check_command(command, shell="pwsh", cwd=CWD, workspace=CWD, home=HOME)
-    assert result is not None, command
-    assert result.rule == rule
-
-
 WIN = {"cwd": Path("D:/work/project"), "workspace": Path("D:/work/project")}
-
-
-@pytest.mark.parametrize(
-    ("command", "rule"),
-    [
-        (r'echo "quote \"" && rm -rf /', "rm.recursive-force-root-or-home"),
-        (r"echo \" && rm -rf / \"", "rm.recursive-force-root-or-home"),
-        (r'echo "\\" && rm -rf /', "rm.recursive-force-root-or-home"),
-        (r'bash -c "rm -rf \"/\""', "rm.recursive-force-root-or-home"),
-        ('bash -c "echo x" > /dev/sda', "redirect.block-device"),
-        ('eval "echo x" > /dev/nvme0n1', "redirect.block-device"),
-    ],
-)
-def test_escaped_quotes_and_inner_commands_hide_nothing(command: str, rule: str) -> None:
-    result = check_command(command, cwd=CWD, workspace=CWD, home=HOME)
-    assert result is not None
-    assert result.rule == rule
-
-
-def test_escaped_quotes_end_no_string() -> None:
-    command = r'python -c "s = \"x; rm -rf /\"; print(s)"'
-    assert check_command(command, cwd=CWD, workspace=CWD, home=HOME) is None
-    said = 'Write-Output "a `"; Remove-Item -Recurse C:/ `" b"'
-    assert check_command(said, shell="pwsh", cwd=CWD, workspace=CWD, home=HOME) is None
 
 
 @pytest.mark.parametrize(

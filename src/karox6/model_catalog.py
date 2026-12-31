@@ -20,8 +20,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
-import tempfile
 import time
 from pathlib import Path
 from typing import Any
@@ -79,12 +77,15 @@ def _facts(model: Any) -> tuple[bool | None, int | None] | None:
     return vision, window
 
 
+_Facts = tuple[bool | None, int | None]
+
+
 def digest(catalog: Any) -> dict[str, Any]:
     """The parts of models.dev KaroX uses: ``hosts`` (API host -> model -> facts) and
     ``names`` (model name -> whether it takes pictures when nearly all providers agree,
     else ``None``; the window most of them give)."""
     hosts: dict[str, dict[str, list[Any]]] = {}
-    seen: dict[str, list[tuple[bool | None, int | None]]] = {}
+    seen: dict[str, list[_Facts]] = {}
     if not isinstance(catalog, dict):
         raise ValueError("not a catalog")
     for provider_id, provider in catalog.items():
@@ -98,15 +99,22 @@ def digest(catalog: Any) -> dict[str, Any]:
                 continue
             seen.setdefault(name_key(str(model_id)), []).append(found)  # each route votes
             if host:
-                table = hosts.setdefault(host, {})
-                key = str(model_id).strip().lower()
-                if key in table and table[key] != list(found):  # two providers, one host
-                    old = table[key]
-                    found = (
-                        old[0] if old[0] == found[0] else None,
-                        min(w for w in (old[1], found[1]) if w) if old[1] or found[1] else None,
-                    )
-                table[key] = list(found)
+                _record_model(hosts.setdefault(host, {}), model_id, found)
+    return {"format": FORMAT, "hosts": hosts, "names": _by_name(seen)}
+
+
+def _record_model(table: dict[str, list[Any]], model_id: object, found: _Facts) -> None:
+    key = str(model_id).strip().lower()
+    if key in table and table[key] != list(found):  # two providers, one host
+        old = table[key]
+        found = (
+            old[0] if old[0] == found[0] else None,
+            min((w for w in (old[1], found[1]) if w), default=None),
+        )
+    table[key] = list(found)
+
+
+def _by_name(seen: dict[str, list[_Facts]]) -> dict[str, list[Any]]:
     names: dict[str, list[Any]] = {}
     for key, all_facts in seen.items():
         visions = [v for v, _ in all_facts]  # a route that says nothing is not a "yes"
@@ -118,7 +126,7 @@ def digest(catalog: Any) -> dict[str, Any]:
         window = min(set(windows), key=lambda w: (-windows.count(w), w)) if windows else None
         if vision is not None or window is not None:
             names[key] = [vision, window]
-    return {"format": FORMAT, "hosts": hosts, "names": names}
+    return names
 
 
 AGREE = 0.8  # share of the routes that must say the same about pictures
@@ -228,14 +236,7 @@ def refresh(home: Path, *, url: str = URL, download: Any = None, now: float | No
 
 
 def _write(home: Path, data: dict[str, Any]) -> None:
+    from karox6.tools.atomic import write_atomic
+
     with contextlib.suppress(OSError):
-        home.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=home, prefix=".catalog-", suffix=".json")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                json.dump(data, handle, separators=(",", ":"))
-            os.replace(tmp, home / FILE_NAME)
-        except OSError:
-            with contextlib.suppress(OSError):
-                os.unlink(tmp)
-            raise
+        write_atomic(home / FILE_NAME, json.dumps(data, separators=(",", ":")).encode())

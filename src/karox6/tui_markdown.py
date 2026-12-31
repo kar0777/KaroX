@@ -17,10 +17,10 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
+from karox6.tui_pieces import BREAK_AFTER, Run
 from karox6.tui_text import Palette, cell_width
-from karox6.tui_wrap import _BREAK_AFTER, Run, wrap_plain, wrap_runs
+from karox6.tui_wrap import wrap_plain, wrap_runs
 
-# ```x``` on one line is inline code: a backtick fence has no backtick after its marks
 _FENCE = re.compile(r"^\s*(`{3,}(?!.*`)|~{3,})\s*(\S*)")
 _HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _BULLET = re.compile(r"^(\s*)([-*+])\s+(\[[ xX]\]\s+)?(.*)$")
@@ -40,10 +40,7 @@ _INLINE = re.compile(
 
 class Markdown:
     def __init__(
-        self,
-        paint: Palette,
-        glyph: dict[str, str],
-        columns: Callable[[], int] | None = None,
+        self, paint: Palette, glyph: dict[str, str], columns: Callable[[], int] | None = None
     ) -> None:
         self.paint = paint
         self.glyph = glyph
@@ -192,17 +189,14 @@ class Markdown:
 
         limit = max(self.columns() - 1, 1)
         room = limit - 3 * (count - 1)
-        widths = [max(1, *(_runs_width(r[i]) for r in cells)) for i in range(count)]
-        minimum = [max(1, *(_minimum_width(_runs_text(r[i])) for r in cells)) for i in range(count)]
-        if sum(minimum) > room:
+        widths = _column_widths(cells, room)
+        if widths is None:
             return self._stacked_table(cells, limit)
-        while sum(widths) > room:
-            movable = [i for i in range(count) if widths[i] > minimum[i]]
-            if not movable:
-                return self._stacked_table(cells, limit)
-            widest = max(movable, key=lambda i: widths[i])
-            widths[widest] -= 1
+        return self._draw_table(cells, widths, aligns)
 
+    def _draw_table(
+        self, cells: list[list[list[Run]]], widths: list[int], aligns: list[str]
+    ) -> str:
         p = self.paint
         sep = p("subtle", " │ ")
         out: list[str] = []
@@ -244,6 +238,21 @@ class Markdown:
                 text = f"{key}: {value}" if value else f"{key}:"
                 out.extend(line + "\n" for line in wrap_plain(text, width, "  "))
         return "".join(out)
+
+
+def _column_widths(cells: list[list[list[Run]]], room: int) -> list[int] | None:
+    count = len(cells[0])
+    widths = [max(1, *(_runs_width(r[i]) for r in cells)) for i in range(count)]
+    minimum = [max(1, *(_minimum_width(_runs_text(r[i])) for r in cells)) for i in range(count)]
+    if sum(minimum) > room:
+        return None
+    while sum(widths) > room:
+        movable = [i for i in range(count) if widths[i] > minimum[i]]
+        if not movable:
+            return None
+        widest = max(movable, key=lambda i: widths[i])
+        widths[widest] -= 1
+    return widths
 
 
 def _cells(row: str) -> list[str]:
@@ -292,7 +301,7 @@ def _minimum_width(text: str) -> int:
     for word in text.split():
         start = 0
         for index, char in enumerate(word):
-            if char in _BREAK_AFTER:
+            if char in BREAK_AFTER:
                 best = max(best, cell_width(word[start : index + 1]))
                 start = index + 1
         best = max(best, cell_width(word[start:]))

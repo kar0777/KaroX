@@ -124,7 +124,7 @@ class SessionStore:
 
 def _same_dir(a: str, b: Path) -> bool:
     try:
-        return Path(a).resolve() == b.resolve()
+        return bool(a) and Path(a).resolve() == b.resolve()
     except OSError:
         return False
 

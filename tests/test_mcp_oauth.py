@@ -1,6 +1,4 @@
 import asyncio
-import base64
-import hashlib
 import json
 import re
 import threading
@@ -8,13 +6,12 @@ from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import httpx
-from tests.test_mcp import TOKEN, make_manager
+from tests.mcp_kit import REDIRECT, TOKEN, make_manager, pkce
 
 from karox6.mcp.oauth import OAuth
 from karox6.mcp.protocol import McpServer
 from karox6.mcp.transport import HttpMcp
 
-REDIRECT = "https://chatgpt.com/connector_platform_oauth_redirect"
 INIT = {
     "jsonrpc": "2.0",
     "id": 1,
@@ -22,12 +19,6 @@ INIT = {
     "params": {"protocolVersion": "2025-06-18"},
 }
 FORM = {"Content-Type": "application/x-www-form-urlencoded"}
-
-
-def pkce():
-    verifier = "v" * 64
-    digest = hashlib.sha256(verifier.encode()).digest()
-    return verifier, base64.urlsafe_b64encode(digest).rstrip(b"=").decode()
 
 
 def serve(tmp_path, steps):
@@ -167,10 +158,7 @@ def test_chatgpt_style_sign_in_end_to_end(tmp_path):
         again = await client.post(
             "/oauth/token",
             content=urlencode(
-                {
-                    "grant_type": "refresh_token",
-                    "refresh_token": tok["refresh_token"],
-                }
+                {"grant_type": "refresh_token", "refresh_token": tok["refresh_token"]}
             ),
             headers=FORM,
         )
@@ -307,7 +295,7 @@ def test_parallel_registrations_are_all_kept(tmp_path):
 
 
 def test_client_metadata_is_never_fetched_from_private_addresses():
-    from karox6.mcp import oauth as mod
+    from karox6.mcp import oauth_client as mod
 
     for url in (
         "https://127.0.0.1/client.json",
@@ -317,7 +305,7 @@ def test_client_metadata_is_never_fetched_from_private_addresses():
         "http://example.com/c",
     ):
         assert not mod._public_https(url), url
-        assert mod._fetch_client_metadata(url) is None
+        assert mod.fetch_client_metadata(url) is None
 
 
 def test_redirects_and_client_ids_that_cannot_be_used_are_refused(tmp_path):
@@ -347,7 +335,7 @@ def test_an_ipv6_loopback_host_is_http(tmp_path):
 
 
 def test_a_slow_client_address_does_not_hold_up_the_others(tmp_path, monkeypatch):
-    from karox6.mcp import oauth as mod
+    from karox6.mcp import oauth as oauth_mod
 
     asked, go = threading.Event(), threading.Event()
 
@@ -355,7 +343,7 @@ def test_a_slow_client_address_does_not_hold_up_the_others(tmp_path, monkeypatch
         asked.set()
         go.wait(20)
 
-    monkeypatch.setattr(mod, "_fetch_client_metadata", slow)
+    monkeypatch.setattr(oauth_mod, "fetch_client_metadata", slow)
     oauth = OAuth(tmp_path / "oauth.json")
     host = {"host": "localhost"}
     target = "/oauth/authorize?client_id=https%3A%2F%2Fslow.example%2Fc.json"
@@ -372,7 +360,7 @@ def test_a_slow_client_address_does_not_hold_up_the_others(tmp_path, monkeypatch
 
 
 def test_a_long_command_to_be_approved_shows_its_end():
-    from karox6.mcp.runs import PendingApproval
+    from karox6.mcp.run_record import PendingApproval
     from karox6.tools.base import ApprovalRequest
 
     def shown(command):
@@ -387,10 +375,10 @@ def test_a_long_command_to_be_approved_shows_its_end():
 
 
 def test_a_withdrawn_client_description_is_forgotten(tmp_path, monkeypatch):
-    from karox6.mcp import oauth as mod
+    from karox6.mcp import oauth as oauth_mod
 
     said = [{"redirect_uris": [REDIRECT], "client_name": "c"}, None]
-    monkeypatch.setattr(mod, "_fetch_client_metadata", lambda _url: said.pop(0))
+    monkeypatch.setattr(oauth_mod, "fetch_client_metadata", lambda _url: said.pop(0))
     oauth = OAuth(tmp_path / "oauth.json")
     query = urlencode({"client_id": "https://a.example/c.json", "redirect_uri": REDIRECT})
     for _ in range(2):
