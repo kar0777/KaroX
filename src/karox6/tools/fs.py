@@ -89,7 +89,7 @@ def _read_many(paths: list[str], ctx: ToolContext) -> ToolResult:
     parts: list[str] = []
     images: list[Path] = []
     errors = 0
-    budget = READ_MAX_BYTES
+    budget = most = min(READ_MAX_BYTES, ctx.result_chars)
     skipped: list[str] = []
     for raw in paths[:READ_MAX_FILES]:
         if budget <= 0:
@@ -107,14 +107,14 @@ def _read_many(paths: list[str], ctx: ToolContext) -> ToolResult:
         )
         parts.append(
             f"(Not read - this call reads at most {READ_MAX_FILES} files and "
-            f"{READ_MAX_BYTES // 1024} KB: {names}. Read them in another call.)"
+            f"{most // 1024} KB: {names}. Read them in another call.)"
         )
     failed = errors == len(parts) and not skipped
     return ToolResult("\n\n".join(parts), is_error=failed, images=images)
 
 
 def _read_file(
-    raw: str, ctx: ToolContext, offset: int, limit: int, max_bytes: int = READ_MAX_BYTES
+    raw: str, ctx: ToolContext, offset: int, limit: int, max_bytes: int | None = None
 ) -> tuple[ToolResult, int]:
     """One file's read result and the bytes of content it used."""
     path = ctx.resolve(raw)
@@ -150,6 +150,8 @@ def _read_file(
         )
     ctx.files.observe(path, info)  # from here on the model sees the file as it is
     ctx.files.record_read(path)
+    if max_bytes is None:
+        max_bytes = min(READ_MAX_BYTES, ctx.result_chars)
     return _numbered_lines(shown, lines, page, offset, limit, max_bytes=max_bytes)
 
 

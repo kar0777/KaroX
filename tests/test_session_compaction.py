@@ -182,8 +182,8 @@ def test_overflow_keeps_every_user_instruction(tmp_path):
 
 def test_small_window_still_compacts_below_its_size(tmp_path):
     cfg = config(tmp_path, context_window=6_000)
-    assert cfg.compaction_threshold() == 3_000
-    assert cfg.compaction_threshold(learned=4_000) == 2_000
+    assert cfg.compaction_threshold() == 3_750
+    assert cfg.compaction_threshold(learned=4_000) == 2_500
 
 
 def test_split_keeps_the_newest_step_even_when_it_is_over_budget():

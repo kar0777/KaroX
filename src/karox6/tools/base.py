@@ -75,6 +75,7 @@ class ToolContext:
     deadline: float | None = None  # time.monotonic() at which the run's time limit ends
     original: Baseline | None = None  # the code as the session found it (final_check)
     broad_runs: BroadRuns | None = None  # answers broad test runs with final_check
+    result_chars: int = 60_000  # of one result, less with a small model window
 
     def wait_cap_s(self, wanted_s: float) -> float:
         """``wanted_s`` cut to the time left in the run (never longer than asked)."""

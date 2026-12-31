@@ -224,6 +224,7 @@ class ToolCalls:
                         if session.before_change is not None and not tool.read_only:
                             await session.before_change()
                             session.before_change = None
+                        ctx.result_chars = session.result_chars(GENERIC_TOOL_CAP)
                         result = await tool.run(args, ctx)
                         try:
                             result = await session.gate.after_tool(tool.name, args, result, emit)
@@ -246,7 +247,7 @@ class ToolCalls:
                         content,
                         spill_dir=ctx.session_dir / "spill",
                         name=tool.name,
-                        max_chars=GENERIC_TOOL_CAP,
+                        max_chars=session.result_chars(GENERIC_TOOL_CAP),
                     )
                     if spill is not None:
                         meta = {**meta, "spill_path": str(spill)}

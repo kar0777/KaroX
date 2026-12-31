@@ -1,0 +1,214 @@
+"""Model servers on this computer: KaroX asks them how large a window they give."""
+
+import asyncio
+import json
+
+import httpx
+import pytest
+
+from karox6.core.config import SessionConfig
+from karox6.core.messages import Message, ToolCall
+from karox6.providers import is_local, make_provider
+from karox6.providers.base import ModelRequest, ProviderError, ToolSpec
+from karox6.providers.local import LocalProvider
+from karox6.tools.fs import ReadTool
+
+URL = "http://127.0.0.1:11434/v1"
+CARD = 8_000_000_000
+
+
+class Ollama:
+    """/api of an Ollama whose model takes ``fits`` tokens on the graphics card."""
+
+    def __init__(self, fits=200_000, memory=1_000_000, most=262_144, parameters="", running=0):
+        self.fits, self.memory, self.most, self.parameters = fits, memory, most, parameters
+        self.window, self.loads, self.chats = running, [], []
+        self.reply = [{"message": {"content": "Hello"}}, {"done": True, "done_reason": "stop"}]
+
+    def __call__(self, request):
+        path = request.url.path
+        body = json.loads(request.content or b"{}")
+        if path == "/api/version":
+            return httpx.Response(200, json={"version": "0.40.26"})
+        if path == "/api/show":
+            return httpx.Response(200, json=self._about())
+        if path == "/api/ps":
+            return httpx.Response(200, json={"models": self._running()})
+        if path == "/api/generate":
+            wanted = body["options"]["num_ctx"]
+            self.loads.append(wanted)
+            if wanted > self.memory:
+                error = "model requires more system memory (9 GiB) than is available (4 GiB)"
+                return httpx.Response(500, json={"error": error})
+            self.window = wanted
+            return httpx.Response(200, json={"done": True})
+        assert path == "/api/chat", path
+        self.chats.append(body)
+        return httpx.Response(200, text="".join(json.dumps(x) + "\n" for x in self.reply))
+
+    def _about(self):
+        return {
+            "parameters": self.parameters,
+            "model_info": {"qwen35.context_length": self.most},
+            "capabilities": ["completion", "tools", "thinking"],
+            "thinking": {"values": [False, True], "default": True},
+        }
+
+    def _running(self):
+        if not self.window:
+            return []
+        on_card = CARD if self.window <= self.fits else CARD // 2
+        size = {"size": CARD, "size_vram": on_card}
+        return [{"name": "m:latest", "context_length": self.window, **size}]
+
+
+def ask(server, wanted=None, **request):
+    provider = make_provider("openai-chat", base_url=URL, api_key=None, window=wanted)
+    assert isinstance(provider, LocalProvider)
+    provider._client = httpx.AsyncClient(transport=httpx.MockTransport(server))
+    request.setdefault("messages", [Message("user", "hi")])
+    reply = asyncio.run(provider.complete(ModelRequest(model="m", system="s", **request)))
+    return provider, reply
+
+
+def test_ollama_gets_a_window_an_agent_can_work_in():
+    server = Ollama()
+    provider, reply = ask(server)
+    assert reply.message.content == "Hello"
+    assert (provider.window, server.loads) == (32_768, [32_768])
+    sent = server.chats[0]
+    assert sent["options"]["num_ctx"] == 32_768
+    assert (sent["truncate"], sent["shift"]) == (False, False)
+
+
+@pytest.mark.parametrize(
+    ("server", "wanted", "window"),
+    [
+        (Ollama(fits=20_000), None, 16_384),  # the larger one would leave the card
+        (Ollama(memory=10_000), None, 8_192),  # not enough memory
+        (Ollama(most=8_192), None, 8_192),  # the model itself takes no more
+        (Ollama(running=131_072), None, 131_072),  # the user's own, larger setting
+        (Ollama(parameters="temperature 1\nnum_ctx   65536"), None, 65_536),
+        (Ollama(running=4_096), None, 32_768),  # Ollama's default is no setting of the user
+        (Ollama(fits=20_000), 48_000, 48_000),  # --context-window decides
+    ],
+)
+def test_the_window_fits_the_card_the_memory_and_the_user(server, wanted, window):
+    provider, _ = ask(server, wanted)
+    assert provider.window == window
+    assert server.chats[0]["options"]["num_ctx"] == window
+
+
+def test_a_model_too_large_for_the_memory_is_an_error_that_says_so():
+    with pytest.raises(ProviderError, match="more system memory"):
+        ask(Ollama(memory=1_000))
+
+
+def test_a_conversation_with_calls_goes_to_ollama_and_back():
+    server = Ollama()
+    call = {"id": "c9", "function": {"index": 0, "name": "read", "arguments": {"file_path": "b"}}}
+    server.reply = [
+        {"message": {"thinking": "Now b."}},
+        {"message": {"tool_calls": [call]}},
+        {"message": {"tool_calls": [{**call, "id": "c10"}]}},
+        {
+            "done": True,
+            "done_reason": "stop",
+            "prompt_eval_count": 300,
+            "prompt_eval_cached_count": 200,
+            "eval_count": 9,
+        },
+    ]
+    history = [
+        Message("user", "read a"),
+        Message(
+            "assistant",
+            "",
+            tool_calls=[ToolCall("c1", "read", '{"file_path": "a"}')],
+            reasoning="First a.",
+        ),
+        Message("tool", "1: x", tool_call_id="c1", name="read"),
+    ]
+    tools = [ToolSpec("read", "Read a file", {"type": "object"})]
+    _, reply = ask(
+        server, messages=history, tools=tools, max_output_tokens=500, reasoning_effort="none"
+    )
+    sent = server.chats[0]
+    assert sent["messages"][2] == {
+        "role": "assistant",
+        "content": "",
+        "thinking": "First a.",
+        "tool_calls": [{"id": "c1", "function": {"name": "read", "arguments": {"file_path": "a"}}}],
+    }
+    assert sent["messages"][3]["tool_name"] == "read"
+    assert (sent["think"], sent["options"]["num_predict"]) == (False, 500)
+    assert sent["tools"][0]["function"]["name"] == "read"
+    assert [c.id for c in reply.message.tool_calls] == ["c9", "c10"]
+    assert json.loads(reply.message.tool_calls[0].arguments) == {"file_path": "b"}
+    assert reply.message.reasoning == "Now b."
+    assert reply.finish_reason == "tool_calls"
+    assert (reply.usage.input_tokens, reply.usage.cached_tokens) == (300, 200)
+
+
+def test_a_reply_cut_by_the_window_and_one_that_breaks_off():
+    server = Ollama()
+    server.reply = [{"message": {"content": "Hel"}}, {"done": True, "done_reason": "length"}]
+    assert ask(server)[1].finish_reason == "length"
+    server = Ollama()
+    server.reply = [{"message": {"content": "Hel"}}]
+    with pytest.raises(ProviderError, match="stream ended"):
+        ask(server)
+    server = Ollama()
+    server.reply = [{"error": "llama runner process has terminated"}]
+    with pytest.raises(ProviderError, match="runner process"):
+        ask(server)
+
+
+def plain_server(pages):
+    def answer(request):
+        if request.url.path == "/v1/chat/completions":
+            done = {"message": {"role": "assistant", "content": "Hi"}, "finish_reason": "stop"}
+            return httpx.Response(200, json={"choices": [done]})
+        page = pages.get(request.url.path)
+        return httpx.Response(200 if page else 404, json=page or {})
+
+    return answer
+
+
+@pytest.mark.parametrize(
+    ("pages", "window"),
+    [
+        ({"/api/v0/models": {"data": [{"id": "m", "loaded_context_length": 4096}]}}, 4096),
+        ({"/props": {"default_generation_settings": {"n_ctx": 16384}}}, 16384),
+        ({"/v1/models": {"data": [{"id": "m", "max_model_len": 65536}]}}, 65536),
+        ({"/v1/models": {"data": [{"id": "m"}]}}, None),
+        ({}, None),
+    ],
+)
+def test_other_servers_say_their_window(pages, window):
+    provider, reply = ask(plain_server(pages))
+    assert reply.message.content == "Hi"
+    assert provider.window == window
+    assert bool(provider.tip) == (window == 4096)
+
+
+def test_which_servers_are_local():
+    named = ("http://gpu-box.example.org:11434/v1", "http://nas.local/v1")
+    for url in (URL, "http://localhost:1234/v1", "http://192.168.1.5:8000/v1", *named):
+        assert is_local(url)
+    for url in (None, "", "https://api.openai.com/v1", "https://8.8.8.8/v1", "http://x:port"):
+        assert not is_local(url)
+
+
+def test_a_small_window_is_used_and_not_thrown_away():
+    assert SessionConfig("m").compaction_threshold(32_768) == 20_480  # was 8,000
+    assert SessionConfig("m").compaction_threshold(16_384) == 10_240
+    assert SessionConfig("m").compaction_threshold(200_000) == 152_000  # as before
+
+
+def test_read_gives_a_small_window_less_at_once(ctx):
+    (ctx.workspace / "big.txt").write_text("some words\n" * 5000)
+    ctx.result_chars = 10_000
+    result = asyncio.run(ReadTool().run({"file_path": "big.txt"}, ctx))
+    assert 9_000 < len(result.content) < 10_400
+    assert "to continue" in result.content

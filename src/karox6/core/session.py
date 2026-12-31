@@ -354,9 +354,16 @@ class Session:
 
     def window_hint(self) -> int | None:
         """The window this session must stay under besides the configured one: what a
-        context-window error taught it, or the model's known window."""
-        known = [w for w in (self.context.learned_window, self.model().context_window) if w]
+        context-window error taught it, what a local server gives the model, or the model's
+        known window."""
+        served = getattr(self.provider, "window", None)
+        served = served if isinstance(served, int) else None
+        known = [w for w in (self.context.learned_window, served, self.model().context_window) if w]
         return min(known) if known else None
+
+    def result_chars(self, most: int) -> int:
+        """How much of one tool's result the model gets: a fifth of a small window."""
+        return min(most, int(self.config.effective_window(self.window_hint()) * 0.7))
 
 
 def _inside(path: Path, workspace: Path) -> tuple[str, ...]:

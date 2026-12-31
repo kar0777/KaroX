@@ -61,7 +61,7 @@ class SessionConfig:
 
     def compaction_threshold(self, learned: int | None = None) -> int:
         window = self.effective_window(learned)
-        reserve = (self.max_output_tokens or 32_000) + 16_000
-        # A small window (local models) still compacts below its size.
-        fits = max(int(min(window * 0.8, window - reserve)), min(8_000, window // 2))
+        # A small window (local models) keeps three eighths for the reply and what a step adds.
+        reserve = min((self.max_output_tokens or 32_000) + 16_000, window * 3 // 8)
+        fits = int(min(window * 0.8, window - reserve))
         return min(self.compact_at_tokens or fits, fits)

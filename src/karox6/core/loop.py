@@ -175,6 +175,9 @@ class Loop:
             session.append(message)
         elif session.requests.use_stand_in(turn.emit):
             return True
+        if tip := getattr(session.provider, "tip", ""):  # a local server with a tiny window
+            session.provider.tip = ""  # type: ignore[attr-defined]
+            turn.emit(ev.Notice(kind="window", text=tip))
         turn.emit(
             ev.AssistantMessage(
                 step=turn.steps,
