@@ -89,6 +89,9 @@ class OpenAIResponsesProvider(StreamProvider):
                     "name": t.name,
                     "description": t.description,
                     "parameters": t.parameters,
+                    # Left out, the API may make every argument required and allow no
+                    # other: a tool told of in one sentence could then never be used.
+                    "strict": False,
                 }
                 for t in request.tools
             ]

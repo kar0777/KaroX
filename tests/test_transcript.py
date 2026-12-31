@@ -3,7 +3,7 @@
 import random
 import time
 
-from karox6.tui_app import MAX_LOGICAL_LINES, _runs, _TranscriptControl, _wrap_fragments
+from karox6.tui_app import MAX_LOGICAL_LINES, _runs, _TranscriptControl, _wrap_complete
 from karox6.tui_text import Palette, cell_width
 
 
@@ -39,65 +39,65 @@ def test_a_style_holds_across_the_lines_of_one_write():
 
 def test_wrapping_counts_terminal_cells():
     # One unbroken word longer than the line still has to be cut, in any script.
-    wrapped = _wrap_fragments([("", "абвгдежзик")], 4)
+    wrapped = _wrap_complete([("", "абвгдежзик")], 4)
     assert text_of(wrapped) == ["абвг", "дежз", "ик"]
     # a wide character never straddles the edge
-    wrapped = _wrap_fragments([("", "a日本語b")], 4)
+    wrapped = _wrap_complete([("", "a日本語b")], 4)
     assert text_of(wrapped) == ["a日", "本語", "b"]
-    assert text_of(_wrap_fragments([("x", "ab"), ("y", "cdef")], 3)) == ["abc", "def"]
-    assert _wrap_fragments([("x", "ab"), ("y", "cdef")], 3)[0] == [("x", "ab"), ("y", "c")]
-    assert _wrap_fragments([], 5) == [[]]
+    assert text_of(_wrap_complete([("x", "ab"), ("y", "cdef")], 3)) == ["abc", "def"]
+    assert _wrap_complete([("x", "ab"), ("y", "cdef")], 3)[0] == [("x", "ab"), ("y", "c")]
+    assert _wrap_complete([], 5) == [[]]
 
 
 def test_wrapping_breaks_at_whitespace_before_it_breaks_words():
-    assert text_of(_wrap_fragments([("", "слова просто разделяются")], 11)) == [
+    assert text_of(_wrap_complete([("", "слова просто разделяются")], 11)) == [
         "слова",
         "просто",
         "разделяются",
     ]
-    assert text_of(_wrap_fragments([("", "hello brave world")], 10)) == [
+    assert text_of(_wrap_complete([("", "hello brave world")], 10)) == [
         "hello",
         "brave",
         "world",
     ]
-    wrapped = _wrap_fragments([("", "あいうえお alpha")], 10)
+    wrapped = _wrap_complete([("", "あいうえお alpha")], 10)
     assert text_of(wrapped) == ["あいうえお", "alpha"]
-    assert text_of(_wrap_fragments([("", "🙂🙂 alpha")], 5)) == ["🙂🙂", "alpha"]
+    assert text_of(_wrap_complete([("", "🙂🙂 alpha")], 5)) == ["🙂🙂", "alpha"]
 
 
 def test_wrapping_breaks_long_paths_after_slashes_and_hyphens():
-    wrapped = text_of(_wrap_fragments([("", "/alpha/beta/gamma")], 8))
+    wrapped = text_of(_wrap_complete([("", "/alpha/beta/gamma")], 8))
     assert wrapped == ["/alpha/", "beta/", "gamma"]
-    wrapped = text_of(_wrap_fragments([("", "very-long-file-name")], 8))
+    wrapped = text_of(_wrap_complete([("", "very-long-file-name")], 8))
     assert wrapped == ["very-", "long-", "file-", "name"]
 
 
 def test_wrapping_keeps_list_and_quote_indentation():
-    assert text_of(_wrap_fragments([("", "- alpha beta cat")], 11)) == [
+    assert text_of(_wrap_complete([("", "- alpha beta cat")], 11)) == [
         "- alpha",
         "  beta cat",
     ]
-    assert text_of(_wrap_fragments([("", "1. alpha beta cat")], 11)) == [
+    assert text_of(_wrap_complete([("", "1. alpha beta cat")], 11)) == [
         "1. alpha",
         "   beta cat",
     ]
-    assert text_of(_wrap_fragments([("", "│ quoted words here")], 13)) == [
+    assert text_of(_wrap_complete([("", "│ quoted words here")], 13)) == [
         "│ quoted",
         "│ words here",
     ]
-    assert text_of(_wrap_fragments([("", "    indented words wrap")], 14)) == [
+    assert text_of(_wrap_complete([("", "    indented words wrap")], 14)) == [
         "    indented",
         "    words wrap",
     ]
 
 
 def test_a_long_word_after_a_list_or_quote_marker_starts_beside_the_marker():
-    assert text_of(_wrap_fragments([("", "- abcdefghij")], 8)) == [
+    assert text_of(_wrap_complete([("", "- abcdefghij")], 8)) == [
         "- abcdef",
         "  ghij",
     ]
 
-    quoted = text_of(_wrap_fragments([("", "│ https://very/long/url")], 20))
+    quoted = text_of(_wrap_complete([("", "│ https://very/long/url")], 20))
     assert quoted[0].startswith("│ ")
     assert len(quoted[0]) > 2  # not an orphan bar on a row of its own
     assert all(cell_width(row) <= 20 for row in quoted)
@@ -106,9 +106,9 @@ def test_a_long_word_after_a_list_or_quote_marker_starts_beside_the_marker():
 def test_a_long_word_after_a_task_or_numbered_marker_starts_beside_it():
     task_tail = ["      cd", "      ef", "      gh", "      ij"]
     for marker in ("- [ ]", "- [x]", "* [ ]"):
-        rows = text_of(_wrap_fragments([("", f"{marker} abcdefghij")], 8))
+        rows = text_of(_wrap_complete([("", f"{marker} abcdefghij")], 8))
         assert rows == [f"{marker} ab", *task_tail]
-    assert text_of(_wrap_fragments([("", "1. abcdefghij")], 8)) == [
+    assert text_of(_wrap_complete([("", "1. abcdefghij")], 8)) == [
         "1. abcde",
         "   fghij",
     ]
@@ -116,12 +116,12 @@ def test_a_long_word_after_a_task_or_numbered_marker_starts_beside_it():
 
 def test_wide_characters_never_straddle_the_edge_beside_an_indent():
     for width in (1, 2, 3):
-        rows = text_of(_wrap_fragments([("", "  日本語")], width))
+        rows = text_of(_wrap_complete([("", "  日本語")], width))
         assert rows == ["日", "本", "語"]
         # one wide pair may not fit width 1
         assert all(cell_width(row) <= max(width, 2) for row in rows)
 
-    narrowest = text_of(_wrap_fragments([("", "-日 abc-    日本")], 1))
+    narrowest = text_of(_wrap_complete([("", "-日 abc-    日本")], 1))
     assert narrowest == ["-", "日", "a", "b", "c", "-", "日", "本"]
     assert all(cell_width(row) <= 2 for row in narrowest)  # punctuation fragments are not markers
 

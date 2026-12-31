@@ -9,13 +9,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from karox6 import cli, tui
+from karox6 import chat_input, cli, tui
+from karox6.chat_input import _plain_read
 from karox6.core import events as ev
+from karox6.core.digest import brief
 from karox6.core.session import CANCELLED_RESULT, SessionConfig
 from karox6.providers.scripted import ScriptedProvider, Turn
 from karox6.tools.base import ApprovalRequest, ToolResult
-from karox6.tui import ChatApp, Palette, _glyphs, brief
-from karox6.tui_text import short_path
+from karox6.tui import ChatApp
+from karox6.tui_text import Palette, _glyphs, short_path
 
 
 class FakeTerm:
@@ -128,9 +130,9 @@ def test_multiline_input_without_an_editor(tmp_path, monkeypatch):
             raise EOFError  # ends the chat
         return lines.pop(0)
 
-    from karox6.tui import _plain_message
+    from karox6.chat_input import _plain_message
 
-    monkeypatch.setattr("karox6.tui._plain_input", typed)
+    monkeypatch.setattr("karox6.chat_input._plain_input", typed)
     app, _ = make_app(tmp_path, [Turn(text="ok")], FakeTerm())
     app.read_line = _plain_message
     asyncio.run(app.run())
@@ -377,9 +379,9 @@ def test_stream_retains_deltas_and_ignores_non_printed_events(tmp_path):
 
 
 def test_effort_completion_copy_does_not_call_a_clamped_none_the_provider_default():
-    from karox6.tui import _EFFORT_ARGS
+    from karox6.chat_commands import ARGUMENTS
 
-    assert dict(_EFFORT_ARGS)["none"] == (
+    assert dict(ARGUMENTS["/effort"])["none"] == (
         "thinking off where supported; otherwise the lowest level or provider default"
     )
 
@@ -418,8 +420,6 @@ def test_resume_last_skips_empty_and_current_sessions(tmp_path):
 
 
 def test_cli_reaches_prompt_without_runtime_setup(tmp_path, monkeypatch):
-    from karox6 import tui
-
     settings = tmp_path / "config.toml"
     settings.write_text('model = "configured"\n', encoding="utf-8")
     monkeypatch.setenv("KAROX_CONFIG", str(settings))
@@ -439,19 +439,18 @@ def test_cli_reaches_prompt_without_runtime_setup(tmp_path, monkeypatch):
         assert history == home / "chat_history"
         return read, read
 
-    monkeypatch.setattr(tui, "terminal_io", terminal_io)
-    monkeypatch.setattr(tui, "stdout_write", captured.append)
-    monkeypatch.setattr(tui, "secret_reader", unexpected)
+    monkeypatch.setattr(chat_input, "terminal_io", terminal_io)
+    monkeypatch.setattr(chat_input, "stdout_write", captured.append)
+    monkeypatch.setattr(chat_input, "secret_reader", unexpected)
     monkeypatch.setattr(cli, "_provider", unexpected)
     monkeypatch.setattr(cli, "_mcp_tools", unexpected)
     assert cli.main(["chat", "--home", str(tmp_path), "--cwd", str(tmp_path)]) == 0
     assert "configured" in captured[0]
-    assert captured.count(tui._glyphs(sys.stdout.encoding)["prompt"]) == 3
+    assert captured.count(_glyphs(sys.stdout.encoding)["prompt"]) == 3
     assert not (tmp_path / "sessions").exists()
 
 
 def test_cli_initializes_after_input_and_reuses_runtime(tmp_path, monkeypatch, capsys):
-    from karox6 import tui
 
     timeline = []
     tasks = iter(("first task", "second task", "/quit"))
@@ -476,7 +475,7 @@ def test_cli_initializes_after_input_and_reuses_runtime(tmp_path, monkeypatch, c
         timeline.append("closed")
 
     monkeypatch.setenv("KAROX_CONFIG", str(tmp_path / "missing.toml"))
-    monkeypatch.setattr(tui, "terminal_io", lambda history, **kwargs: (read, read))
+    monkeypatch.setattr(chat_input, "terminal_io", lambda history, **kwargs: (read, read))
     monkeypatch.setattr(cli, "_provider", create_provider)
     monkeypatch.setattr(cli, "_mcp_tools", connect)
     monkeypatch.setattr(cli, "_close_mcp", close)
@@ -495,7 +494,6 @@ def test_cli_initializes_after_input_and_reuses_runtime(tmp_path, monkeypatch, c
 
 
 def run_chat_with_effort(tmp_path, monkeypatch, lines, *extra_args):
-    from karox6 import tui
 
     provider = ScriptedProvider([Turn(text="reply")])
     typed = iter(lines)
@@ -504,7 +502,7 @@ def run_chat_with_effort(tmp_path, monkeypatch, lines, *extra_args):
         return next(typed)
 
     monkeypatch.setenv("KAROX_CONFIG", str(tmp_path / "missing.toml"))
-    monkeypatch.setattr(tui, "terminal_io", lambda history, **kwargs: (read, read))
+    monkeypatch.setattr(chat_input, "terminal_io", lambda history, **kwargs: (read, read))
     monkeypatch.setattr(cli, "_provider", lambda args: provider)
     code = cli.main(
         [
@@ -631,7 +629,7 @@ assert provider.requests[0].messages[0].content == "Привет мир"
 def test_legacy_console_output_and_no_color(monkeypatch):
     import io
 
-    from karox6.tui import color_enabled, stdout_write
+    from karox6.chat_input import color_enabled, stdout_write
 
     class LegacyConsole(io.TextIOWrapper):
         def isatty(self):
@@ -1122,7 +1120,7 @@ def test_a_key_is_read_from_a_pipe_like_every_other_answer(monkeypatch, capsys):
     """getpass on Windows reads the console even then, and a chat fed by a pipe hung."""
     import io
 
-    from karox6.tui import secret_reader
+    from karox6.chat_input import secret_reader
 
     monkeypatch.setattr("getpass.getpass", lambda *a, **k: pytest.fail("asks the console"))
     monkeypatch.setattr("sys.stdin", io.StringIO("sk-1\n"))
@@ -1138,7 +1136,7 @@ def test_piped_input_answers_no_question(tmp_path, monkeypatch):
         term,
         extra_tools=[ApprovalTool()],
     )
-    app._read_answer = tui._plain_read
+    app._read_answer = _plain_read
     monkeypatch.setattr(sys, "stdin", io.StringIO("a\n"))
     asyncio.run(app.run())
     assert tool_results(app.session) == ["denied by user"]

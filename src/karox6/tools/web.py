@@ -24,6 +24,7 @@ from urllib.request import url2pathname
 from karox6.browser.cdp import BrowserError
 from karox6.browser.chrome import Chrome, Tab
 from karox6.tools.base import (
+    PAYMENT,
     ApprovalRequest,
     ToolArgsError,
     ToolContext,
@@ -91,12 +92,6 @@ _LEFT = re.compile(
 # Not single page actions: they do not go into a list of steps.
 _NOT_STEPS = ("steps", "show", "hide", "close")
 _REF = re.compile(r"^(f\d+)?e\d+$")
-# Buttons whose click may spend money or commit to something: asked first.
-_PAYMENT = re.compile(
-    r"\b(buy|pay|purchase|checkout|check out|place (an )?order|order now|subscribe|"
-    r"confirm (and )?pay|donate)\b|оплат|купить|заказать|оформить заказ|подписаться",
-    re.IGNORECASE,
-)
 
 
 class BrowserTool:
@@ -244,7 +239,8 @@ class BrowserTool:
             steps = args.get("steps")
             first = steps[0] if isinstance(steps, list) and steps else {}
             first = _meant(first) if isinstance(first, dict) else {}
-        if first.get("action", "open") in _PAGELESS:
+        action = first.get("action", "open")
+        if action in _PAGELESS or action not in ACTIONS:  # an unknown one is refused later
             return ""
         chrome = self.chrome
         tab = await chrome.tab()
@@ -487,7 +483,7 @@ class BrowserTool:
         message = str(tab.dialog.get("message") or "")
         if (
             args.get("accept")
-            and _PAYMENT.search(message)
+            and PAYMENT.search(message)
             and (blocked := await self._payment_gate(tab, message[:120], "accept the dialog", ctx))
         ):
             return blocked
@@ -951,20 +947,20 @@ class BrowserTool:
         if not what:
             with contextlib.suppress(BrowserError):
                 what = await self.chrome.call(tab, _FOCUSED) or ""
-        if not _PAYMENT.search(what) and (
+        if not PAYMENT.search(what) and (
             action == "submit the form" or action.startswith("press ")
         ):
             # Enter in a field presses its form's submit button: that button counts.
             with contextlib.suppress(BrowserError):
                 submitter = await self.chrome.call(tab, _SUBMITTER) or ""
-                if _PAYMENT.search(submitter):
+                if PAYMENT.search(submitter):
                     what = submitter
         closed = what.startswith("frame ") and not action.startswith("click ")
         if closed and frames is not None:
             if what in frames:
                 return None
             frames.add(what)
-        if not _PAYMENT.search(what) and not closed:  # another site's frame: nobody can tell
+        if not PAYMENT.search(what) and not closed:  # another site's frame: nobody can tell
             return None
         host = urlsplit(tab.url).hostname or tab.url
         hit = "" if what in action else f" ({what[:120]})"

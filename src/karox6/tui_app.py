@@ -52,14 +52,9 @@ from prompt_toolkit.styles import Style
 from prompt_toolkit.utils import get_cwidth
 from prompt_toolkit.widgets import SearchToolbar
 
-from karox6.tui import (
-    _CLEAR_SCREEN,
-    ChatApp,
-    _PromptInterrupt,
-    build_completer,
-    build_history,
-    pasted_line_end,
-)
+from karox6.chat_completer import build_completer
+from karox6.chat_input import CLEAR_SCREEN, PromptInterrupt, build_history, pasted_line_end
+from karox6.tui import ChatApp
 from karox6.tui_completion import CompletionBuffer
 from karox6.tui_input import coalescing_input
 from karox6.tui_paste import WARN_BYTES, PasteChunks
@@ -81,7 +76,13 @@ from karox6.tui_text import (
     status_bar_fragments,
 )
 from karox6.tui_theme import Theme, xterm_hex
-from karox6.tui_wrap import WordWrapper, continuation_fits, continuation_indent, wrap_runs_detailed
+from karox6.tui_wrap import (
+    WordWrapper,
+    continuation_fits,
+    continuation_indent,
+    extend,
+    wrap_runs_detailed,
+)
 
 if TYPE_CHECKING:
     from prompt_toolkit.key_binding.key_bindings import NotImplementedOrNone
@@ -94,7 +95,7 @@ if TYPE_CHECKING:
 MAX_LOGICAL_LINES = 20_000
 TYPING_PAUSE_S = 1.0  # without a key before a question takes the keyboard
 _TRIM_BATCH = 2_000
-_WHEEL_LINES = 3
+_WHEEL = {MouseEventType.SCROLL_UP: -3, MouseEventType.SCROLL_DOWN: 3}  # lines
 _TAB = 4
 
 Run = tuple[str, str]  # (prompt_toolkit style, text without control characters)
@@ -246,15 +247,6 @@ def _merge(fragments: StyleAndTextTuples) -> list[Run]:
     return out
 
 
-def _extend(line: StyleAndTextTuples, style: str, text: str) -> None:
-    if not text:
-        return
-    if line and line[-1][0] == style:
-        line[-1] = (style, line[-1][1] + text)
-    else:
-        line.append((style, text))
-
-
 def _slice_runs(runs: list[Run], start: int, end: int) -> list[Run]:
     """The characters ``start`` .. ``end`` of concatenated runs, styles kept."""
     if end <= start:
@@ -266,7 +258,7 @@ def _slice_runs(runs: list[Run], start: int, end: int) -> list[Run]:
         if following > start and pos < end:
             left = max(start - pos, 0)
             right = min(end - pos, len(text))
-            _extend(cast(StyleAndTextTuples, out), style, text[left:right])
+            extend(out, style, text[left:right])
         pos = following
         if pos >= end:
             break
@@ -336,10 +328,10 @@ def _space_prefix(runs: list[Run], count: int) -> list[Run]:
             break
         take = min(len(text), left)
         if take:
-            _extend(cast(StyleAndTextTuples, out), _deco_style(style), " " * take)
+            extend(out, _deco_style(style), " " * take)
             left -= take
     if left:
-        _extend(cast(StyleAndTextTuples, out), DECO, " " * left)
+        extend(out, DECO, " " * left)
     return out
 
 
@@ -373,13 +365,6 @@ def _wrap_complete_detailed(runs: list[Run], width: int) -> _WrapResult:
 
 def _wrap_complete(runs: list[Run], width: int) -> list[StyleAndTextTuples]:
     return _wrap_complete_detailed(runs, width)[0]
-
-
-def _wrap_fragments(fragments: StyleAndTextTuples, width: int) -> list[StyleAndTextTuples]:
-    """Wrap formatted fragments to terminal cell ``width``, respecting words and Unicode."""
-    if width <= 0:
-        return [fragments]
-    return _wrap_complete([(item[0], item[1]) for item in fragments], width)
 
 
 def _parse_lines(text: str) -> list[list[Run]]:
@@ -552,8 +537,8 @@ class _TranscriptControl(UIControl):
     def append(self, text: str) -> None:
         if not text:
             return
-        if _CLEAR_SCREEN in text:
-            _, _, text = text.rpartition(_CLEAR_SCREEN)
+        if CLEAR_SCREEN in text:
+            _, _, text = text.rpartition(CLEAR_SCREEN)
             self.clear()
             if not text:
                 return
@@ -576,12 +561,7 @@ class _TranscriptControl(UIControl):
             self._trimmed += drop
             del self._lines[:drop]
             del self._line_cache[:drop]
-            self._wrapped_cache = []
-            self._visual_offsets = []
-            self._visual_lines = []
-            self._visual_joins = []
-            self._dirty_from = 0
-            self._open_wrap = None
+            self._forget_wraps()
             for block in self._blocks:
                 block[0] -= drop
             self._blocks = [block for block in self._blocks if block[0] >= 0]
@@ -589,6 +569,15 @@ class _TranscriptControl(UIControl):
             self._reset_scrollbar_drag()
             if not self.follow:
                 self.scroll_top = max(0, self.scroll_top - drop)
+
+    def _forget_wraps(self) -> None:
+        """The rows on the screen are worked out again, from the first line."""
+        self._wrapped_cache = []
+        self._visual_offsets = []
+        self._visual_lines = []
+        self._visual_joins = []
+        self._dirty_from = 0
+        self._open_wrap = None
 
     def _displayed_logical_count(self) -> int:
         if len(self._lines) > 1 and not self._lines[-1]:
@@ -684,12 +673,7 @@ class _TranscriptControl(UIControl):
                         row = self.scroll_top - self._visual_offsets[index]
                         anchor = (index, row * self._wrap_width // width)
             self._wrap_width = width
-            self._wrapped_cache = []
-            self._visual_offsets = []
-            self._visual_lines = []
-            self._visual_joins = []
-            self._dirty_from = 0
-            self._open_wrap = None
+            self._forget_wraps()
             self._live_wrap = None
 
         dirty = min(self._dirty_from, len(self._wrapped_cache), count)
@@ -791,11 +775,8 @@ class _TranscriptControl(UIControl):
     ) -> NotImplementedOrNone:
         """Scroll for a mouse event in the scrollbar's column. ``row`` is viewport-local."""
         kind = mouse_event.event_type
-        if kind == MouseEventType.SCROLL_UP:
-            self.scroll_by(-_WHEEL_LINES)
-            return None
-        if kind == MouseEventType.SCROLL_DOWN:
-            self.scroll_by(_WHEEL_LINES)
+        if kind in _WHEEL:
+            self.scroll_by(_WHEEL[kind])
             return None
 
         if kind == MouseEventType.MOUSE_DOWN:
@@ -956,11 +937,8 @@ class _TranscriptControl(UIControl):
     @override
     def mouse_handler(self, mouse_event: MouseEvent) -> NotImplementedOrNone:
         kind = mouse_event.event_type
-        if kind == MouseEventType.SCROLL_UP:
-            self.scroll_by(-_WHEEL_LINES)
-            return None
-        if kind == MouseEventType.SCROLL_DOWN:
-            self.scroll_by(_WHEEL_LINES)
+        if kind in _WHEEL:
+            self.scroll_by(_WHEEL[kind])
             return None
         if self._scrollbar_drag_offset is not None and kind in (
             MouseEventType.MOUSE_MOVE,
@@ -1057,17 +1035,17 @@ def _mark_selection(
     ``class:selected`` — the highlight the drag paints."""
     start = sel[1] if row == sel[0] else 0
     end = sel[3] if row == sel[2] else 1 << 30
-    out: StyleAndTextTuples = []
+    out: list[Run] = []
     pos = 0
     for style, text, *_rest in line:
         s = min(max(start - pos, 0), len(text))
         e = min(max(end - pos, 0), len(text))
-        _extend(out, style, text[:s])
+        extend(out, style, text[:s])
         if e > s:
-            _extend(out, f"{style} class:selected".strip(), text[s:e])
-        _extend(out, style, text[e:])
+            extend(out, f"{style} class:selected".strip(), text[s:e])
+        extend(out, style, text[e:])
         pos += len(text)
-    return out
+    return cast(StyleAndTextTuples, out)
 
 
 class _QuietScrollbar(ScrollbarMargin):
@@ -1303,7 +1281,6 @@ class FullScreenTui:
         copy_to_clipboard: Callable[[str], str] | None = None,
     ) -> None:
         self._workspace = (workspace or Path.cwd()).resolve()
-        self._home = home
         self._color = color
         self._theme = theme if theme is not None else Theme("ansi", 4 if color else 0)
         self._glyph = _glyphs(encoding or getattr(sys.stdout, "encoding", None), legacy_glyphs)
@@ -2358,7 +2335,7 @@ class FullScreenTui:
             self._end_draft()
             if self._chat_app is not None:
                 self._chat_app.pending_images.clear()  # their chips sat in the cleared box
-            exc = _PromptInterrupt(empty=empty)
+            exc = PromptInterrupt(empty=empty)
             if self._read_future is not None and not self._read_future.done():
                 self._read_future.set_exception(exc)
             else:

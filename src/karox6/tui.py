@@ -15,17 +15,25 @@ import functools
 import json
 import os
 import re
-import stat
 import sys
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Iterable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
-from pathlib import Path, PureWindowsPath
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 from urllib.parse import urlsplit
 
 from karox6 import __version__
+from karox6.chat_commands import (
+    APPROVAL_MODES,
+    BUILT_IN_NAMES,
+    COMMAND_ALIASES,
+    COMMANDS,
+    LIVE_COMMANDS,
+    SESSION_COMMANDS,
+    format_help,
+)
 from karox6.chat_features import (
     INIT_PROMPT,
     McpState,
@@ -37,10 +45,11 @@ from karox6.chat_features import (
     picture_chip,
     store_image,
 )
+from karox6.chat_input import CLEAR_SCREEN, PromptInterrupt, ReadLine, _plain_read
+from karox6.chat_mentions import _MENTION_RE, expand_file_mentions, format_bytes
 from karox6.core import events as ev
 from karox6.core.digest import brief, clip, explain_error, is_tool_failure, outcome
 from karox6.effort import allowed_text, default_effort, resolve_effort
-from karox6.tools.jobs import incomplete_utf8_tail
 from karox6.tui_markdown import Markdown
 from karox6.tui_text import (
     Palette,
@@ -57,13 +66,6 @@ from karox6.tui_text import (
 
 if TYPE_CHECKING:
     from types import TracebackType
-
-    from prompt_toolkit import PromptSession
-    from prompt_toolkit.completion import Completer
-    from prompt_toolkit.history import History
-    from prompt_toolkit.input import Input
-    from prompt_toolkit.key_binding import KeyBindings
-    from prompt_toolkit.output import Output
 
     from karox6.bridge import Bridge
     from karox6.core.checkpoint import Checkpoints
@@ -91,374 +93,14 @@ class TurnView(Protocol):
     def pause(self) -> contextlib.AbstractAsyncContextManager[None]: ...
 
 
-ReadLine = Callable[[str], Awaitable[str]]  # raises EOFError at end of input
 Write = Callable[[str], None]
 DisplayFactory = Callable[[Write, Callable[[], str], Callable[[], None]], "TurnView | None"]
 
-APPROVAL_MODES = ("ask", "allow", "deny")
-_SESSION_COMMANDS = frozenset(
-    (
-        "/diff",
-        "/status",
-        "/cost",
-        "/compact",
-        "/new",
-        "/sessions",
-        "/resume",
-        "/key",
-        "/model",
-        "/models",
-        "/provider",
-        "/effort",
-        "/setup",
-        "/bridge",
-        "/undo",
-        "/redo",
-        "/fork",
-        "/mcp",
-        "/paste",
-        "/export",
-    )
-)
-# These only look or set something for the next request: the full screen answers them at
-# once while a turn runs. The others change the session or the files and wait for its end.
-LIVE_COMMANDS = frozenset(
-    (
-        "/help",
-        "/status",
-        "/cost",
-        "/diff",
-        "/effort",
-        "/reasoning",
-        "/approve",
-        "/skills",
-        "/sessions",
-        "/mcp",
-        "/copy",
-    )
-)
 DIFF_CAP = 40_000
 _EXIT_LINE = re.compile(r"^\[exit code:\s*-?\d+")
 _EXIT_CODE = re.compile(r"^\[exit code:\s*(-?\d{1,10})\b", re.MULTILINE)
-_CLEAR_SCREEN = "\x1b[2J\x1b[H"
-MENTION_MAX_BYTES = 64 * 1024
 REPLAY_TURNS = 10  # exchanges a resumed session shows
 MODELS_SHOWN = 60  # /models lines
-MENTION_TOTAL_BYTES = 128 * 1024
-
-
-@dataclass(frozen=True, slots=True)
-class CommandSpec:
-    name: str
-    usage: str
-    summary: str
-    group: str
-
-
-COMMANDS: tuple[CommandSpec, ...] = (
-    CommandSpec("/new", "/new", "start a fresh session", "Session"),
-    CommandSpec("/clear", "/clear", "clear the screen (keeps current session)", "Session"),
-    CommandSpec("/sessions", "/sessions", "list recent sessions for this workspace", "Session"),
-    CommandSpec("/resume", "/resume [ID|last]", "continue a saved session", "Session"),
-    CommandSpec(
-        "/fork", "/fork", "branch off: a copy of this conversation to try another way", "Session"
-    ),
-    CommandSpec(
-        "/undo", "/undo", "take back the last turn: its file changes and messages", "Session"
-    ),
-    CommandSpec("/redo", "/redo", "put back the turn that /undo took away", "Session"),
-    CommandSpec("/quit", "/quit", "leave the chat (/exit, /q, Ctrl+D)", "Session"),
-    CommandSpec(
-        "/diff",
-        "/diff",
-        "coloured workspace changes (git diff and untracked)",
-        "Workspace & Context",
-    ),
-    CommandSpec(
-        "/status", "/status", "session, model, tokens, context fill and cost", "Workspace & Context"
-    ),
-    CommandSpec(
-        "/cost", "/cost", "detailed token breakdown and session cost", "Workspace & Context"
-    ),
-    CommandSpec(
-        "/compact",
-        "/compact [KEEP]",
-        "compact conversation history to free context; add what it must keep",
-        "Workspace & Context",
-    ),
-    CommandSpec(
-        "/skills",
-        "/skills [TEXT]",
-        "skills and your slash commands; /NAME [ARGS] uses one",
-        "Workspace & Context",
-    ),
-    CommandSpec(
-        "/init",
-        "/init [FOCUS]",
-        "write AGENTS.md: this project's commands, layout and conventions",
-        "Workspace & Context",
-    ),
-    CommandSpec(
-        "/paste",
-        "/paste",
-        "attach the picture in the clipboard to your next message (Alt+V, Ctrl+V)",
-        "Workspace & Context",
-    ),
-    CommandSpec(
-        "/copy",
-        "/copy [N|code]",
-        "copy the last answer to the clipboard (N-th back, or its last code block)",
-        "Workspace & Context",
-    ),
-    CommandSpec(
-        "/export",
-        "/export [FILE]",
-        "save the conversation as Markdown (default: karox-<session>.md here)",
-        "Workspace & Context",
-    ),
-    CommandSpec(
-        "/model",
-        "/model [NAME|NUMBER]",
-        "the model and the provider's list; switch to another",
-        "Model & Setup",
-    ),
-    CommandSpec("/models", "/models [TEXT]", "the models this provider offers", "Model & Setup"),
-    CommandSpec(
-        "/provider",
-        "/provider [NAME]",
-        "list the saved providers or switch to one",
-        "Model & Setup",
-    ),
-    CommandSpec(
-        "/reasoning", "/reasoning [show|hide]", "show or hide model reasoning", "Model & Setup"
-    ),
-    CommandSpec(
-        "/effort",
-        "/effort [LEVEL|off]",
-        "show or change how hard the model reasons",
-        "Model & Setup",
-    ),
-    CommandSpec("/key", "/key", "paste the API key (hidden; saved encrypted)", "Model & Setup"),
-    CommandSpec("/setup", "/setup", "choose provider, model and key again", "Model & Setup"),
-    CommandSpec(
-        "/approve",
-        "/approve ask|allow|deny",
-        "dangerous commands: ask, allow, or deny",
-        "Tools & Bridge",
-    ),
-    CommandSpec(
-        "/bridge",
-        "/bridge [agent|url|log|stop]",
-        "connect ChatGPT/Claude via Tailscale Funnel MCP bridge",
-        "Tools & Bridge",
-    ),
-    CommandSpec(
-        "/mcp",
-        "/mcp [SERVER | login SERVER | logout SERVER]",
-        "MCP servers: state, tools, how to add one, signing in",
-        "Tools & Bridge",
-    ),
-    CommandSpec(
-        "/update",
-        "/update [check|force]",
-        "install the newest KaroX (restart to use it)",
-        "Model & Setup",
-    ),
-    CommandSpec("/help", "/help", "show commands and keyboard shortcuts", "Tools & Bridge"),
-)
-
-_COMMAND_ALIASES: dict[str, str] = {
-    "/exit": "leave the chat (same as /quit)",
-    "/q": "leave the chat (same as /quit)",
-}
-
-# a skill or command file named like a built-in command is never reachable as /NAME
-_BUILT_IN_NAMES = frozenset([c.name for c in COMMANDS] + list(_COMMAND_ALIASES))
-
-_APPROVE_ARGS: tuple[tuple[str, str], ...] = (
-    ("ask", "ask before running dangerous commands"),
-    ("allow", "run dangerous commands without asking"),
-    ("deny", "refuse dangerous commands automatically"),
-)
-
-_BRIDGE_ARGS: tuple[tuple[str, str], ...] = (
-    ("direct", "let the client model use KaroX tools"),
-    ("agent", "hand tasks to KaroX's own model"),
-    ("url", "show the secret no-auth connector link"),
-    ("log", "show recent bridge requests"),
-    ("stop", "stop the bridge and remove its Tailscale route"),
-)
-
-_UPDATE_ARGS: tuple[tuple[str, str], ...] = (
-    ("check", "only say whether a newer version is there"),
-    ("force", "build and install even when up to date"),
-)
-
-_EFFORT_ARGS: tuple[tuple[str, str], ...] = (
-    ("none", "thinking off where supported; otherwise the lowest level or provider default"),
-    ("minimal", "the least reasoning, where the model has it"),
-    ("low", "quick answers, little reasoning"),
-    ("medium", "balanced"),
-    ("high", "think harder (slower, more tokens)"),
-    ("xhigh", "harder still, where the model has it"),
-    ("max", "the most the model offers"),
-    ("off", "the provider's default"),
-)
-_REASONING_ARGS: tuple[tuple[str, str], ...] = (
-    ("show", "display model reasoning as it streams"),
-    ("hide", "hide model reasoning output"),
-)
-
-_HELP_GROUPS = ("Session", "Workspace & Context", "Model & Setup", "Tools & Bridge")
-
-
-_HELP_SHORTCUTS: tuple[tuple[str, str], ...] = (
-    ("@path", "mention a workspace file to attach it to your message"),
-    ("@shot.png / Ctrl+V", "attach a picture: its path, or the one in the clipboard (Alt+V)"),
-    ("mouse drag", "select conversation text; letting go copies it (see /copy)"),
-    ("Enter / Alt+Enter", "send message / insert newline (Ctrl+J or trailing \\ also work)"),
-    ("Tab", "complete /commands, arguments and @file paths"),
-    ("Ctrl+R", "search persistent input history"),
-    ("PgUp / PgDn / End", "scroll conversation (mouse wheel too; End / Ctrl+End jumps to bottom)"),
-    ("Esc or Ctrl+C", "stop the running turn"),
-    ("Ctrl+D", "exit chat at an empty prompt"),
-)
-
-
-def _format_help(paint: Palette, mode: str) -> str:
-    width = max(len(c.usage) for c in COMMANDS) + 2
-    sections: list[str] = []
-    for group in _HELP_GROUPS:
-        rows = [paint("bold", group)]
-        for cmd in COMMANDS:
-            if cmd.group != group:
-                continue
-            note = f"{cmd.summary} (now: {mode})" if cmd.name == "/approve" else cmd.summary
-            rows.append(f"  {paint('cyan', f'{cmd.usage:<{width}}')}{note}")
-        sections.append("\n".join(rows))
-    shortcuts = [paint("bold", "Input & Shortcuts")]
-    for key, desc in _HELP_SHORTCUTS:
-        shortcuts.append(f"  {paint('cyan', f'{key:<{width}}')}{desc}")
-    sections.append("\n".join(shortcuts))
-    return "\n\n".join(sections)
-
-
-_MENTION_RE = re.compile(r'(?:^|(?<=[\s(\[{]))@(?:"([^"]+)"|([^\s"]+))')
-_MENTION_PREFIX_RE = re.compile(r'(?:^|(?<=[\s(\[{]))@(?:"([^"]*)|([^\s"]*))$')
-_MENTION_BINARY_PROBE = 8_000
-_TRAILING_PUNCT = ",.;:)]}?!"
-
-
-@dataclass(slots=True)
-class MentionResult:
-    text: str
-    attached: list[tuple[str, Path, int, bool]]  # (rel_path, abs_path, bytes, truncated)
-    warnings: list[str]
-
-
-def _format_bytes(size: int) -> str:
-    if size < 1024:
-        return f"{size} B"
-    if size < 1024 * 1024:
-        return f"{size / 1024:.1f} KB"
-    return f"{size / (1024 * 1024):.1f} MB"
-
-
-def _resolve_mention(raw: str, root: Path, *, quoted: bool) -> tuple[Path | None, str | None]:
-    """Return (path, warning) for a raw ``@path`` token; (None, None) to ignore."""
-    candidates = [raw]
-    stripped = raw.rstrip(_TRAILING_PUNCT)
-    if not quoted and stripped and stripped != raw:
-        candidates.append(stripped)
-    for cand in candidates:
-        norm = cand.replace("\\", "/")
-        path = Path(norm)
-        if PureWindowsPath(norm).anchor or ".." in path.parts or (os.name == "nt" and ":" in norm):
-            return None, f"skipped @{cand} (outside workspace)"
-        try:
-            resolved = (root / path).resolve()
-            if not resolved.is_relative_to(root):
-                return None, f"skipped @{cand} (outside workspace)"
-            if resolved.exists():
-                return resolved, None
-        except (OSError, ValueError) as exc:
-            return None, f"skipped @{cand} ({exc})"
-    return None, None
-
-
-def expand_file_mentions(text: str, workspace: Path) -> MentionResult:
-    """Attach referenced workspace files (``@path`` or ``@"path with spaces"``) to ``text``."""
-    from html import escape
-
-    root = workspace.resolve()
-    seen: set[str] = set()
-    blocks: list[str] = []
-    attached: list[tuple[str, Path, int, bool]] = []
-    warnings: list[str] = []
-    remaining = MENTION_TOTAL_BYTES
-
-    for match in _MENTION_RE.finditer(text):
-        quoted = match.group(1)
-        raw = quoted if quoted is not None else match.group(2)
-        resolved, warning = _resolve_mention(raw, root, quoted=quoted is not None)
-        if warning:
-            warnings.append(warning)
-            continue
-        if resolved is None:
-            continue
-        rel = resolved.relative_to(root).as_posix()
-        key = os.path.normcase(rel)
-        if key in seen:
-            continue
-        seen.add(key)
-        if remaining <= 0:
-            warnings.append(f"skipped @{rel} (attachment budget reached)")
-            continue
-        cap = min(MENTION_MAX_BYTES, remaining)
-        try:
-            info = resolved.stat()
-            if stat.S_ISDIR(info.st_mode):
-                warnings.append(f"skipped @{rel} (directory)")
-                continue
-            if not stat.S_ISREG(info.st_mode):
-                warnings.append(f"skipped @{rel} (not a regular file)")
-                continue
-            with resolved.open("rb") as stream:
-                size = os.fstat(stream.fileno()).st_size
-                data = stream.read(max(cap + 1, _MENTION_BINARY_PROBE))
-        except OSError as exc:
-            warnings.append(f"skipped @{rel} ({exc})")
-            continue
-        if b"\0" in data[:_MENTION_BINARY_PROBE]:
-            warnings.append(f"skipped @{rel} (binary file)")
-            continue
-        size = max(size, len(data))
-        truncated = len(data) > cap
-        chunk = data[:cap]
-        if truncated:  # do not cut a UTF-8 character in two (it would show as U+FFFD)
-            chunk = chunk[: len(chunk) - incomplete_utf8_tail(chunk)]
-        remaining -= len(chunk)
-        included = len(chunk)
-        if chunk.startswith(b"\xef\xbb\xbf"):
-            chunk = chunk[3:]
-        body = chunk.decode("utf-8", errors="replace").replace("\r\n", "\n")
-        note = (
-            f"\n... [truncated to {_format_bytes(included)} of {_format_bytes(size)}; "
-            "use read tool for the rest]"
-            if truncated
-            else ""
-        )
-        path_attr = escape(rel, quote=True)
-        blocks.append(f'<attached_file path="{path_attr}">\n{body}{note}\n</attached_file>')
-        attached.append((rel, resolved, size, truncated))
-
-    if not blocks:
-        return MentionResult(text=text, attached=[], warnings=warnings)
-    return MentionResult(
-        text=text.rstrip() + "\n\n" + "\n\n".join(blocks),
-        attached=attached,
-        warnings=warnings,
-    )
 
 
 def _edit_diff_stats(name: str, arguments: str) -> tuple[int, int] | None:
@@ -536,11 +178,6 @@ class Job:
     label: str  # "checking for updates"
     started: float
     phase: str = ""  # its latest step, shown instead of the label when set
-
-
-class _PromptInterrupt(KeyboardInterrupt):
-    def __init__(self, empty: bool) -> None:
-        self.empty = empty
 
 
 class NoModelYet(Exception):
@@ -648,7 +285,6 @@ class ChatApp:
         # Pictures a command attached (/paste, or a sent command's draft pictures): they go
         # with the next message whatever its draft holds.
         self._carried: list[Path] = []
-        self._warmup: asyncio.Future[str | None] | None = None
         self.session: Session
         if initialize is None:
             self.session = self._new_session(**(session_kwargs or {}))
@@ -732,6 +368,7 @@ class ChatApp:
             await self._open_resumed()
         if self.snapshots:
             # The first snapshot reads the whole project: start it while the user types.
+            # Held here: a task that nothing refers to may be collected before it ends.
             self._warmup = asyncio.ensure_future(self._snapshot())
         exit_armed = False
         while True:
@@ -740,7 +377,7 @@ class ChatApp:
             except EOFError:
                 break
             except KeyboardInterrupt as exc:
-                empty = not isinstance(exc, _PromptInterrupt) or exc.empty
+                empty = not isinstance(exc, PromptInterrupt) or exc.empty
                 if empty and exit_armed:
                     break
                 exit_armed = empty
@@ -1037,7 +674,7 @@ class ChatApp:
             for rel, path, size, truncated in mention.attached:
                 if not truncated:
                     self.session.files.observe(path)
-                size_label = f"{_format_bytes(size)}{', truncated' if truncated else ''}"
+                size_label = f"{format_bytes(size)}{', truncated' if truncated else ''}"
                 items.append(f"{_plain_text(rel)} ({size_label})")
             if items:
                 self.write(self.paint("dim", "  attached: " + ", ".join(items)) + "\n")
@@ -1742,75 +1379,14 @@ class ChatApp:
             if name == "/bridge":
                 await self._bridge(arg)
                 return None
-        if name in _SESSION_COMMANDS:
+        if name in SESSION_COMMANDS:
             await self._ensure_session()
         if name in ("/quit", "/exit", "/q"):
             return "quit"
-        if name == "/help":
-            self.write(_format_help(self.paint, self.approval_mode) + "\n")
-        elif name == "/clear":
-            self._clear_screen()
-        elif name == "/diff":
-            await self._show_diff()
-        elif name == "/status":
-            self._show_status()
-        elif name == "/cost":
-            self._show_cost()
-        elif name == "/compact":
-            await self._compact(arg)
-        elif name == "/new":
-            self.session = self._new_session()
-            self._forget_turns()
-            self.write(f"new session {self.session.session_id}\n")
-        elif name == "/undo":
-            await self._undo()
-        elif name == "/redo":
-            await self._redo()
-        elif name == "/fork":
-            self._fork()
-        elif name == "/skills":
-            self._show_skills(arg)
-        elif name == "/init":
-            focus = f"\n\nPay special attention to: {arg}" if arg else ""
-            await self.turn(INIT_PROMPT + focus, label="/init" + (f" {arg}" if arg else ""))
-        elif name == "/paste":
-            await self.paste_image(to_draft=False)
-        elif name == "/copy":
-            await self._copy(arg)
-        elif name == "/export":
-            self._export(arg)
-        elif name == "/mcp":
-            verb, _, server = arg.partition(" ")
-            if verb in ("login", "logout") and server.strip():
-                self._mcp_sign_in(server.strip(), out=verb == "logout")
-            else:
-                self.write(mcp_report(self.mcp, self.paint, self.glyph, arg))
-        elif name == "/sessions":
-            self._list_sessions()
-        elif name == "/resume":
-            self._resume(arg)
-        elif name == "/approve":
-            if arg in APPROVAL_MODES:
-                self.approval_mode = arg
-            self.write(f"dangerous commands: {self.approval_mode}\n")
-        elif name == "/key":
-            await self._set_key()
-        elif name == "/model":
-            await self._model(arg)
-        elif name == "/models":
-            await self._models(arg)
-        elif name == "/provider":
-            await self._provider(arg)
-        elif name == "/setup":
-            await self._setup()
-        elif name == "/bridge":
-            await self._bridge(arg)
-        elif name == "/update":
-            await self._update(arg.lower())
-        elif name == "/effort":
-            self._set_effort(arg)
-        elif name == "/reasoning":
-            self._set_reasoning(arg.lower())
+        if (handler := _HANDLERS.get(name)) is not None:
+            done = handler(self, arg)
+            if done is not None:
+                await done
         elif (skill := self._skill_named(name[1:])) is not None:
             from karox6.skills import expand
 
@@ -1819,6 +1395,30 @@ class ChatApp:
         else:
             self._unknown_command(name)
         return None
+
+    def _show_help(self) -> None:
+        self.write(format_help(self.paint, self.approval_mode) + "\n")
+
+    def _start_new(self) -> None:
+        self.session = self._new_session()
+        self._forget_turns()
+        self.write(f"new session {self.session.session_id}\n")
+
+    async def _init(self, arg: str) -> None:
+        focus = f"\n\nPay special attention to: {arg}" if arg else ""
+        await self.turn(INIT_PROMPT + focus, label="/init" + (f" {arg}" if arg else ""))
+
+    def _mcp(self, arg: str) -> None:
+        verb, _, server = arg.partition(" ")
+        if verb in ("login", "logout") and server.strip():
+            self._mcp_sign_in(server.strip(), out=verb == "logout")
+        else:
+            self.write(mcp_report(self.mcp, self.paint, self.glyph, arg))
+
+    def _set_approval(self, arg: str) -> None:
+        if arg in APPROVAL_MODES:
+            self.approval_mode = arg
+        self.write(f"dangerous commands: {self.approval_mode}\n")
 
     def _list_sessions(self) -> None:
         from karox6.core.store import recent_sessions
@@ -1881,7 +1481,7 @@ class ChatApp:
         self.write(f"reasoning {'shown' if self.show_reasoning else 'hidden'}\n")
 
     def _unknown_command(self, name: str) -> None:
-        known = [spec.name for spec in COMMANDS] + list(_COMMAND_ALIASES)
+        known = [spec.name for spec in COMMANDS] + list(COMMAND_ALIASES)
         known += [f"/{s.name}" for s in self._all_skills()]
         near = closest_command(name, known)
         meant = f"did you mean {self.paint('cyan', near)}? " if near else ""
@@ -1916,7 +1516,7 @@ class ChatApp:
             )
         except OSError:
             return []
-        return [s for s in found if f"/{s.name}" not in _BUILT_IN_NAMES]
+        return [s for s in found if f"/{s.name}" not in BUILT_IN_NAMES]
 
     def _skill_named(self, name: str) -> Any:
         low = name.lower()
@@ -2040,7 +1640,7 @@ class ChatApp:
     def _clear_screen(self) -> None:
         self._end_stream()
         # Clear only the visible screen (not scrollback) and keep the active session.
-        self.write(_CLEAR_SCREEN + self._banner())
+        self.write(CLEAR_SCREEN + self._banner())
         if self._initialize is None and self.session.messages:
             self.write(
                 self.paint(
@@ -2116,18 +1716,9 @@ class ChatApp:
 
     async def _first_setup(self) -> None:
         """/setup while the chat has no model: the choice becomes the chat's model."""
-        from karox6.setup import run_setup
-
         adopt = self.adopt_model
         try:
-            choice = await run_setup(
-                self.read_answer,
-                self.read_secret,
-                self.write,
-                self.config.home,
-                picker=self.picker,
-                busy=self.busy,
-            )
+            choice = await self._choose_model()
         except (EOFError, KeyboardInterrupt):
             choice = None
         if choice is None or adopt is None:
@@ -2148,18 +1739,22 @@ class ChatApp:
             return
         self.write(f"model: {choice.model}. Type a task to start.\n")
 
-    async def _setup(self) -> None:
+    async def _choose_model(self) -> Any:
+        """The questions of /setup: a setup.Choice, or None. Leaving them raises."""
         from karox6.setup import run_setup
 
+        return await run_setup(
+            self.read_answer,
+            self.read_secret,
+            self.write,
+            self.config.home,
+            picker=self.picker,
+            busy=self.busy,
+        )
+
+    async def _setup(self) -> None:
         try:
-            choice = await run_setup(
-                self.read_answer,
-                self.read_secret,
-                self.write,
-                self.config.home,
-                picker=self.picker,
-                busy=self.busy,
-            )
+            choice = await self._choose_model()
         except (EOFError, KeyboardInterrupt):
             self.write("setup cancelled\n")
             return
@@ -2676,6 +2271,39 @@ class ChatApp:
         return line
 
 
+# /name -> what it does with the text after it; the async ones are awaited.
+_HANDLERS: dict[str, Callable[[ChatApp, str], Awaitable[None] | None]] = {
+    "/help": lambda app, _: app._show_help(),
+    "/clear": lambda app, _: app._clear_screen(),
+    "/diff": lambda app, _: app._show_diff(),
+    "/status": lambda app, _: app._show_status(),
+    "/cost": lambda app, _: app._show_cost(),
+    "/compact": lambda app, arg: app._compact(arg),
+    "/new": lambda app, _: app._start_new(),
+    "/undo": lambda app, _: app._undo(),
+    "/redo": lambda app, _: app._redo(),
+    "/fork": lambda app, _: app._fork(),
+    "/skills": lambda app, arg: app._show_skills(arg),
+    "/init": lambda app, arg: app._init(arg),
+    "/paste": lambda app, _: app.paste_image(to_draft=False),
+    "/copy": lambda app, arg: app._copy(arg),
+    "/export": lambda app, arg: app._export(arg),
+    "/mcp": lambda app, arg: app._mcp(arg),
+    "/sessions": lambda app, _: app._list_sessions(),
+    "/resume": lambda app, arg: app._resume(arg),
+    "/approve": lambda app, arg: app._set_approval(arg),
+    "/key": lambda app, _: app._set_key(),
+    "/model": lambda app, arg: app._model(arg),
+    "/models": lambda app, arg: app._models(arg),
+    "/provider": lambda app, arg: app._provider(arg),
+    "/setup": lambda app, _: app._setup(),
+    "/bridge": lambda app, arg: app._bridge(arg),
+    "/update": lambda app, arg: app._update(arg.lower()),
+    "/effort": lambda app, arg: app._set_effort(arg),
+    "/reasoning": lambda app, arg: app._set_reasoning(arg.lower()),
+}
+
+
 def _trap_sigint(interrupt: Callable[[], None]) -> Callable[[], None]:
     """While a turn runs, Ctrl+C cancels that turn only, every time.
 
@@ -2729,466 +2357,3 @@ def terminal_display(
     except ImportError:
         return None
     return TurnDisplay(write, status, interrupt)
-
-
-class _WorkspaceFiles:
-    """Short-lived cache of workspace files for responsive ``@path`` completion."""
-
-    def __init__(self, workspace: Path, ttl_s: float = 2.0) -> None:
-        self.workspace = workspace
-        self.ttl_s = ttl_s
-        self._files: list[str] = []
-        self._expires = 0.0
-
-    def list(self) -> list[str]:
-        now = time.monotonic()
-        if now >= self._expires:
-            from karox6.tools.search import _list_files
-
-            try:
-                self._files = sorted(_list_files(self.workspace))
-            except OSError:
-                self._files = []
-            done = time.monotonic()  # a listing that takes long is kept longer
-            self._expires = done + max(self.ttl_s, 10 * (done - now))
-        return self._files
-
-
-class _Skills:
-    """Skills and slash commands for completion, looked up again every 30 s."""
-
-    def __init__(
-        self, workspace: Path, home: Path | None, ttl_s: float = 30.0, *, skills: bool = True
-    ) -> None:
-        self.workspace, self.home, self.ttl_s = workspace, home, ttl_s
-        self.skills = skills  # the chat's setting: off, nothing to complete
-        self._found: list[Any] = []
-        self._expires = 0.0
-
-    def get(self) -> list[Any]:
-        if time.monotonic() >= self._expires:
-            from karox6.skills import discover, enabled
-
-            try:
-                on = self.skills and enabled()
-                found = discover(self.workspace, self.home, commands=True) if on else []
-            except OSError:
-                found = []
-            self._found = [s for s in found if f"/{s.name}" not in _BUILT_IN_NAMES]
-            self._expires = time.monotonic() + self.ttl_s
-        return self._found
-
-
-def _rank_commands(prefix: str) -> list[CommandSpec]:
-    """Commands for what is typed after "/": names that start with it, then names that
-    hold it, then those whose description has a word starting with it."""
-    needle = prefix.removeprefix("/")
-    if not needle:
-        return list(COMMANDS)
-    starts = [c for c in COMMANDS if c.name.startswith(prefix)]
-    inside = [c for c in COMMANDS if c not in starts and needle in c.name]
-    described = [
-        c
-        for c in COMMANDS
-        if c not in starts
-        and c not in inside
-        and len(needle) >= 3
-        and any(word.startswith(needle) for word in re.findall(r"\w+", c.summary.lower()))
-    ]
-    return starts + inside + described
-
-
-def _subsequence(needle: str, text: str) -> bool:
-    """Every character of ``needle`` occurs in ``text`` in order ("tuiap" in "tui_app")."""
-    it = iter(text)
-    return all(ch in it for ch in needle)
-
-
-def _match_workspace_files(files: list[str], fragment: str, limit: int = 25) -> list[str]:
-    needle = fragment.replace("\\", "/").lower()
-    if not needle:
-        return files[:limit]
-    prefix: list[str] = []
-    base_prefix: list[str] = []
-    substr: list[str] = []
-    fuzzy: list[str] = []
-    for rel in files:
-        low = rel.lower()
-        base = low.rsplit("/", 1)[-1]
-        if low.startswith(needle):
-            prefix.append(rel)
-        elif base.startswith(needle):
-            base_prefix.append(rel)
-        elif needle in low:
-            substr.append(rel)
-        elif len(needle) >= 3 and len(fuzzy) < limit and _subsequence(needle, low):
-            fuzzy.append(rel)
-    return (prefix + base_prefix + substr + fuzzy)[:limit]
-
-
-def build_completer(
-    *, workspace: Path | None = None, home: Path | None = None, skills: bool = True
-) -> Completer:
-    """Inline prompt_toolkit completer for ``/commands``, command arguments and ``@files``."""
-    from prompt_toolkit.completion import CompleteEvent, Completer, Completion
-    from prompt_toolkit.document import Document
-
-    ws = workspace or Path.cwd()
-    file_cache = _WorkspaceFiles(ws)
-    skill_cache = _Skills(ws, home, skills=skills)
-
-    class _ChatCompleter(Completer):
-        def get_completions(
-            self, document: Document, complete_event: CompleteEvent
-        ) -> Iterator[Completion]:
-            before = document.text_before_cursor
-            if "\n" not in before and before.startswith("/"):
-                yield from self._complete_command(before)
-                return
-            yield from self._complete_mention(before)
-
-        def _complete_command(self, before: str) -> Iterator[Completion]:
-            if " " not in before:
-                prefix = before.lower()
-                for spec in _rank_commands(prefix):
-                    yield Completion(
-                        spec.name,
-                        start_position=-len(before),
-                        display=spec.usage,
-                        display_meta=spec.summary,
-                    )
-                for skill in skill_cache.get():
-                    full = f"/{skill.name}"
-                    if prefix != "/" and full.startswith(prefix):
-                        yield Completion(
-                            full,
-                            start_position=-len(before),
-                            display=full,
-                            display_meta=clip(skill.description, 60),
-                        )
-                for alias, desc in _COMMAND_ALIASES.items():
-                    if alias.startswith(prefix) and prefix != "/":
-                        yield Completion(
-                            alias,
-                            start_position=-len(before),
-                            display=alias,
-                            display_meta=desc,
-                        )
-                return
-            cmd, _, rest = before.partition(" ")
-            cmd = cmd.lower()
-            if " " in rest.lstrip():
-                return
-            arg = rest.lstrip()
-            low = arg.lower()
-            choices: list[tuple[str, str]] = []
-            if cmd == "/approve":
-                choices = list(_APPROVE_ARGS)
-            elif cmd == "/bridge":
-                choices = list(_BRIDGE_ARGS)
-            elif cmd == "/reasoning":
-                choices = list(_REASONING_ARGS)
-            elif cmd == "/effort":
-                choices = list(_EFFORT_ARGS)
-            elif cmd == "/update":
-                choices = list(_UPDATE_ARGS)
-            elif cmd == "/copy":
-                choices = [("code", "the last code block of the answer")]
-            elif cmd == "/resume":
-                choices = [("last", "most recent saved session")]
-                if home is not None:
-                    from karox6.core.store import recent_sessions
-
-                    for sid, title in recent_sessions(home, limit=15, workspace=ws):
-                        choices.append((sid, _plain_text(title) or "saved session"))
-            for value, desc in choices:
-                if value.lower().startswith(low):
-                    yield Completion(
-                        value,
-                        start_position=-len(arg),
-                        display=value,
-                        display_meta=desc,
-                    )
-
-        def _complete_mention(self, before: str) -> Iterator[Completion]:
-            match = _MENTION_PREFIX_RE.search(before)
-            if not match:
-                return
-            quoted = match.group(1) is not None
-            fragment = match.group(1) if quoted else (match.group(2) or "")
-            token_len = len(fragment) + (2 if quoted else 1)  # includes @ and optional "
-            root = ws.resolve()
-            for rel in _match_workspace_files(file_cache.list(), fragment):
-                if '"' in rel or "\n" in rel or "\r" in rel:
-                    continue
-                resolved, _ = _resolve_mention(rel, root, quoted=True)
-                if resolved is None:
-                    continue
-                inserted = f'@"{rel}"' if quoted or any(c.isspace() for c in rel) else f"@{rel}"
-                meta = ""
-                with contextlib.suppress(OSError):
-                    meta = _format_bytes(resolved.stat().st_size)
-                yield Completion(
-                    inserted,
-                    start_position=-token_len,
-                    display=f"@{rel}",
-                    display_meta=meta,
-                )
-
-    return _ChatCompleter()
-
-
-def pasted_line_end(event: Any) -> bool:
-    """True when this Enter is a line end inside pasted text: more keys arrived in the
-    same read, so nobody typed them one by one. Terminals without bracketed paste send a
-    paste as plain keys, and each of its line ends would otherwise send a message. The
-    line feed of a CR LF pair is dropped, so one line end stays one."""
-    from prompt_toolkit.keys import Keys
-
-    queue = event.app.key_processor.input_queue
-    waiting = [press for press in queue if press.key not in (Keys.CPRResponse, Keys.SIGINT)]
-    if not waiting:
-        return False
-    if queue and queue[0].key == Keys.ControlJ:
-        queue.popleft()
-    return True
-
-
-def build_key_bindings() -> KeyBindings:
-    """Inline chat bindings: Enter submits, Alt+Enter / Ctrl+J insert a newline."""
-    from prompt_toolkit.filters import is_searching
-    from prompt_toolkit.key_binding import KeyBindings, KeyPressEvent
-
-    keys = KeyBindings()
-
-    @keys.add("c-c", eager=True)
-    @keys.add("<sigint>", eager=True)
-    def interrupt(event: KeyPressEvent) -> None:
-        event.app.exit(
-            exception=_PromptInterrupt(empty=not event.current_buffer.text),
-            style="class:aborting",
-        )
-
-    @keys.add("escape", "enter", filter=~is_searching)
-    def _alt_enter(event: KeyPressEvent) -> None:
-        event.current_buffer.insert_text("\n")
-
-    @keys.add("c-j", filter=~is_searching)
-    def _ctrl_j(event: KeyPressEvent) -> None:
-        event.current_buffer.insert_text("\n")
-
-    @keys.add("enter", filter=~is_searching)
-    def _enter(event: KeyPressEvent) -> None:
-        buf = event.current_buffer
-        if buf.document.text_before_cursor.endswith("\\") and not buf.document.text_after_cursor:
-            buf.delete_before_cursor(1)
-            buf.insert_text("\n")
-            return
-        if pasted_line_end(event):
-            buf.insert_text("\n")
-            return
-        state = buf.complete_state
-        if state is not None and state.current_completion is not None:
-            buf.apply_completion(state.current_completion)
-            return
-        buf.validate_and_handle()
-
-    return keys
-
-
-def build_history(history: Path | History | None = None) -> History:
-    """Persistent file-backed history (loaded in a thread) or in-memory history."""
-    from prompt_toolkit.history import FileHistory, InMemoryHistory, ThreadedHistory
-
-    class ChatHistory(FileHistory):
-        def load_history_strings(self) -> Iterable[str]:
-            with contextlib.suppress(OSError):
-                yield from super().load_history_strings()
-
-        def store_string(self, string: str) -> None:
-            with contextlib.suppress(OSError):
-                Path(os.fsdecode(self.filename)).parent.mkdir(parents=True, exist_ok=True)
-                super().store_string(string)
-
-    if isinstance(history, Path):
-        return ThreadedHistory(ChatHistory(history))
-    return history if history is not None else InMemoryHistory()
-
-
-def build_prompt_session(
-    *,
-    history: Path | History | None = None,
-    workspace: Path | None = None,
-    home: Path | None = None,
-    encoding: str | None = None,
-    input: Input | None = None,
-    output: Output | None = None,
-    skills: bool = True,
-) -> PromptSession[str]:
-    """Create a configured inline PromptSession (testable with PipeInput + DummyOutput)."""
-    from karox6.tui_completion import CompletionPromptSession
-
-    store = build_history(history)
-    more = _glyphs(encoding or getattr(sys.stdout, "encoding", None))["more"]
-    resolved_home = home or (history.parent if isinstance(history, Path) else None)
-    return CompletionPromptSession(
-        history=store,
-        multiline=True,
-        prompt_continuation=lambda _w, _n, _wrap: more,
-        key_bindings=build_key_bindings(),
-        completer=build_completer(workspace=workspace, home=resolved_home, skills=skills),
-        complete_while_typing=True,
-        complete_in_thread=True,
-        reserve_space_for_menu=6,
-        input=input,
-        output=output,
-    )
-
-
-def terminal_io(
-    history: Path | None,
-    *,
-    workspace: Path | None = None,
-    home: Path | None = None,
-    skills: bool = True,
-) -> tuple[ReadLine, ReadLine]:
-    """Prompt readers: prompt_toolkit (history, editing) if installed, else input()."""
-    if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        return _plain_message, _plain_read  # piped input: no line editor
-    try:
-        from prompt_toolkit import PromptSession
-        from prompt_toolkit.patch_stdout import patch_stdout
-    except ImportError:
-        # Never degrade silently: without it there is no completion, history or live status.
-        sys.stderr.write(
-            "KaroX: prompt_toolkit is missing, so the chat runs in plain mode (no completion, "
-            "history or live status). Reinstall KaroX with its dependencies to fix it.\n"
-        )
-        return _plain_message, _plain_read
-
-    main = build_prompt_session(history=history, workspace=workspace, home=home, skills=skills)
-    from karox6.tui_input import coalescing_input
-
-    merged = coalescing_input(main.app.input)
-    if merged is not main.app.input:
-        main.app.input = merged
-        main.app.ttimeoutlen = 0.12  # a merged paste is handed over this soon after its end
-    answers: PromptSession[str] | None = None
-
-    async def read_line(prompt: str) -> str:
-        # Background work (an update, the bridge) may finish while this is open.
-        with patch_stdout(raw=True):
-            return await main.prompt_async(prompt)
-
-    async def read_answer(prompt: str) -> str:
-        from karox6.tui_terminal import question_bindings
-
-        nonlocal answers
-        if answers is None:
-            answers = PromptSession(key_bindings=question_bindings())
-            answers.app.ttimeoutlen = 0.12
-        # Tool events of parallel calls may print while the question is open.
-        with patch_stdout(raw=True):
-            return await answers.prompt_async(prompt, handle_sigint=False)
-
-    return read_line, read_answer
-
-
-def secret_reader() -> ReadLine:
-    """A prompt that hides what is typed (API keys)."""
-    if sys.stdin.isatty() and sys.stdout.isatty():
-        try:
-            from prompt_toolkit import PromptSession
-
-            from karox6.tui_terminal import question_bindings
-
-            session: PromptSession[str] = PromptSession(key_bindings=question_bindings())
-            session.app.ttimeoutlen = 0.12
-
-            async def hidden(prompt: str) -> str:
-                from prompt_toolkit.patch_stdout import patch_stdout
-
-                with patch_stdout(raw=True):
-                    return await session.prompt_async(prompt, is_password=True, handle_sigint=False)
-
-            return hidden
-        except ImportError:
-            pass
-
-    async def fallback(prompt: str) -> str:
-        if not sys.stdin.isatty():
-            # Input from a pipe: getpass on Windows waits for the keyboard all the same.
-            return await _plain_read(prompt)
-        import getpass
-
-        return await asyncio.to_thread(getpass.getpass, prompt)
-
-    return fallback
-
-
-async def _plain_message(prompt: str) -> str:
-    """A chat message without a line editor: a trailing backslash continues it on the
-    next line (the editors do that themselves, before the message is sent)."""
-    more = _glyphs(getattr(sys.stdout, "encoding", None))["more"]
-    lines = [await _plain_read(prompt)]
-    while lines[-1].endswith("\\"):
-        lines[-1] = lines[-1][:-1]
-        try:
-            lines.append(await _plain_read(more))
-        except KeyboardInterrupt as exc:
-            raise _PromptInterrupt(empty=False) from exc
-    return "\n".join(lines)
-
-
-async def _plain_read(prompt: str) -> str:
-    return await asyncio.to_thread(_plain_input, prompt)
-
-
-def _plain_input(prompt: str) -> str:
-    stream = getattr(sys.stdin, "buffer", None)
-    if sys.stdin.isatty() or stream is None:
-        return input(prompt)
-    stdout_write(prompt)
-    data: bytes = stream.readline()
-    if not data:
-        raise EOFError
-    try:
-        line = data.decode("utf-8-sig")
-    except UnicodeDecodeError:
-        line = data.decode(sys.stdin.encoding or "utf-8", errors="replace")
-    return line.removesuffix("\n").removesuffix("\r")
-
-
-def color_enabled(stream: Any = None) -> bool:
-    stream = stream or sys.stdout
-    if os.environ.get("NO_COLOR"):
-        return False
-    isatty = getattr(stream, "isatty", None)
-    return bool(isatty and isatty())
-
-
-def stdout_write(text: str) -> None:
-    if not sys.stdout.isatty():
-        text = _plain_text(text)
-    elif sys.platform == "win32" and "\x1b" in text:
-        # Win32Output sets native attributes in conhost and negotiates VT mode in
-        # Windows Terminal. Direct writes of SGR codes may appear literally.
-        if sys.stdout is sys.__stdout__:
-            try:
-                from prompt_toolkit import print_formatted_text
-                from prompt_toolkit.application import get_app_session
-                from prompt_toolkit.formatted_text import ANSI
-            except ImportError:
-                pass
-            else:
-                if text.startswith(_CLEAR_SCREEN):
-                    output = get_app_session().output
-                    output.erase_screen()
-                    output.cursor_goto(0, 0)
-                    output.flush()
-                    text = text.removeprefix(_CLEAR_SCREEN)
-                print_formatted_text(ANSI(text), end="")
-                return
-        text = _plain_text(text)
-    sys.stdout.write(text)
-    sys.stdout.flush()

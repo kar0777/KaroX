@@ -1051,3 +1051,11 @@ def test_every_way_to_press_a_button_in_a_foreign_frame_asks_once(tmp_path):
         before = len(asked)
         asyncio.run(tool._type(tab, given, ctx))  # type: ignore[arg-type]
         assert len(asked) == before + times, given
+
+
+def test_a_list_with_an_unknown_first_step_loads_no_page(monkeypatch, tmp_path):
+    tool = BrowserTool(tmp_path / "home")
+    monkeypatch.setattr(tool.chrome, "tab", lambda: pytest.fail("the browser was started"))
+    steps = [{"action": "test", "url": "https://example.invalid/"}]
+    ready = asyncio.run(tool._ready({"action": "steps", "steps": steps}, _context(tmp_path)[0]))
+    assert ready == ""

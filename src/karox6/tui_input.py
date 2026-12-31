@@ -157,13 +157,6 @@ def merge_batch(keys: list[KeyPress], hot: bool, hold: bool = False) -> _Batch:
     return batch
 
 
-def merge_pasted_runs(keys: list[KeyPress], hot: bool) -> tuple[list[KeyPress], bool]:
-    """``merge_batch`` without a marker held back: the presses and whether a merged
-    paste is still open (the next batch should merge too)."""
-    batch = merge_batch(keys, hot)
-    return batch.out, batch.open
-
-
 class _CoalescingInput:
     """An ``Input`` wrapper: ``read_keys`` merges a paste's key-event burst.
 

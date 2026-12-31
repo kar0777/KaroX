@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Any
 
-from karox6.tools.base import ApprovalRequest, ToolContext, ToolResult, split_keys
+from karox6.tools.base import PAYMENT, ApprovalRequest, ToolContext, ToolResult, split_keys
 from karox6.tools.web import _diff, _int
 
 LOOK_CHARS = 6000
@@ -68,11 +68,6 @@ INTERACTIVE = {
     "row",
     "headeritem",
 }
-_PAYMENT = re.compile(
-    r"\b(buy|pay|purchase|checkout|check out|place (an )?order|order now|subscribe|"
-    r"confirm (and )?pay|donate)\b|оплат|купить|заказать|оформить заказ|подписаться",
-    re.IGNORECASE,
-)
 
 
 class DesktopError(Exception):
@@ -330,7 +325,7 @@ class DesktopTool:
         )
 
     async def _payment(self, name: str, ctx: ToolContext, where: str = "") -> ToolResult | None:
-        if name in self._paying or not _PAYMENT.search(name):
+        if name in self._paying or not PAYMENT.search(name):
             return None
         request = ApprovalRequest(
             tool=self.name,

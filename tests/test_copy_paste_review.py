@@ -263,8 +263,14 @@ def _summary(keys: list[KeyPress]) -> list[tuple[object, str | None]]:
     return [(p.key, p.data) for p in keys]
 
 
+def _merge(keys, hot):
+    """The presses that go on, and whether a merged paste is still open."""
+    batch = tui_input.merge_batch(keys, hot)
+    return batch.out, batch.open
+
+
 def test_a_literal_end_marker_inside_a_paste_loses_and_reorders_nothing() -> None:
-    merge = tui_input.merge_pasted_runs
+    merge = _merge
     keys = _presses("abc[201~def\r")
     out, _ = merge(keys, hot=False)
     assert out == keys  # short typing: untouched, in order
@@ -314,10 +320,8 @@ def test_conpty_hands_the_markers_over_as_an_escape_press_and_it_goes_with_them(
     assert _summary(wrapped.read_keys()) == [(Keys.BracketedPaste, "x" * 40)]
     assert _summary(wrapped.read_keys()) == [(Keys.ControlM, "\r")]
     head = [esc, *_presses("[200~a\nb\nc")]
-    assert _summary(tui_input.merge_pasted_runs(head, hot=False)[0]) == [
-        (Keys.BracketedPaste, "a\nb\nc")
-    ]
-    assert tui_input.merge_pasted_runs([esc, *_presses("hi")], hot=False)[0] == [
+    assert _summary(_merge(head, hot=False)[0]) == [(Keys.BracketedPaste, "a\nb\nc")]
+    assert _merge([esc, *_presses("hi")], hot=False)[0] == [
         esc,
         *_presses("hi"),
     ]  # a real Escape stays a key

@@ -7,34 +7,47 @@ import json
 from contextlib import suppress
 from pathlib import Path
 
+from karox6.core.messages import Message
 from karox6.core.rules import touched
-from karox6.core.store import recent_sessions
+from karox6.core.store import SessionStore, active_sessions
 
 SESSIONS = 5
+FILES = 6  # named of each session
+PATH_CHARS = 200  # a longer one is no file of the project
 
 
 def earlier_work(home: Path, workspace: Path, session_id: str) -> str:
     """The project's last sessions: the day, the task and the files they worked on."""
     lines = []
-    for name, asked in recent_sessions(home, SESSIONS + 1, workspace):
-        if name == session_id or not asked:
-            continue
-        files = ", ".join(_edited(home / "sessions" / name / "session.jsonl", workspace)[:6])
-        lines.append(f"- {name[:8]} {asked!r}" + (f", worked on {files}" if files else ""))
+    for name in active_sessions(home, session_id, workspace)[:SESSIONS]:
+        with suppress(OSError):
+            messages = SessionStore.load(home, name).messages
+            if task := _task(messages):
+                files = ", ".join(_edited(messages, workspace)[:FILES])
+                lines.append(f"- {name[:8]} {task!r}" + (f", worked on {files}" if files else ""))
     title = f"Earlier sessions in this project, newest first (whole: {home / 'sessions'}):"
-    return "\n".join([title, *lines[:SESSIONS]]) if lines else ""
+    return "\n".join([title, *lines]) if lines else ""
 
 
-def _edited(session: Path, workspace: Path) -> list[str]:
+def _task(messages: list[Message]) -> str:
+    said = (m.content.strip() for m in messages if m.role == "user" and not m.meta.get("kind"))
+    return next((text.splitlines()[0][:100] for text in said if text), "")
+
+
+def _edited(messages: list[Message], workspace: Path) -> list[str]:
+    """The files of the edits that worked, not of the refused, failed or stopped ones."""
     files: dict[str, None] = {}
-    with suppress(OSError), session.open(encoding="utf-8", errors="replace") as lines:
-        for line in lines:
-            if '"tool_calls"' in line:
-                with suppress(ValueError, KeyError, TypeError, AttributeError):
-                    for call in json.loads(line)["message"]["tool_calls"]:
-                        if call["name"] in ("edit", "write", "apply_patch"):
-                            paths = touched(call["name"], json.loads(call["arguments"]))
-                            files.update(dict.fromkeys(_short(p, workspace) for p in paths))
+    asked: dict[str, list[str]] = {}
+    for message in messages:
+        for call in message.tool_calls:
+            if call.name in ("edit", "write", "apply_patch"):
+                with suppress(ValueError, TypeError, AttributeError):
+                    asked[call.id] = touched(call.name, json.loads(call.arguments))
+        if message.role == "tool":
+            paths = asked.pop(message.tool_call_id or "", [])
+            if not message.is_error:
+                short = (_short(p, workspace) for p in paths if len(p) <= PATH_CHARS)
+                files.update(dict.fromkeys(short))
     return list(files)
 
 

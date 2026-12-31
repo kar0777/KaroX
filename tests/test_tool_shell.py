@@ -642,3 +642,9 @@ def test_powershell_hands_on_the_exit_code_of_a_program(ctx, command, code):
     ctx.shell = ShellInfo("pwsh", "powershell", "powershell")
     result = shell(ctx, command=command.format(py=f"& '{sys.executable}'"))
     assert result.meta["exit_code"] == code, result.content
+
+
+def test_an_endless_timeout_is_the_default_one():
+    from karox6.tools.shell import DEFAULT_TIMEOUT_MS, _timeout_ms
+
+    assert _timeout_ms({"timeout_ms": float("inf")}) == DEFAULT_TIMEOUT_MS

@@ -20,6 +20,13 @@ if TYPE_CHECKING:
     from karox6.tools.jobs import JobManager
     from karox6.tools.shell import ShellInfo
 
+# Buttons whose click may spend money or commit to something: asked first.
+PAYMENT = re.compile(
+    r"\b(buy|pay|purchase|checkout|check out|place (an )?order|order now|subscribe|"
+    r"confirm (and )?pay|donate)\b|оплат|купить|заказать|оформить заказ|подписаться",
+    re.IGNORECASE,
+)
+
 
 @dataclass(slots=True)
 class ToolResult:

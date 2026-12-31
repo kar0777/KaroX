@@ -12,6 +12,7 @@ import sys
 import time
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 from karox6.lifetime import bind_to_karox, child_priority, join_karox_job
 
@@ -138,6 +139,13 @@ def clean_text(data: bytes) -> str:
     return _ANSI.sub("", text)
 
 
+def own_group() -> dict[str, Any]:
+    """Arguments for a child in a process group of its own: a stop ends its whole tree."""
+    if sys.platform == "win32":
+        return {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP | child_priority()}
+    return {"start_new_session": True}
+
+
 class ProcessRun:
     """One running child process whose merged stdout/stderr streams into ``log_path``."""
 
@@ -160,11 +168,6 @@ class ProcessRun:
         cls, argv: list[str], *, cwd: Path, env: Mapping[str, str], log_path: Path, command: str
     ) -> ProcessRun:
         log_path.parent.mkdir(parents=True, exist_ok=True)
-        kwargs: dict[str, object] = {}
-        if sys.platform == "win32":
-            kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | child_priority()
-        else:
-            kwargs["start_new_session"] = True
         join_karox_job()  # Windows: the child is born in the kill-on-exit job
         proc = await asyncio.create_subprocess_exec(
             *argv,
@@ -173,7 +176,7 @@ class ProcessRun:
             stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
-            **kwargs,  # type: ignore[arg-type]
+            **own_group(),
         )
         bind_to_karox(proc.pid)
         return cls(proc, log_path, command)

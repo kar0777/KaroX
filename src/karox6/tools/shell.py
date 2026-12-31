@@ -337,7 +337,7 @@ def _timeout_ms(args: dict[str, Any]) -> int:
     asked: Any = args.get("timeout", args.get("timeoutMs", args.get("timeout_ms")))
     try:
         return min(max(int(asked), 1_000), MAX_TIMEOUT_MS)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: 1e999 is infinite
         return DEFAULT_TIMEOUT_MS
 
 

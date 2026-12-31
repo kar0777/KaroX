@@ -695,9 +695,7 @@ def _chat(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         try:
             # on screen before asyncio and prompt_toolkit are imported
             splash = _first_frame(args)
-            from karox6.chat_start import run_chat
-
-            return run_async(run_chat(args, splash), interrupts)
+            return run_async(_start_chat(args, splash), interrupts)
         except KeyboardInterrupt:
             return 0
         except (ValueError, FileNotFoundError) as exc:
@@ -713,6 +711,14 @@ def _chat(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
                 splash.close()
     finally:
         interrupts.restore()
+
+
+async def _start_chat(args: argparse.Namespace, splash: Any) -> int:
+    # Imported here, where SIGTERM is already handled: it must not leave the first frame
+    # on the terminal.
+    from karox6.chat_start import run_chat
+
+    return await run_chat(args, splash)
 
 
 def _initial_window(args: argparse.Namespace) -> int:

@@ -1013,7 +1013,7 @@ def _install_cli_timeout(monkeypatch: pytest.MonkeyPatch, timeout: float = 15.0)
 def test_cli_fullscreen_default_prints_exit_summary_after_leaving_alt_screen(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from karox6 import tui, tui_app
+    from karox6 import chat_input, tui_app
 
     ws = tmp_path / "ws"
     ws.mkdir()
@@ -1029,7 +1029,7 @@ def test_cli_fullscreen_default_prints_exit_summary_after_leaving_alt_screen(
     monkeypatch.setenv("KAROX_CONFIG", str(tmp_path / "missing.toml"))
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
-    monkeypatch.setattr(tui, "stdout_write", capture_stdout)
+    monkeypatch.setattr(chat_input, "stdout_write", capture_stdout)
     monkeypatch.setattr(cli, "_provider", lambda _args: provider)
     _install_cli_timeout(monkeypatch)
 
@@ -1113,7 +1113,7 @@ def test_cli_fullscreen_default_prints_exit_summary_after_leaving_alt_screen(
 def test_cli_inline_flag_forces_inline_mode_even_on_tty(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from karox6 import tui, tui_app
+    from karox6 import chat_input, tui_app
 
     ws = tmp_path / "ws"
     ws.mkdir()
@@ -1131,8 +1131,8 @@ def test_cli_inline_flag_forces_inline_mode_even_on_tty(
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     monkeypatch.setattr(tui_app, "FullScreenTui", fail_fullscreen)
-    monkeypatch.setattr(tui, "terminal_io", lambda _h, **_kw: (read, read))
-    monkeypatch.setattr(tui, "stdout_write", captured.append)
+    monkeypatch.setattr(chat_input, "terminal_io", lambda _h, **_kw: (read, read))
+    monkeypatch.setattr(chat_input, "stdout_write", captured.append)
     _install_cli_timeout(monkeypatch)
 
     rc = cli.main(
@@ -1154,7 +1154,7 @@ def test_cli_inline_flag_forces_inline_mode_even_on_tty(
 def test_cli_non_tty_falls_back_to_inline_without_fullscreen(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from karox6 import tui, tui_app
+    from karox6 import chat_input, tui_app
 
     ws = tmp_path / "ws"
     ws.mkdir()
@@ -1171,8 +1171,8 @@ def test_cli_non_tty_falls_back_to_inline_without_fullscreen(
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
     monkeypatch.setattr(tui_app, "FullScreenTui", fail_fullscreen)
-    monkeypatch.setattr(tui, "terminal_io", lambda _h, **_kw: (read, read))
-    monkeypatch.setattr(tui, "stdout_write", captured.append)
+    monkeypatch.setattr(chat_input, "terminal_io", lambda _h, **_kw: (read, read))
+    monkeypatch.setattr(chat_input, "stdout_write", captured.append)
     _install_cli_timeout(monkeypatch)
 
     rc = cli.main(

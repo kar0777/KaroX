@@ -403,16 +403,10 @@ class Session:
                 )
                 return
         self._append(Message("user", prompt, images=list(images)))
-        first = len(_user_turns(self.messages)) == 1
-        if self.config.memory and first:
-            with contextlib.suppress(Exception):  # a help, not a condition
-                known = await asyncio.to_thread(
-                    earlier_work, self.config.home, self.workspace, self.session_id
-                )
-                if known:
-                    self.note_for_model("memory", known)
         turn = await self._begin_turn(ctx, emit, started)
         try:
+            if self.config.memory and len(_user_turns(self.messages)) == 1:
+                await self._tell_memory()
             while await self._step(turn):
                 pass
         except ProviderError as exc:
@@ -426,6 +420,14 @@ class Session:
             emit(ev.ErrorEvent(code="internal", message=turn.reason))
         finally:
             await self._finish_turn(turn)
+
+    async def _tell_memory(self) -> None:
+        with contextlib.suppress(Exception):  # a help, not a condition
+            known = await asyncio.to_thread(
+                earlier_work, self.config.home, self.workspace, self.session_id
+            )
+            if known:
+                self.note_for_model("memory", known)
 
     async def _begin_turn(
         self, ctx: ToolContext, emit: Callable[[ev.Event], None], started: float
@@ -1127,7 +1129,10 @@ class Session:
                 elif tool.name in self._brief:
                     from karox6.mcp.shelf import definition
 
-                    content, is_error = definition(tool), False
+                    if call.arguments.strip(" {}\n"):
+                        content += f"\n\n{definition(tool)}"
+                    else:  # called with nothing: the question what it can do
+                        content, is_error = definition(tool), False
             else:
                 notes: list[str] = []
                 if self._hook_halt:  # by an earlier call of this step

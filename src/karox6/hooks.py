@@ -43,15 +43,13 @@ import contextlib
 import json
 import os
 import re
-import subprocess
-import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from karox6.lifetime import child_priority, join_karox_job
-from karox6.tools.proc import decode_output, kill_tree
+from karox6.lifetime import join_karox_job
+from karox6.tools.proc import decode_output, kill_tree, own_group
 from karox6.tools.shell import ShellInfo
 
 EVENTS = ("PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop", "SessionStart")
@@ -303,11 +301,6 @@ class Hooks:
     async def _spawn(
         self, hook: Hook, data: bytes, env: dict[str, str], script: Path | None
     ) -> tuple[int | None, str, str]:
-        kwargs: dict[str, Any] = {}
-        if sys.platform == "win32":
-            kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP | child_priority()
-        else:
-            kwargs["start_new_session"] = True  # its own group: a timeout kills the whole tree
         join_karox_job()  # Windows: a hook also dies with KaroX
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -317,7 +310,7 @@ class Hooks:
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
-                **kwargs,
+                **own_group(),
             )
         except OSError as exc:
             return 1, "", f"cannot start: {exc}"

@@ -53,3 +53,21 @@ def test_the_browser_is_explained_when_it_is_needed(tmp_path, file, brief):
     assert first.is_error != brief
     assert second.content == "opened"
     assert tool.ran == [{"action": "open"}]  # the question ran nothing
+
+
+def test_a_wrong_call_stays_an_error_and_brings_the_description(tmp_path):
+    (tmp_path / "main.py").write_text("x", encoding="utf-8")
+    tool = Browser()
+    provider = ScriptedProvider([Turn(calls=[("browser", {"action": None})]), Turn(text="done")])
+    config = SessionConfig(model="m", workspace=tmp_path, home=tmp_path / "home")
+    session = Session(config, provider, tools=[tool])
+
+    async def run():
+        async for _ in session.run("look at the page"):
+            pass
+
+    asyncio.run(run())
+    (answer,) = (m for m in session.messages if m.role == "tool")
+    assert answer.is_error
+    assert "corrected arguments" in answer.content
+    assert tool.description in answer.content

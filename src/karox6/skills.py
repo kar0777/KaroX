@@ -134,12 +134,20 @@ def _unquote(value: str) -> str:
     return re.sub(r"\s+#.*$", "", value)
 
 
-def _read_skill(path: Path, source: str) -> Skill | None:
+def _read_text(path: Path) -> str | None:
+    """The file, or None when it is missing, not readable or too big to be a skill."""
     try:
         if not path.is_file() or path.stat().st_size > MAX_FILE_BYTES:
             return None
         text = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
+        return None
+    return text
+
+
+def _read_skill(path: Path, source: str) -> Skill | None:
+    text = _read_text(path)
+    if text is None:
         return None
     fields, _ = split_front_matter(text)
     name = (fields.get("name") or path.parent.name).strip().lower()
@@ -168,11 +176,8 @@ COMMAND_DIRS = (".karox/commands", ".claude/commands")
 
 
 def _read_command(path: Path, name: str, source: str) -> Skill | None:
-    try:
-        if not path.is_file() or path.stat().st_size > MAX_FILE_BYTES:
-            return None
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
+    text = _read_text(path)
+    if text is None:
         return None
     fields, body = split_front_matter(text)
     first = next((ln.strip().lstrip("#").strip() for ln in body.splitlines() if ln.strip()), "")

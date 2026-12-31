@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from karox6 import cli, tui
+from karox6 import chat_input, cli, tui
 from karox6.chat_features import McpState
 from karox6.core.config import SessionConfig
 from karox6.core.store import resume_kwargs
@@ -43,7 +43,7 @@ class ChatStart:
         self.mcp_handles: list[Any] | None = None
         self.stashed_key: str | None = None  # the key variable, out of reach of /bridge's tools
         self.summary: str | None = None
-        self.color = not args.no_color and tui.color_enabled()
+        self.color = not args.no_color and chat_input.color_enabled()
         self.encoding = getattr(sys.stdout, "encoding", None)
         self.theme, self.legacy = cli._look(args, self.color)
         self.ui = self._full_screen()
@@ -53,7 +53,7 @@ class ChatStart:
             return
         if splash is not None:
             splash.close()
-        self.read_line, self.read_answer = tui.terminal_io(
+        self.read_line, self.read_answer = chat_input.terminal_io(
             self.home / "chat_history",
             workspace=self.workspace,
             home=self.home,
@@ -61,9 +61,9 @@ class ChatStart:
         )
 
         async def read_secret(prompt: str) -> str:
-            return await tui.secret_reader()(prompt)
+            return await chat_input.secret_reader()(prompt)
 
-        self.read_secret, self.write = read_secret, tui.stdout_write
+        self.read_secret, self.write = read_secret, chat_input.stdout_write
 
     def _full_screen(self) -> Any:
         """The full-screen interface; None for the plain one, line by line."""
@@ -134,7 +134,7 @@ class ChatStart:
         if self.splash is not None:
             self.splash.close()  # the app never drew: back to the user's screen first
         if self.summary:
-            tui.stdout_write(self.summary + "\n")
+            chat_input.stdout_write(self.summary + "\n")
 
     async def _choose_model(self) -> bool:
         """The setup list. False without a model: the chat opens all the same. /bridge needs

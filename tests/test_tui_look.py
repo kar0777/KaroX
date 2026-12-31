@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import pytest
 
-from karox6.tui import _match_workspace_files, _rank_commands
+from karox6.chat_commands import rank_commands
+from karox6.chat_completer import match_workspace_files
 from karox6.tui_app import _runs, _TranscriptControl
 from karox6.tui_highlight import highlight, language
 from karox6.tui_markdown import Markdown
@@ -354,20 +355,20 @@ def test_live_line_shows_after_the_text_until_replaced() -> None:
 
 
 def test_command_menu_ranks_prefix_then_name_then_description() -> None:
-    names = [c.name for c in _rank_commands("/")]
+    names = [c.name for c in rank_commands("/")]
     assert names[0] == "/new"
     assert "/update" in names
-    assert [c.name for c in _rank_commands("/re")][:3] == ["/resume", "/redo", "/reasoning"]
-    assert "/undo" in [c.name for c in _rank_commands("/do")]  # inside the name
-    assert "/diff" in [c.name for c in _rank_commands("/chang")]  # from its description
+    assert [c.name for c in rank_commands("/re")][:3] == ["/resume", "/redo", "/reasoning"]
+    assert "/undo" in [c.name for c in rank_commands("/do")]  # inside the name
+    assert "/diff" in [c.name for c in rank_commands("/chang")]  # from its description
 
 
 def test_file_menu_matches_prefix_name_substring_then_letters_in_order() -> None:
     files = ["src/karox6/tui_app.py", "src/karox6/tui.py", "docs/guide.md", "tests/test_tui.py"]
-    assert _match_workspace_files(files, "src/") == ["src/karox6/tui_app.py", "src/karox6/tui.py"]
-    assert _match_workspace_files(files, "guide")[0] == "docs/guide.md"
-    assert _match_workspace_files(files, "tuiap") == ["src/karox6/tui_app.py"]
-    assert _match_workspace_files(files, "zz") == []
+    assert match_workspace_files(files, "src/") == ["src/karox6/tui_app.py", "src/karox6/tui.py"]
+    assert match_workspace_files(files, "guide")[0] == "docs/guide.md"
+    assert match_workspace_files(files, "tuiap") == ["src/karox6/tui_app.py"]
+    assert match_workspace_files(files, "zz") == []
 
 
 def test_tinted_lines_run_to_the_edge_at_any_width() -> None:

@@ -1,5 +1,6 @@
 """The compact placeholder a long paste leaves in the input line (karox6.tui_paste)."""
 
+from karox6 import tui_input
 from karox6.tui_paste import MIN_BYTES, MIN_LINES, WARN_BYTES, PasteChunks, pasted_summary
 
 
@@ -59,6 +60,12 @@ def test_clear_forgets_everything():
 # -- merge_pasted_runs: a paste a console delivers as plain key events -------------------
 
 
+def merge_pasted_runs(keys, hot):
+    """The presses that go on, and whether a merged paste is still open."""
+    batch = tui_input.merge_batch(keys, hot)
+    return batch.out, batch.open
+
+
 def _presses(text: str):
     """The KeyPresses a console makes of ``text`` (chars, ControlJ / ControlM)."""
     from prompt_toolkit.key_binding.key_processor import KeyPress
@@ -78,8 +85,6 @@ def _presses(text: str):
 def test_a_key_burst_of_many_lines_merges_into_one_paste():
     from prompt_toolkit.keys import Keys
 
-    from karox6.tui_input import merge_pasted_runs
-
     out, merged = merge_pasted_runs(_presses("one\ntwo\nthree"), hot=False)
     assert merged
     assert len(out) == 1
@@ -88,8 +93,6 @@ def test_a_key_burst_of_many_lines_merges_into_one_paste():
 
 
 def test_typed_text_with_enter_at_the_end_does_not_merge():
-    from karox6.tui_input import merge_pasted_runs
-
     keys = _presses("hello\r")  # the \r is a person pressing Enter, it submits
     out, merged = merge_pasted_runs(keys, hot=False)
     assert not merged
@@ -104,8 +107,6 @@ def test_typed_text_with_enter_at_the_end_does_not_merge():
 def test_a_long_single_line_burst_merges_without_newlines():
     from prompt_toolkit.keys import Keys
 
-    from karox6.tui_input import merge_pasted_runs
-
     out, merged = merge_pasted_runs(_presses("x" * 40), hot=False)
     assert merged
     assert out[0].key == Keys.BracketedPaste
@@ -113,8 +114,6 @@ def test_a_long_single_line_burst_merges_without_newlines():
 
 
 def test_the_paste_tail_merges_while_hot_and_a_stray_marker_drops():
-    from karox6.tui_input import merge_pasted_runs
-
     out, merged = merge_pasted_runs(_presses("tail\n"), hot=True)
     assert merged
     assert out[0].data == "tail\n"
@@ -126,8 +125,6 @@ def test_the_paste_tail_merges_while_hot_and_a_stray_marker_drops():
 
 def test_an_enter_right_after_the_paste_end_marker_submits():
     from prompt_toolkit.keys import Keys
-
-    from karox6.tui_input import merge_pasted_runs
 
     # The marker arrives with the paste tail, an Enter in the same batch stays a key.
     out, still_open = merge_pasted_runs(_presses("tail\n[201~\r"), hot=True)
@@ -143,8 +140,6 @@ def test_an_enter_right_after_the_paste_end_marker_submits():
 def test_real_keys_split_a_paste_run_but_stay_keys():
     from prompt_toolkit.key_binding.key_processor import KeyPress
     from prompt_toolkit.keys import Keys
-
-    from karox6.tui_input import merge_pasted_runs
 
     keys = [
         *_presses("one\ntwo\nthree"),

@@ -8,19 +8,17 @@ from prompt_toolkit.document import Document
 from prompt_toolkit.input.defaults import create_pipe_input
 from prompt_toolkit.output.defaults import DummyOutput
 
+from karox6.chat_commands import COMMANDS
+from karox6.chat_completer import build_completer
+from karox6.chat_input import build_prompt_session
+from karox6.chat_mentions import expand_file_mentions
 from karox6.core import events as ev
 from karox6.core.digest import brief, is_tool_failure, outcome
 from karox6.core.messages import Message, Price, Usage
 from karox6.core.session import SessionConfig
 from karox6.providers.base import ProviderError
 from karox6.providers.scripted import ScriptedProvider, Turn
-from karox6.tui import (
-    COMMANDS,
-    ChatApp,
-    build_completer,
-    build_prompt_session,
-    expand_file_mentions,
-)
+from karox6.tui import ChatApp
 
 
 class FakeTerm:
@@ -178,7 +176,7 @@ def test_file_mention_expansion_and_safety(tmp_path, monkeypatch):
     assert any("binary file" in w for w in bad.warnings)
 
     # Truncation cap
-    monkeypatch.setattr("karox6.tui.MENTION_MAX_BYTES", 10)
+    monkeypatch.setattr("karox6.chat_mentions.MENTION_MAX_BYTES", 10)
     big = expand_file_mentions("Look at @my file.txt and @src/a.py", ws)
     (ws / "big.txt").write_text("a" * 50, encoding="utf-8")
     trunc = expand_file_mentions("Look at @big.txt", ws)
@@ -568,7 +566,7 @@ def test_file_mention_cap_does_not_cut_a_utf8_character(tmp_path, monkeypatch):
     ws = tmp_path / "ws"
     ws.mkdir()
     (ws / "ru.txt").write_text("ab" + "Ж" * 10, encoding="utf-8")
-    monkeypatch.setattr("karox6.tui.MENTION_MAX_BYTES", 5)  # "ab" + 1.5 characters
+    monkeypatch.setattr("karox6.chat_mentions.MENTION_MAX_BYTES", 5)  # "ab" + 1.5 characters
     res = expand_file_mentions("See @ru.txt", ws)
     assert "abЖ\n... [truncated" in res.text
     assert "\N{REPLACEMENT CHARACTER}" not in res.text

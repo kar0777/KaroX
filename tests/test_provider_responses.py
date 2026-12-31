@@ -283,3 +283,10 @@ def test_a_refusal_is_the_answer():
     refusal = {"type": "response.refusal.delta", "delta": "I can't."}
     result, _ = run([refusal, {"type": "response.completed", "response": {}}])
     assert (result.message.content, result.finish_reason) == ("I can't.", "stop")
+
+
+def test_a_tool_keeps_arguments_its_schema_does_not_name():
+    tool = ToolSpec("browser", "Call it with {} for the arguments.", {"type": "object"})
+    request = ModelRequest("model", "system", [Message("user", "hello")], tools=[tool])
+    _, captured = run([{"type": "response.completed", "response": {}}], request=request)
+    assert captured["body"]["tools"][0]["strict"] is False

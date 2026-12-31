@@ -6,10 +6,11 @@ from prompt_toolkit.data_structures import Size
 from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 
+from karox6.chat_input import terminal_io
 from karox6.core.session import SessionConfig
 from karox6.providers.scripted import ScriptedProvider, Turn
 from karox6.tools.base import ApprovalRequest, ToolResult
-from karox6.tui import ChatApp, terminal_io
+from karox6.tui import ChatApp
 from karox6.tui_terminal import TurnDisplay
 
 

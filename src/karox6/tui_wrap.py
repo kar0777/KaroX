@@ -61,7 +61,8 @@ def continuation_fits(width: int, indent_width: int) -> bool:
     return indent_width <= max(width - 2, 0)
 
 
-def _extend(line: list[Run], style: str, text: str) -> None:
+def extend(line: list[Run], style: str, text: str) -> None:
+    """Add text to a line; the same style as before makes the last run longer."""
     if not text:
         return
     if line and line[-1][0] == style:
@@ -367,7 +368,7 @@ class WordWrapper:
         row = self.rows[-1]
         if len(pieces) == 1:
             piece = pieces[0]
-            _extend(row, piece.style, piece.text)
+            extend(row, piece.style, piece.text)
             self.col += piece.width
             if text:
                 self.row_has_text = True
@@ -381,7 +382,7 @@ class WordWrapper:
                 parts.append(pieces[index].text)
                 width += pieces[index].width
                 index += 1
-            _extend(row, style, "".join(parts))
+            extend(row, style, "".join(parts))
             self.col += width
         if text:
             self.row_has_text = True
@@ -389,7 +390,7 @@ class WordWrapper:
     def _new_row(self, join: str = "") -> None:
         row: list[Run] = []
         for style, text in self.indent_runs:
-            _extend(row, style, text)
+            extend(row, style, text)
         self.rows.append(row)
         self.joins.append(join)
         self.col = self.indent_width
@@ -406,7 +407,7 @@ class WordWrapper:
 def _merged_runs(runs: list[Run]) -> list[Run]:
     out: list[Run] = []
     for style, text in runs:
-        _extend(out, style, text)
+        extend(out, style, text)
     return out
 
 
