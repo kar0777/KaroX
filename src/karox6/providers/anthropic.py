@@ -194,6 +194,70 @@ class _Reply:
         return ModelResponse(message, self.usage, self.finish, self.model)
 
 
+def _messages(request: ModelRequest) -> list[dict[str, Any]]:
+    """The conversation as the API takes it: turns of one role in a row are one message."""
+    messages: list[dict[str, Any]] = []
+    for m in portable_calls(request.messages):
+        role = "assistant" if m.role == "assistant" else "user"
+        blocks = _blocks(m)
+        if not blocks:
+            continue  # the API rejects a message with no content blocks
+        if messages and messages[-1]["role"] == role:
+            messages[-1]["content"].extend(blocks)
+        else:
+            messages.append({"role": role, "content": blocks})
+    return messages
+
+
+def _blocks(m: Message) -> list[dict[str, Any]]:
+    """What one message holds, in the API's form."""
+    if m.role == "tool":
+        return [
+            {
+                "type": "tool_result",
+                "tool_use_id": m.tool_call_id or "",
+                "content": m.content,
+                "is_error": m.is_error,
+            }
+        ]
+    blocks: list[dict[str, Any]] = []
+    if m.role == "assistant":
+        blocks.extend(m.extra.get("anthropic_thinking") or [])
+        if m.content.strip():  # the API refuses a text of spaces
+            blocks.append({"type": "text", "text": m.content})
+        for call in m.tool_calls:
+            use = {"type": "tool_use", "id": call.id, "name": call.name}
+            blocks.append({**use, "input": call.input()})
+        return blocks
+    for image in m.images:
+        payload = image_payload(image)
+        if payload is None:
+            blocks.append({"type": "text", "text": image_note(image)})
+        else:
+            source = {"type": "base64", "media_type": payload[0], "data": payload[1]}
+            blocks.append({"type": "image", "source": source})
+    if m.content or not m.images:
+        blocks.append({"type": "text", "text": m.content})
+    return blocks
+
+
+def _mark_cache(messages: list[dict[str, Any]], cache: dict[str, str]) -> None:
+    """Say where the API keeps the conversation for the next request."""
+    # Cache breakpoints (4 allowed; the system block below is one): the end of the
+    # conversation, where this request writes its cache entry, and the end of the
+    # user message before it, where the previous request wrote its own. The second
+    # one makes the read exact: without it the API only looks 20 blocks back from
+    # the new breakpoint, and a step with many parallel tool calls adds more blocks
+    # than that, so the whole conversation was written to the cache again at 1.25x.
+    marked = 0
+    for msg in reversed(messages):
+        if msg["role"] == "user" and msg["content"]:
+            msg["content"][-1]["cache_control"] = dict(cache)
+            marked += 1
+            if marked == CACHE_MESSAGE_BREAKPOINTS:
+                break
+
+
 @dataclass(slots=True)
 class AnthropicProvider(StreamProvider):
     name: str = "anthropic"
@@ -204,62 +268,15 @@ class AnthropicProvider(StreamProvider):
         return STAND_INS.get(model.lower())
 
     def build_body(self, request: ModelRequest) -> dict[str, Any]:
-        messages: list[dict[str, Any]] = []
-        for m in portable_calls(request.messages):
-            role = "assistant" if m.role == "assistant" else "user"
-            blocks: list[dict[str, Any]] = []
-            if role == "assistant":
-                blocks.extend(m.extra.get("anthropic_thinking") or [])
-                if m.content.strip():  # the API refuses a text of spaces
-                    blocks.append({"type": "text", "text": m.content})
-                for call in m.tool_calls:
-                    use = {"type": "tool_use", "id": call.id, "name": call.name}
-                    blocks.append({**use, "input": call.input()})
-            elif m.role == "tool":
-                blocks.append(
-                    {
-                        "type": "tool_result",
-                        "tool_use_id": m.tool_call_id or "",
-                        "content": m.content,
-                        "is_error": m.is_error,
-                    }
-                )
-            else:
-                for image in m.images:
-                    payload = image_payload(image)
-                    if payload is None:
-                        blocks.append({"type": "text", "text": image_note(image)})
-                    else:
-                        source = {"type": "base64", "media_type": payload[0], "data": payload[1]}
-                        blocks.append({"type": "image", "source": source})
-                if m.content or not m.images:
-                    blocks.append({"type": "text", "text": m.content})
-            if not blocks:
-                continue  # the API rejects a message with no content blocks
-            if messages and messages[-1]["role"] == role:
-                messages[-1]["content"].extend(blocks)
-            else:
-                messages.append({"role": role, "content": blocks})
-        # Cache breakpoints (4 allowed; the system block below is one): the end of the
-        # conversation, where this request writes its cache entry, and the end of the
-        # user message before it, where the previous request wrote its own. The second
-        # one makes the read exact: without it the API only looks 20 blocks back from
-        # the new breakpoint, and a step with many parallel tool calls adds more blocks
-        # than that, so the whole conversation was written to the cache again at 1.25x.
         cache = {"type": "ephemeral", "ttl": "1h"} if request.pauses else {"type": "ephemeral"}
-        marked = 0
-        for msg in reversed(messages):
-            if msg["role"] == "user" and msg["content"]:
-                msg["content"][-1]["cache_control"] = dict(cache)
-                marked += 1
-                if marked == CACHE_MESSAGE_BREAKPOINTS:
-                    break
-        adaptive = adaptive_thinking(request.model)
+        messages = _messages(request)
+        _mark_cache(messages, cache)
         body: dict[str, Any] = {
             "model": request.model,
             "messages": messages,
             # Thinking counts too: models that decide how long they think need the room.
-            "max_tokens": request.max_output_tokens or (64_000 if adaptive else 32_000),
+            "max_tokens": request.max_output_tokens
+            or (64_000 if adaptive_thinking(request.model) else 32_000),
             "stream": True,
         }
         if request.system:
@@ -269,6 +286,13 @@ class AnthropicProvider(StreamProvider):
                 {"name": t.name, "description": t.description, "input_schema": t.parameters}
                 for t in request.tools
             ]
+        self._set_thinking(body, request)
+        body.update(request.extra_body)
+        return body
+
+    def _set_thinking(self, body: dict[str, Any], request: ModelRequest) -> None:
+        """How much the model thinks, in the form this model takes; the temperature only
+        where it does not think."""
         effort = request.reasoning_effort
         if effort and not request.effort_is_canonical:
             effort = builtin_wire_effort(effort, request.model, self.base_url)
@@ -285,7 +309,7 @@ class AnthropicProvider(StreamProvider):
             body["thinking"] = {"type": "disabled"}
             if request.temperature is not None:
                 body["temperature"] = request.temperature
-        elif effort in _EFFORTS and adaptive:
+        elif effort in _EFFORTS and adaptive_thinking(request.model):
             body["thinking"] = {"type": "adaptive"}
             if effort == "minimal":
                 effort = "low"
@@ -301,8 +325,6 @@ class AnthropicProvider(StreamProvider):
             # Drop such blocks and go on instead of refusing the request.
             thinking = body.setdefault("thinking", {"type": "adaptive"})
             thinking["block_binding"] = {"prefix_mismatch_behavior": "drop_block"}
-        body.update(request.extra_body)
-        return body
 
     def _address(self) -> tuple[str, dict[str, str]]:
         headers = {

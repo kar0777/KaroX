@@ -1793,6 +1793,14 @@ class Session:
         # Retry when anything was cut; the retry itself shows whether it now fits.
         return pruned or summarized or dropped
 
+    def _replace_history(self, messages: list[Message]) -> int:
+        """Go on with a shortened conversation; its size in tokens (estimated)."""
+        self.messages = messages
+        self.store.reset(messages)
+        size = estimate_tokens(messages, self.system_prompt)
+        self._last_input_tokens, self._chars_since_measure = size, 0
+        return size
+
     async def _drop_head(
         self, before: int, emit: Callable[[ev.Event], None], *, retain_tokens: int | None = None
     ) -> bool:
@@ -1810,10 +1818,7 @@ class Session:
         rebuilt = [m for m in _user_turns(head) if m not in tail]
         if first_user is not None and first_user not in tail and first_user not in rebuilt:
             rebuilt.insert(0, first_user)
-        self.messages = [*rebuilt, checkpoint_message(note, files), *tail]
-        self.store.reset(self.messages)
-        after = estimate_tokens(self.messages, self.system_prompt)
-        self._last_input_tokens, self._chars_since_measure = after, 0
+        after = self._replace_history([*rebuilt, checkpoint_message(note, files), *tail])
         emit(ev.Compacted(mode="drop", tokens_before=before, tokens_after=after))
         return True
 
@@ -1923,16 +1928,8 @@ class Session:
             if not summary:
                 return False
         files = await asyncio.to_thread(self.files.changed_files)
-        rebuilt: list[Message] = []
-        if first_user is not None and first_user not in tail:
-            rebuilt.append(first_user)
-        rebuilt.extend(cut)
-        rebuilt.append(checkpoint_message(summary, files))
-        rebuilt.extend(tail)
-        self.messages = rebuilt
-        self.store.reset(self.messages)
-        after = estimate_tokens(self.messages, self.system_prompt)
-        self._last_input_tokens, self._chars_since_measure = after, 0
+        task = [first_user] if first_user is not None and first_user not in tail else []
+        after = self._replace_history([*task, *cut, checkpoint_message(summary, files), *tail])
         emit(
             ev.Compacted(
                 mode="summary",

@@ -341,71 +341,83 @@ class Chrome:
 
     def _on_event(self, method: str, params: dict[str, Any], session: str | None) -> None:
         if method == "Target.attachedToTarget":
-            info = params.get("targetInfo") or {}
-            owner = self._tab_of(session)
-            if owner is not None and info.get("type") == "iframe" and session:
-                owner.frame_count += 1
-                frame = Frame(
-                    params.get("sessionId", ""),
-                    info.get("targetId", ""),
-                    f"f{owner.frame_count}",
-                    session,
-                )
-                owner.frames[frame.session] = frame
-                owner.frames_changed = time.monotonic()
-                self.spawn(self._set_up(frame.session))
-            return
-        if method == "Target.detachedFromTarget":
-            owner = self._tab_of(params.get("sessionId"))
-            if owner is not None:
-                gone = params.get("sessionId", "")
-                owner.frames.pop(gone, None)
-                owner.loading = {k for k in owner.loading if not k.startswith(f"{gone}:")}
-                owner.frames_changed = time.monotonic()
-            return
-        if method.startswith("Target."):
-            info = params.get("targetInfo") or {}
-            target = info.get("targetId") or params.get("targetId", "")
-            if method == "Target.targetCreated" and info.get("type") == "page":
-                self.pages[target] = PageInfo(target, info.get("url", ""), info.get("title", ""))
-                if info.get("openerId"):
-                    self.new_tabs.append(target)
-            elif method == "Target.targetInfoChanged" and target in self.pages:
-                self.pages[target].url = info.get("url", "")
-                self.pages[target].title = info.get("title", "")
-            elif method == "Target.targetDestroyed":
-                self.pages.pop(target, None)
-                self.tabs.pop(target, None)
-                if self.current == target:
-                    self.current = None
-            return
+            self._frame_attached(params, session)
+        elif method == "Target.detachedFromTarget":
+            self._frame_gone(params)
+        elif method.startswith("Target."):
+            self._on_target(method, params)
+        elif method.startswith("Browser.download"):
+            self._on_download(method, params)
+        elif method.startswith("Runtime.executionContext"):
+            if session:
+                self._on_context(method, params, session)
+        elif (tab := self._tab_of(session)) is not None:
+            self._on_tab(tab, method, params, session)
+
+    def _frame_attached(self, params: dict[str, Any], session: str | None) -> None:
+        info = params.get("targetInfo") or {}
+        owner = self._tab_of(session)
+        if owner is not None and info.get("type") == "iframe" and session:
+            owner.frame_count += 1
+            frame = Frame(
+                params.get("sessionId", ""),
+                info.get("targetId", ""),
+                f"f{owner.frame_count}",
+                session,
+            )
+            owner.frames[frame.session] = frame
+            owner.frames_changed = time.monotonic()
+            self.spawn(self._set_up(frame.session))
+
+    def _frame_gone(self, params: dict[str, Any]) -> None:
+        owner = self._tab_of(params.get("sessionId"))
+        if owner is not None:
+            gone = params.get("sessionId", "")
+            owner.frames.pop(gone, None)
+            owner.loading = {k for k in owner.loading if not k.startswith(f"{gone}:")}
+            owner.frames_changed = time.monotonic()
+
+    def _on_target(self, method: str, params: dict[str, Any]) -> None:
+        info = params.get("targetInfo") or {}
+        target = info.get("targetId") or params.get("targetId", "")
+        if method == "Target.targetCreated" and info.get("type") == "page":
+            self.pages[target] = PageInfo(target, info.get("url", ""), info.get("title", ""))
+            if info.get("openerId"):
+                self.new_tabs.append(target)
+        elif method == "Target.targetInfoChanged" and target in self.pages:
+            self.pages[target].url = info.get("url", "")
+            self.pages[target].title = info.get("title", "")
+        elif method == "Target.targetDestroyed":
+            self.pages.pop(target, None)
+            self.tabs.pop(target, None)
+            if self.current == target:
+                self.current = None
+
+    def _on_download(self, method: str, params: dict[str, Any]) -> None:
         if method == "Browser.downloadWillBegin":
             self.download_names[params.get("guid", "")] = params.get("suggestedFilename", "")
-            return
-        if method == "Browser.downloadProgress":
+        elif method == "Browser.downloadProgress":
             state = params.get("state")
             name = self.download_names.get(params.get("guid", ""), "")
             if state == "completed" and self.downloads is not None:
                 self.notes.append(f"downloaded: {self.downloads / name}")
             elif state == "canceled":
                 self.notes.append(f"download canceled: {name}")
-            return
-        if method == "Runtime.executionContextCreated" and session:
+
+    def _on_context(self, method: str, params: dict[str, Any], session: str) -> None:
+        """Keep up with KaroX's own script world of each page, which dies with the page."""
+        if method == "Runtime.executionContextCreated":
             context = params.get("context") or {}
             frame_id = (context.get("auxData") or {}).get("frameId")
             if context.get("name") == WORLD and frame_id == self._top_frames.get(session):
                 self._worlds[session] = int(context.get("id", 0))
-            return
-        if method == "Runtime.executionContextDestroyed" and session:
+        elif method == "Runtime.executionContextDestroyed":
             if self._worlds.get(session) == params.get("executionContextId"):
                 self._worlds.pop(session, None)
-            return
-        if method == "Runtime.executionContextsCleared" and session:
+        elif method == "Runtime.executionContextsCleared":
             self._worlds.pop(session, None)
-            return
-        tab = self._tab_of(session)
-        if tab is None:
-            return
+
+    def _on_tab(self, tab: Tab, method: str, params: dict[str, Any], session: str | None) -> None:
         if method == "Network.requestWillBeSent":
             if params.get("type") not in ("WebSocket", "EventSource", "Ping"):
                 tab.inflight[params.get("requestId", "")] = time.monotonic()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
 
@@ -46,65 +47,65 @@ def outcome(event: ev.ToolFinished, limit: int = 140) -> str:
     """One line about a finished tool: exit code, read/search size, or last useful line."""
     name = event.name.rsplit("/", 1)[-1]  # "agent-1/read" -> "read"
     lines = [ln.strip() for ln in event.output.strip().splitlines() if ln.strip()]
-    meta = event.meta
     if name in _SHELL_TOOLS:
-        if meta.get("blocked_rule"):
-            return clip(f"not run (rule {meta['blocked_rule']})", limit)
-        if meta.get("timed_out") and meta.get("job_id"):
-            return clip(f"background job {meta['job_id']}", limit)
-        content = [ln for ln in lines if _meaningful(ln)]
-        last = content[-1] if content else ""
-        code = meta.get("exit_code")
-        if isinstance(code, int):
-            summary = f"exit {code} · {last}" if last else f"exit {code}"
-            return clip(summary, limit)
-        if event.is_error:
-            return clip(last or (lines[-1] if lines else "error"), limit)
-        return last[:limit]
+        return _shell_outcome(event, lines, limit)
     if not lines:
         return "error" if event.is_error else ""
     if event.is_error:
-        useful = [ln for ln in lines if _meaningful(ln)]
-        return (useful[-1] if useful else lines[-1])[:limit]
+        return (_last_told(lines) or lines[-1])[:limit]
     if name == "read":
-        span = meta.get("lines")
-        total = meta.get("total_lines")
-        if isinstance(span, list) and len(span) == 2 and isinstance(total, int):
-            if total == 0:
-                return "empty file"
-            start, end = span
-            if start == 1 and end >= total:
-                return f"{total} lines"
-            return f"lines {start}-{end} of {total}"
-        if "<type>directory</type>" in event.output:
-            in_entries = False
-            count = 0
-            for ln in lines:
-                if ln == "<entries>":
-                    in_entries = True
-                elif ln == "</entries>":
-                    break
-                elif in_entries and not ln.startswith("("):
-                    count += 1
-            return f"{count} entries"
-        return f"{len(lines)} lines"
+        return _read_outcome(event, lines)
     if name == "glob":
-        if lines[0] == "No files found.":
-            return "0 files"
-        count = sum(1 for ln in lines if not ln.startswith("("))
-        return f"{count} file" if count == 1 else f"{count} files"
+        found = 0 if lines[0] == "No files found." else sum(not ln.startswith("(") for ln in lines)
+        return _count(found, "file")
     if name == "grep":
         if lines[0] == "No matches found.":
             return "0 matches"
         matches = sum(1 for ln in lines if _GREP_MATCH_LINE.match(ln))
-        if matches:
-            return f"{matches} match" if matches == 1 else f"{matches} matches"
-        return f"{len(lines)} line" if len(lines) == 1 else f"{len(lines)} lines"
-    if name == "skill" and meta.get("skill"):
-        return f"loaded {meta['skill']}"
-    # the last line that says something: not a bare tag, bracket or command noise
-    told = [ln for ln in lines if _meaningful(ln)]
-    return told[-1][:limit] if told else ""
+        return _count(matches, "match", "matches") if matches else _count(len(lines), "line")
+    if name == "skill" and event.meta.get("skill"):
+        return f"loaded {event.meta['skill']}"
+    return _last_told(lines)[:limit]
+
+
+def _shell_outcome(event: ev.ToolFinished, lines: list[str], limit: int) -> str:
+    meta = event.meta
+    if meta.get("blocked_rule"):
+        return clip(f"not run (rule {meta['blocked_rule']})", limit)
+    if meta.get("timed_out") and meta.get("job_id"):
+        return clip(f"background job {meta['job_id']}", limit)
+    last = _last_told(lines)
+    code = meta.get("exit_code")
+    if isinstance(code, int):
+        return clip(f"exit {code} · {last}" if last else f"exit {code}", limit)
+    if event.is_error:
+        return clip(last or (lines[-1] if lines else "error"), limit)
+    return last[:limit]
+
+
+def _read_outcome(event: ev.ToolFinished, lines: list[str]) -> str:
+    span, total = event.meta.get("lines"), event.meta.get("total_lines")
+    if isinstance(span, list) and len(span) == 2 and isinstance(total, int):
+        if total == 0:
+            return "empty file"
+        start, end = span
+        if start == 1 and end >= total:
+            return f"{total} lines"
+        return f"lines {start}-{end} of {total}"
+    if "<type>directory</type>" in event.output:
+        inside = lines[lines.index("<entries>") + 1 :] if "<entries>" in lines else []
+        entries = itertools.takewhile(lambda ln: ln != "</entries>", inside)
+        return _count(sum(not ln.startswith("(") for ln in entries), "entry", "entries")
+    return f"{len(lines)} lines"
+
+
+def _count(number: int, one: str, many: str = "") -> str:
+    return f"{number} {one if number == 1 else many or one + 's'}"
+
+
+def _last_told(lines: list[str]) -> str:
+    """The last line that says something: not a bare tag, bracket or command noise."""
+    return next((ln for ln in reversed(lines) if _meaningful(ln)), "")
 
 
 _BARE_MARK = re.compile(r"</?[\w-]+(?:\s[^<>]*)?>|[\[\]{}()]+,?")
