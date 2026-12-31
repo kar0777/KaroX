@@ -22,12 +22,12 @@ class SkillList:
 
         if not chat.config.skills:
             return []
-        from karox6.core.prompt import _git_root
+        from karox6.core.prompt import find_git_root
 
         workspace = chat.config.workspace
         try:
             found = discover(
-                workspace, chat.config.home, git_root=_git_root(workspace), commands=True
+                workspace, chat.config.home, git_root=find_git_root(workspace), commands=True
             )
         except OSError:
             return []

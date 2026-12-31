@@ -15,7 +15,7 @@ from karox6.providers.base import (
     network_error,
     stream_lines,
 )
-from karox6.providers.openai_errors import _http_error, _sse_error_status
+from karox6.providers.openai_errors import http_error, sse_error_status
 
 if TYPE_CHECKING:
     import httpx
@@ -48,7 +48,7 @@ class StreamProvider(HttpClient):
             async with self._http().stream("POST", url, **json_post(body, headers)) as resp:
                 if resp.status_code >= 400:
                     await resp.aread()
-                    raise _http_error(resp.status_code, resp.text, resp.headers)
+                    raise http_error(resp.status_code, resp.text, resp.headers)
                 async for line in stream_lines(resp, self.stream_idle_s, flowing):
                     if line.startswith("data:"):
                         data = line[5:].strip()
@@ -90,11 +90,11 @@ def stream_error(error: Any) -> ProviderError:
     ("rate_limit_exceeded"). The names stay in the message: quota and context-window
     wording is recognised there, and the user sees what the provider called it."""
     if not isinstance(error, dict):
-        return _http_error(500, str(error), {})
+        return http_error(500, str(error), {})
     names = [str(error[key]) for key in ("code", "type", "status") if error.get(key) is not None]
     labels = [name for name in names if not name.isdigit()]
     numbers = [int(name) for name in names if name.isdigit() and 400 <= int(name) < 600]
     named = [_NAMED_STATUS[label.lower()] for label in labels if label.lower() in _NAMED_STATUS]
-    status = (numbers or named or [_sse_error_status(None, " ".join(labels))])[0]
+    status = (numbers or named or [sse_error_status(None, " ".join(labels))])[0]
     text = ": ".join([*labels, str(error.get("message") or error)])
-    return _http_error(status, text, {})
+    return http_error(status, text, {})

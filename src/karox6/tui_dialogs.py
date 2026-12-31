@@ -10,7 +10,7 @@ from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.formatted_text import StyleAndTextTuples
 
 from karox6.tui_picker import PickState
-from karox6.tui_text import _plain_text
+from karox6.tui_text import plain_text
 
 if TYPE_CHECKING:
     from karox6.tui_app import FullScreenTui
@@ -104,6 +104,6 @@ class Dialogs:
 
     def pick_done(self, value: str | None) -> None:
         if self.picking is not None and value is not None:
-            self.ui.write(f"  {_plain_text(self.picking.title)}: {_plain_text(value)}\n")
+            self.ui.write(f"  {plain_text(self.picking.title)}: {plain_text(value)}\n")
         if self.pick_future is not None and not self.pick_future.done():
             self.pick_future.set_result(value)

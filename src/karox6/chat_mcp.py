@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from karox6.chat_features import mcp_report
-from karox6.tui_text import _plain_text
+from karox6.tui_text import plain_text
 
 if TYPE_CHECKING:
     from karox6.chat_jobs import Job
@@ -40,7 +40,7 @@ class McpCommand:
         spec = servers.get(name) or {}
         if not spec.get("url"):
             known = ", ".join(n for n, s in servers.items() if s.get("url")) or "none"
-            chat.write(f"no MCP server with a url named {_plain_text(name)}; there are: {known}\n")
+            chat.write(f"no MCP server with a url named {plain_text(name)}; there are: {known}\n")
             return
         try:
             url = server_url(spec)
@@ -61,7 +61,7 @@ class McpCommand:
                 url,
                 home,
                 client_spec=client,
-                say=lambda line: chat.work.say(_plain_text(line) + "\n"),
+                say=lambda line: chat.work.say(plain_text(line) + "\n"),
             )
             done = chat.paint("green", f"{chat.glyph['ok']} signed in to {name}")
             chat.work.say(f"{done}; its tools are there after a restart of the chat\n")

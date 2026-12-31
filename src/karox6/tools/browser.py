@@ -26,7 +26,7 @@ from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
 from karox6.tools.base import ToolContext, ToolResult
-from karox6.tools.browser_run import TIME_LIMIT_S, Shot, _capture, _remove, _run, _scale
+from karox6.tools.browser_run import TIME_LIMIT_S, Shot, capture, remove, run_browser, scale
 
 DEFAULT_WAIT_MS = 2500
 MAX_WAIT_MS = 20_000
@@ -282,7 +282,7 @@ class PageScreenshotTool:
             x, y, w, h = shot.region
             lines.append(
                 f"Only the part {w:g}x{h:g} at x={x:g}, y={y:g}, enlarged "
-                f"{_scale(shot.region):g} times (the page is {page_height} px high)."
+                f"{scale(shot.region):g} times (the page is {page_height} px high)."
             )
         elif page_height > height + CUT_PX:  # else the model takes the first screen for the page
             most = min(page_height, MAX_SIDE)
@@ -374,9 +374,9 @@ async def _shot(
         if url.startswith("file:"):
             argv.append("--allow-file-access-from-files")  # its own local ES modules
         argv.append("about:blank")
-        code, log = await _run(argv, folder, lambda: _capture(folder, url, shot, wait, taken))
+        code, log = await run_browser(argv, folder, lambda: capture(folder, url, shot, wait, taken))
     finally:
-        await asyncio.to_thread(_remove, folder)
+        await asyncio.to_thread(remove, folder)
     return code, log, taken
 
 

@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING
 from karox6 import __version__
 from karox6.effort import default_effort
 from karox6.tui_status import StatusSnapshot
-from karox6.tui_text import _git_branch, banner_text
+from karox6.tui_text import banner_text, git_branch
 
 if TYPE_CHECKING:
     from karox6.tui import ChatApp
@@ -22,7 +22,7 @@ class Status:
 
     def branch(self) -> str:
         if self._branch is None:
-            self._branch = _git_branch(Path(self.chat.config.workspace))
+            self._branch = git_branch(Path(self.chat.config.workspace))
         return self._branch
 
     def snapshot(self) -> StatusSnapshot:

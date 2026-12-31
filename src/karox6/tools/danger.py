@@ -20,7 +20,7 @@ from typing import Literal
 from karox6.tools.danger_call import Call, DangerMatch, basename, match
 from karox6.tools.danger_paths import Places
 from karox6.tools.danger_rules import DEVICE, RULES, is_git
-from karox6.tools.shell_words import _split_redirections, _substitutions, _Token, _tokenize
+from karox6.tools.shell_words import Token, split_redirections, substitutions, tokenize
 
 _ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z_0-9]*=")
 _SAYS = {"echo", "printf", "write-output"}
@@ -55,13 +55,13 @@ class _Checker:
         if depth > 8:
             return None
         # Single-quoted text is literal; command substitution in double quotes executes.
-        for inner in _substitutions(text, shell):
+        for inner in substitutions(text, shell):
             found = self.scan(inner, shell, cwd, depth + 1) if inner.strip() else None
             if found:
                 return found
-        tokens = _tokenize(text, shell)
-        segments: list[tuple[list[_Token], str]] = []
-        part: list[_Token] = []
+        tokens = tokenize(text, shell)
+        segments: list[tuple[list[Token], str]] = []
+        part: list[Token] = []
         separator = ""
         for token in tokens:
             if token.kind == "sep":
@@ -78,7 +78,7 @@ class _Checker:
         for raw, sep in segments:
             if sep != "|":
                 producer = []
-            args, outputs, herestrings = _split_redirections(raw)
+            args, outputs, herestrings = split_redirections(raw)
             found = self.simple(
                 args, shell, current, depth, producer, outputs=outputs, herestrings=herestrings
             )

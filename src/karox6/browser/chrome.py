@@ -24,7 +24,7 @@ from karox6.browser.launch import devtools_endpoint, profile_busy, start_browser
 from karox6.browser.page_js import PAGE_JS
 from karox6.browser.pointer import Input
 from karox6.browser.refs import Refs
-from karox6.browser.scripts import Scripts, _checked
+from karox6.browser.scripts import Scripts, checked
 from karox6.browser.tab import WORLD, PageInfo, Tab
 from karox6.browser.ws import ConnectionClosed
 from karox6.tools.proc import kill_tree
@@ -263,7 +263,7 @@ class Chrome:
             timeout=timeout,
             session=session,
         )
-        return _checked(reply).get("value")
+        return checked(reply).get("value")
 
     async def settle(self, tab: Tab, *, budget: float = 3.0) -> None:
         """Wait until the page is loaded, has no request in flight and has not changed for

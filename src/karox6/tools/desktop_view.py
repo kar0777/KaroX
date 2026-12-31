@@ -85,12 +85,12 @@ def stuck(target: Target) -> bool:
     return since is not None and time.monotonic() - since >= FRAME_PATIENCE_S
 
 
-def _scroll_nodes(auto: Any, node: Any, nodes: list[Any], direction: str, pages: int) -> bool:
+def scroll_nodes(auto: Any, node: Any, nodes: list[Any], direction: str, pages: int) -> bool:
     """Scroll with the Scroll pattern: the given control, else the biggest scrollable one."""
     candidates = [node] if node is not None else []
     if node is None:
         candidates = sorted(
-            (n for n in nodes if n.prop(HAS_SCROLL) and _has_area(n)),
+            (n for n in nodes if n.prop(HAS_SCROLL) and has_area(n)),
             key=lambda n: -(n.rect[2] - n.rect[0]) * (n.rect[3] - n.rect[1]),
         )[:1]
     if not candidates or not candidates[0].prop(HAS_SCROLL):
@@ -106,13 +106,13 @@ def _scroll_nodes(auto: Any, node: Any, nodes: list[Any], direction: str, pages:
     return True
 
 
-def _nodes_at(nodes: list[Any], x: int, y: int) -> list[Any]:
+def nodes_at(nodes: list[Any], x: int, y: int) -> list[Any]:
     """What a click at screen point (x, y) hits: the smallest control there, then every
     control around it that acts on a click (a button holding a price label), inner first."""
     inside = [
         n
         for n in nodes
-        if _has_area(n) and n.rect[0] <= x < n.rect[2] and n.rect[1] <= y < n.rect[3]
+        if has_area(n) and n.rect[0] <= x < n.rect[2] and n.rect[1] <= y < n.rect[3]
     ]
     inside.reverse()  # of two the same size, the inner one was read last
     inside.sort(key=lambda n: (n.rect[2] - n.rect[0]) * (n.rect[3] - n.rect[1]))
@@ -120,7 +120,7 @@ def _nodes_at(nodes: list[Any], x: int, y: int) -> list[Any]:
     return inside[:1] + [n for n in inside[1:] if any(n.prop(p) for p in acting)]
 
 
-def _has_area(node: Any) -> bool:
+def has_area(node: Any) -> bool:
     left, top, right, bottom = node.rect
     return bool(right > left and bottom > top)
 
@@ -213,7 +213,7 @@ def _interactive(node: Any) -> bool:
     )
 
 
-def _render(root: Any, target: Target, *, full: bool) -> list[str]:
+def render(root: Any, target: Target, *, full: bool) -> list[str]:
     """One line per group of controls, indented under named containers."""
     target.by_ref = {}
     keys = _keys(root)
@@ -295,7 +295,7 @@ def _text_lines(text: str, *, full: bool) -> list[str]:
     return rows if full else rows[-TERMINAL_LINES:]
 
 
-def _clip(lines: list[str], cap: int) -> str:
+def clip(lines: list[str], cap: int) -> str:
     out: list[str] = []
     size = 0
     for index, line in enumerate(lines):

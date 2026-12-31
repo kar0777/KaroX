@@ -14,7 +14,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from karox6.tui_text import _plain_text
+from karox6.tui_text import plain_text
 
 _LOGIN = re.compile(r"(\b[a-zA-Z][\w+.-]*://)[^/\s@]+@")
 _QUERY = re.compile(r"(\bhttps?://[^\s?#'\"]+)[?#][^\s'\"]*")
@@ -23,7 +23,7 @@ _CHILDREN: set[subprocess.Popen[str]] = set()
 _CHILDREN_LOCK = threading.Lock()
 
 
-def _no_secrets(text: str) -> str:
+def no_secrets(text: str) -> str:
     """``text`` with the addresses in it cut down: no name, password, query or fragment."""
     return _QUERY.sub(r"\1", _LOGIN.sub(r"\1", text))
 
@@ -51,7 +51,7 @@ def abort() -> None:
         kill_tree(proc.pid)  # every writer dies -> the blocked communicate() sees EOF
 
 
-def _run(argv: list[str], timeout: float = 120) -> subprocess.CompletedProcess[str]:
+def run(argv: list[str], timeout: float = 120) -> subprocess.CompletedProcess[str]:
     env = dict(os.environ)
     env.setdefault("GIT_TERMINAL_PROMPT", "0")
     env.pop("PYTHONPATH", None)  # the target interpreter's own packages, not a source tree
@@ -99,27 +99,26 @@ def _run(argv: list[str], timeout: float = 120) -> subprocess.CompletedProcess[s
     return subprocess.CompletedProcess(argv, proc.returncode, out, err)
 
 
-def _git(cwd: Path, *args: str, what: str = "", check: bool = True, timeout: float = 120) -> str:
-    proc = _run(["git", "-C", str(cwd), *args], timeout=timeout)
+def git(cwd: Path, *args: str, what: str = "", check: bool = True, timeout: float = 120) -> str:
+    proc = run(["git", "-C", str(cwd), *args], timeout=timeout)
     if check and proc.returncode != 0:
-        raise UpdateError(f"{what or 'git ' + args[0] + ' failed'}:\n{_tail(proc)}")
+        raise UpdateError(f"{what or 'git ' + args[0] + ' failed'}:\n{tail(proc)}")
     return proc.stdout
 
 
-def _git_ok(cwd: Path, *args: str) -> bool:
-    return _run(["git", "-C", str(cwd), *args]).returncode == 0
+def git_ok(cwd: Path, *args: str) -> bool:
+    return run(["git", "-C", str(cwd), *args]).returncode == 0
 
 
-def _tail(proc: subprocess.CompletedProcess[str], lines: int = 15) -> str:
+def tail(proc: subprocess.CompletedProcess[str], lines: int = 15) -> str:
     text = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip().splitlines()
     # git/pip stderr lands in UpdateError text that is painted raw — no CSI/OSC through.
     return (
-        "\n".join(f"  {_no_secrets(_plain_text(line))}" for line in text[-lines:])
-        or "  (no output)"
+        "\n".join(f"  {no_secrets(plain_text(line))}" for line in text[-lines:]) or "  (no output)"
     )
 
 
-def _remove_tree(path: Path) -> None:
+def remove_tree(path: Path) -> None:
     def unlock(func: Callable[..., Any], target: str, _exc: BaseException) -> None:
         with contextlib.suppress(OSError):
             os.chmod(target, stat.S_IWRITE)  # git's object files are read-only on Windows
@@ -128,7 +127,7 @@ def _remove_tree(path: Path) -> None:
     shutil.rmtree(path, onexc=unlock)
 
 
-def _same_python(python: str | None) -> bool:
+def same_python(python: str | None) -> bool:
     """``python`` is this interpreter. Paths are compared as given: a venv's python is a
     symlink to the base interpreter on POSIX, so resolving would mix the two up."""
     return python is None or os.path.abspath(python) == os.path.abspath(sys.executable)

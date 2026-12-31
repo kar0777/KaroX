@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from karox6.chat_completer import build_completer
-from karox6.tui_text import _glyphs, _plain_text
+from karox6.tui_text import glyph_set, plain_text
 
 if TYPE_CHECKING:
     from prompt_toolkit import PromptSession
@@ -124,7 +124,7 @@ def build_prompt_session(
     from karox6.tui_completion import CompletionPromptSession
 
     store = build_history(history)
-    more = _glyphs(encoding or getattr(sys.stdout, "encoding", None))["more"]
+    more = glyph_set(encoding or getattr(sys.stdout, "encoding", None))["more"]
     resolved_home = home or (history.parent if isinstance(history, Path) else None)
     return CompletionPromptSession(
         history=store,
@@ -149,7 +149,7 @@ def terminal_io(
 ) -> tuple[ReadLine, ReadLine]:
     """Prompt readers: prompt_toolkit (history, editing) if installed, else input()."""
     if not (sys.stdin.isatty() and sys.stdout.isatty()):
-        return _plain_message, _plain_read  # piped input: no line editor
+        return _plain_message, plain_read  # piped input: no line editor
     try:
         from prompt_toolkit import PromptSession
         from prompt_toolkit.patch_stdout import patch_stdout
@@ -159,7 +159,7 @@ def terminal_io(
             "KaroX: prompt_toolkit is missing, so the chat runs in plain mode (no completion, "
             "history or live status). Reinstall KaroX with its dependencies to fix it.\n"
         )
-        return _plain_message, _plain_read
+        return _plain_message, plain_read
 
     main = build_prompt_session(history=history, workspace=workspace, home=home, skills=skills)
     from karox6.tui_input import coalescing_input
@@ -213,7 +213,7 @@ def secret_reader() -> ReadLine:
     async def fallback(prompt: str) -> str:
         if not sys.stdin.isatty():
             # Input from a pipe: getpass on Windows waits for the keyboard all the same.
-            return await _plain_read(prompt)
+            return await plain_read(prompt)
         import getpass
 
         return await asyncio.to_thread(getpass.getpass, prompt)
@@ -224,18 +224,18 @@ def secret_reader() -> ReadLine:
 async def _plain_message(prompt: str) -> str:
     """A chat message without a line editor: a trailing backslash continues it on the
     next line (the editors do that themselves, before the message is sent)."""
-    more = _glyphs(getattr(sys.stdout, "encoding", None))["more"]
-    lines = [await _plain_read(prompt)]
+    more = glyph_set(getattr(sys.stdout, "encoding", None))["more"]
+    lines = [await plain_read(prompt)]
     while lines[-1].endswith("\\"):
         lines[-1] = lines[-1][:-1]
         try:
-            lines.append(await _plain_read(more))
+            lines.append(await plain_read(more))
         except KeyboardInterrupt as exc:
             raise PromptInterrupt(empty=False) from exc
     return "\n".join(lines)
 
 
-async def _plain_read(prompt: str) -> str:
+async def plain_read(prompt: str) -> str:
     return await asyncio.to_thread(_plain_input, prompt)
 
 
@@ -264,7 +264,7 @@ def color_enabled(stream: Any = None) -> bool:
 
 def stdout_write(text: str) -> None:
     if not sys.stdout.isatty():
-        text = _plain_text(text)
+        text = plain_text(text)
     elif sys.platform == "win32" and "\x1b" in text:
         # Win32Output sets native attributes in conhost and negotiates VT mode in
         # Windows Terminal. Direct writes of SGR codes may appear literally.
@@ -284,6 +284,6 @@ def stdout_write(text: str) -> None:
                     text = text.removeprefix(CLEAR_SCREEN)
                 print_formatted_text(ANSI(text), end="")
                 return
-        text = _plain_text(text)
+        text = plain_text(text)
     sys.stdout.write(text)
     sys.stdout.flush()

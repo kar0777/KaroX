@@ -5,13 +5,10 @@ from __future__ import annotations
 import argparse
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
-
-if TYPE_CHECKING:
-    pass
+from typing import Any
 
 
-def _parser(settings: dict[str, Any] | None = None) -> argparse.ArgumentParser:
+def build_parser(settings: dict[str, Any] | None = None) -> argparse.ArgumentParser:
     from karox6 import __version__
 
     parser = argparse.ArgumentParser(prog="karox", description="KaroX 6 coding agent")

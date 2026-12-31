@@ -34,7 +34,7 @@ def negotiated_version(result: Any) -> str:
     return version if isinstance(version, str) and version.strip() else PROTOCOL_VERSION
 
 
-def _result(reply: Any) -> Any:
+def result_of(reply: Any) -> Any:
     if not isinstance(reply, dict):
         raise McpClientError("malformed JSON-RPC reply")
     if "error" in reply:
@@ -43,7 +43,7 @@ def _result(reply: Any) -> Any:
     return reply.get("result") or {}
 
 
-def _answer_to(message: dict[str, Any]) -> dict[str, Any]:
+def answer_to(message: dict[str, Any]) -> dict[str, Any]:
     """What KaroX says to a request of the server."""
     method = str(message.get("method"))
     reply: dict[str, Any] = {"jsonrpc": "2.0", "id": message["id"]}

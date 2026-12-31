@@ -66,7 +66,7 @@ class Run:
             "session_id": self.session.session_id,
             "status": self.status,
             "workspace": str(self.session.workspace),
-            "task": _cap(self.task, 300),
+            "task": capped(self.task, 300),
             "started": _iso(self.started),
             "finished": _iso(self.finished) if self.finished else None,
             "pending_approvals": [p.view() for p in self.pending.values()],
@@ -107,17 +107,17 @@ def git_diff(workspace: Path, base: str | None = "HEAD") -> tuple[str | None, li
     return diff.stdout, paths[:500]
 
 
-def _shrink(value: Any) -> Any:
+def shrink(value: Any) -> Any:
     if isinstance(value, str):
-        return _cap(value, FIELD_CAP)
+        return capped(value, FIELD_CAP)
     if isinstance(value, list):
-        return [_shrink(v) for v in value[:50]]
+        return [shrink(v) for v in value[:50]]
     if isinstance(value, dict):
-        return {k: _shrink(v) for k, v in value.items()}
+        return {k: shrink(v) for k, v in value.items()}
     return value
 
 
-def _cap(text: str, limit: int) -> str:
+def capped(text: str, limit: int) -> str:
     if len(text) <= limit:
         return text
     return text[: limit - 40] + f"... [{len(text) - limit + 40} chars cut]"

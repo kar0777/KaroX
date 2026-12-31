@@ -27,8 +27,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
 
-from karox6.mcp.oauth_client import _fetch_client_metadata, _redirect_ok
-from karox6.mcp.oauth_pages import Response, _approval_page, _page
+from karox6.mcp.oauth_client import fetch_client_metadata, redirect_ok
+from karox6.mcp.oauth_pages import Response, approval_page, page
 
 ACCESS_TTL_S = 3600
 REFRESH_TTL_S = 90 * 24 * 3600
@@ -118,7 +118,7 @@ class OAuth:
         fetch = asked.startswith("https://") and method == "GET" and "/oauth/authorize" in target
         if fetch:
             # Outside the lock: a slow address of a stranger must not hold up everybody else.
-            found = _fetch_client_metadata(asked)
+            found = fetch_client_metadata(asked)
         with self._lock:
             if fetch:  # what it said before may have been withdrawn
                 self._fetched.pop(asked, None)
@@ -192,7 +192,7 @@ class OAuth:
         if not isinstance(meta, dict):
             return _error("invalid_client_metadata", "the body is not a JSON object")
         uris = meta.get("redirect_uris")
-        if not isinstance(uris, list) or not uris or not all(map(_redirect_ok, uris)):
+        if not isinstance(uris, list) or not uris or not all(map(redirect_ok, uris)):
             return _error("invalid_redirect_uri", "redirect_uris must be https URLs")
         grants = meta.get("grant_types") or ["authorization_code"]
         if not isinstance(grants, list) or "authorization_code" not in grants:
@@ -235,16 +235,14 @@ class OAuth:
         client_id, redirect = one("client_id") or "", one("redirect_uri") or ""
         client = self._client(client_id)
         if client is None:
-            return _page(400, "Unknown client", "This client is not registered with KaroX.")
+            return page(400, "Unknown client", "This client is not registered with KaroX.")
         if redirect not in client.get("redirect_uris", []):
-            return _page(400, "Wrong redirect", "The redirect address does not match the client.")
+            return page(400, "Wrong redirect", "The redirect address does not match the client.")
         if one("response_type") != "code" or one("code_challenge_method") != "S256":
-            return _page(
-                400, "Unsupported request", "KaroX needs response_type=code and PKCE S256."
-            )
+            return page(400, "Unsupported request", "KaroX needs response_type=code and PKCE S256.")
         challenge = one("code_challenge") or ""
         if not 43 <= len(challenge) <= 128:
-            return _page(400, "Unsupported request", "The PKCE code challenge is missing.")
+            return page(400, "Unsupported request", "The PKCE code challenge is missing.")
         self._prune()
         request_id = secrets.token_urlsafe(18)
         self._pending[request_id] = _Pending(
@@ -255,22 +253,22 @@ class OAuth:
             expires=time.time() + PENDING_TTL_S,
         )
         self._log(f"sign-in requested by {client.get('name', 'client')}: waiting for the code")
-        return _approval_page(request_id, str(client.get("name") or "client"), "")
+        return approval_page(request_id, str(client.get("name") or "client"), "")
 
     def approve(self, form: dict[str, list[str]]) -> Response:
         request_id = (form.get("request_id") or [""])[0]
         typed = (form.get("code") or [""])[0].strip().upper().replace(" ", "").replace("-", "")
         pending = self._pending.get(request_id)
         if pending is None or pending.expires < time.time():
-            return _page(400, "Expired", "This sign-in expired. Start it again from the client.")
+            return page(400, "Expired", "This sign-in expired. Start it again from the client.")
         if not secrets.compare_digest(typed.encode(), self.pin.encode()):
             pending.tries += 1
             if pending.tries >= PIN_TRIES:
                 self._pending.pop(request_id, None)
                 self._log("sign-in refused: too many wrong codes")
-                return _page(403, "Refused", "Too many wrong codes. Start the sign-in again.")
+                return page(403, "Refused", "Too many wrong codes. Start the sign-in again.")
             name = str((self._client(pending.client_id) or {}).get("name") or "client")
-            return _approval_page(request_id, name, "Wrong code. Check the KaroX terminal.")
+            return approval_page(request_id, name, "Wrong code. Check the KaroX terminal.")
         self._pending.pop(request_id, None)
         code = secrets.token_urlsafe(32)
         self._codes[code] = _Code(

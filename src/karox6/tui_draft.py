@@ -15,7 +15,7 @@ from prompt_toolkit.key_binding import KeyPressEvent
 from karox6.chat_input import pasted_line_end
 from karox6.tui import ChatApp
 from karox6.tui_paste import WARN_BYTES, PasteChunks
-from karox6.tui_text import _plain_text
+from karox6.tui_text import plain_text
 
 if TYPE_CHECKING:
     from karox6.tui_app import FullScreenTui
@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 
 # What a command writes while a turn runs, held until it is done: its lines then stay
 # together however the turn streams beside it.
-_command_output: ContextVar[list[str] | None] = ContextVar("karox_command_output", default=None)
+command_output: ContextVar[list[str] | None] = ContextVar("karox_command_output", default=None)
 
 
 class Draft:
@@ -200,13 +200,13 @@ class Draft:
 
         async def go() -> None:
             held: list[str] = []
-            _command_output.set(held)
+            command_output.set(held)
             try:
                 await chat.commands.run(line)
             except Exception as exc:  # said in the chat, never lost in a task
-                held.append(f"{line}: {_plain_text(str(exc))}\n")
+                held.append(f"{line}: {plain_text(str(exc))}\n")
             finally:
-                _command_output.set(None)
+                command_output.set(None)
             if not self.ui._closed:
                 self.echo(line)
                 self.ui.write("".join(held) + "\n")
@@ -231,15 +231,15 @@ class Draft:
             fill = "\x1b[K" if band else ""
             rendered = [
                 paint(f"accent+bold{band}", prefix)
-                + paint(f"user{band}", _plain_text(lines[0]) + fill)
+                + paint(f"user{band}", plain_text(lines[0]) + fill)
             ]
             rendered.extend(
-                paint(f"muted{band}", more) + paint(f"user{band}", _plain_text(line) + fill)
+                paint(f"muted{band}", more) + paint(f"user{band}", plain_text(line) + fill)
                 for line in lines[1:]
             )
         else:
-            rendered = [f"{prefix}{_plain_text(lines[0])}"]
-            rendered.extend(f"{more}{_plain_text(line)}" for line in lines[1:])
+            rendered = [f"{prefix}{plain_text(lines[0])}"]
+            rendered.extend(f"{more}{plain_text(line)}" for line in lines[1:])
         ui._transcript.scroll.to_bottom()
         # A blank line before and after: the agent's answer starts apart from the question.
         ui.write("\n" + "\n".join(rendered) + "\n\n")

@@ -7,31 +7,31 @@ from typing import NamedTuple
 
 from karox6.tui_text import cell_width, narrow
 
-_BREAK_AFTER = "-/\\"
+BREAK_AFTER = "-/\\"
 
 
-class _Piece(NamedTuple):
+class Piece(NamedTuple):
     style: str
     text: str
     width: int
 
 
-def _piece(style: str, text: str) -> _Piece:
-    return _Piece(style, text, cell_width(text))
+def _piece(style: str, text: str) -> Piece:
+    return Piece(style, text, cell_width(text))
 
 
-def _pieces_text(pieces: list[_Piece]) -> str:
+def pieces_text(pieces: list[Piece]) -> str:
     return "".join(piece.text for piece in pieces)
 
 
-def _pieces_width(pieces: list[_Piece]) -> int:
+def pieces_width(pieces: list[Piece]) -> int:
     return sum(piece.width for piece in pieces)
 
 
-def _split_pieces_chars(pieces: list[_Piece], count: int) -> tuple[list[_Piece], list[_Piece]]:
+def split_pieces_chars(pieces: list[Piece], count: int) -> tuple[list[Piece], list[Piece]]:
     """Split at ``count`` characters (not cells), keeping the styles on both sides."""
-    head: list[_Piece] = []
-    tail: list[_Piece] = []
+    head: list[Piece] = []
+    tail: list[Piece] = []
     left = max(count, 0)
     for piece in pieces:
         if left <= 0:
@@ -51,7 +51,7 @@ def _split_pieces_chars(pieces: list[_Piece], count: int) -> tuple[list[_Piece],
     return head, tail
 
 
-def _narrow_punctuation_cut(pieces: list[_Piece], fit: int) -> int:
+def _narrow_punctuation_cut(pieces: list[Piece], fit: int) -> int:
     """The last break punctuation in the first ``fit`` cells of one-cell text."""
     punctuation = 0
     pos = 0
@@ -60,7 +60,7 @@ def _narrow_punctuation_cut(pieces: list[_Piece], fit: int) -> int:
         take = min(len(piece.text), left)
         if take:
             part = piece.text[:take]
-            for mark in _BREAK_AFTER:
+            for mark in BREAK_AFTER:
                 index = part.rfind(mark)
                 if index >= 0:
                     candidate = pos + index + 1
@@ -74,8 +74,8 @@ def _narrow_punctuation_cut(pieces: list[_Piece], fit: int) -> int:
 
 
 def _split_wide(
-    pieces: list[_Piece], room: int, prefer_break: bool
-) -> tuple[list[_Piece], list[_Piece]]:
+    pieces: list[Piece], room: int, prefer_break: bool
+) -> tuple[list[Piece], list[Piece]]:
     used = 0
     fit = 0
     punctuation = 0
@@ -93,15 +93,15 @@ def _split_wide(
                 break
             used += width
             fit += 1
-            if prefer_break and char in _BREAK_AFTER and fit > 1:
+            if prefer_break and char in BREAK_AFTER and fit > 1:
                 punctuation = fit
     cut = punctuation if punctuation > 1 else fit
-    return _split_pieces_chars(pieces, cut)
+    return split_pieces_chars(pieces, cut)
 
 
-def _split_pieces(
-    pieces: list[_Piece], room: int, prefer_break: bool
-) -> tuple[list[_Piece], list[_Piece]]:
+def split_pieces(
+    pieces: list[Piece], room: int, prefer_break: bool
+) -> tuple[list[Piece], list[Piece]]:
     """The leading part of ``pieces`` fitting ``room`` cells, and the rest.
 
     One-cell text is sliced in bulk. Wide text needs its width tables, but only for the
@@ -114,13 +114,13 @@ def _split_pieces(
     if all(narrow(piece.text) for piece in pieces):
         fit = min(room, sum(len(piece.text) for piece in pieces))
         punctuation = _narrow_punctuation_cut(pieces, fit) if prefer_break else 0
-        return _split_pieces_chars(pieces, punctuation if punctuation > 1 else fit)
+        return split_pieces_chars(pieces, punctuation if punctuation > 1 else fit)
     return _split_wide(pieces, room, prefer_break)
 
 
-def _fit_width(pieces: list[_Piece], room: int) -> list[_Piece]:
+def fit_width(pieces: list[Piece], room: int) -> list[Piece]:
     """As much of ``pieces`` as fits in ``room`` cells (for indentation/trailing space)."""
-    out: list[_Piece] = []
+    out: list[Piece] = []
     left = max(room, 0)
     for piece in pieces:
         if piece.width == 0:
@@ -131,18 +131,18 @@ def _fit_width(pieces: list[_Piece], room: int) -> list[_Piece]:
             out.append(piece)
             left -= piece.width
         else:
-            head, _tail = _split_pieces([piece], left, prefer_break=False)
+            head, _tail = split_pieces([piece], left, prefer_break=False)
             out.extend(head)
             break
     return out
 
 
 Run = tuple[str, str]  # (style, text); the style is opaque to the wrapper
-_TOKEN = re.compile(r"\s+|\S+")
+TOKEN = re.compile(r"\s+|\S+")
 _MARKER_ONLY = re.compile(r"\s*(?:[-*+•](?:\s+\[[ xX]\])?|\d{1,3}[.)]|(?:[│|>]\s*)+)\s*")
 
 
-def _marker_only(text: str) -> bool:
+def is_marker_only(text: str) -> bool:
     return bool(text.strip() and _MARKER_ONLY.fullmatch(text))
 
 

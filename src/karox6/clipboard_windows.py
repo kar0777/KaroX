@@ -102,7 +102,7 @@ def _read_global(api: Any, handle: Any) -> bytes | None:
         api.kernel32.GlobalUnlock(handle)
 
 
-def _windows_text_get() -> str | None:
+def windows_text_get() -> str | None:
     api = _win32()
     _open_clipboard(api.user32)
     try:
@@ -118,7 +118,7 @@ def _windows_text_get() -> str | None:
     return data[: len(data) // 2 * 2].decode("utf-16-le", errors="replace").partition("\x00")[0]
 
 
-def _windows_text_set(text: str) -> None:
+def windows_text_set(text: str) -> None:
     """CF_UNICODETEXT through the Win32 clipboard API (Cyrillic and friends survive:
     the data is UTF-16)."""
     import ctypes
@@ -186,7 +186,7 @@ def dib_to_png(dib: bytes) -> bytes:
     return encode_png(width, height, b"".join(rows))
 
 
-def _windows_png() -> bytes | None:
+def windows_png() -> bytes | None:
     api = _win32()
     user32 = api.user32
     png_format = user32.RegisterClipboardFormatW("PNG")

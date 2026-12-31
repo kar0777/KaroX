@@ -41,7 +41,7 @@ def win32(monkeypatch: pytest.MonkeyPatch) -> FakeWin32:
 
 
 def test_windows_write_opens_the_clipboard_with_an_owner_window(win32: FakeWin32) -> None:
-    clipboard_windows._windows_text_set("Привет")
+    clipboard_windows.windows_text_set("Привет")
     assert win32.formats[13].decode("utf-16-le") == "Привет\x00"
     assert "OpenClipboard(hwnd)" in win32.log
     assert "OpenClipboard(NULL)" not in win32.log
@@ -55,7 +55,7 @@ def test_windows_write_opens_the_clipboard_with_an_owner_window(win32: FakeWin32
 def test_windows_write_cleans_up_whichever_call_fails(win32: FakeWin32, fault: str) -> None:
     win32.fail.add(fault)
     with pytest.raises(clipboard.ClipboardError):
-        clipboard_windows._windows_text_set("x")
+        clipboard_windows.windows_text_set("x")
     assert not win32.is_open
     assert win32.leaked() == set()
 
@@ -64,17 +64,17 @@ def test_windows_open_is_retried_while_another_program_holds_the_clipboard(
     win32: FakeWin32,
 ) -> None:
     win32.open_failures = 3
-    clipboard_windows._windows_text_set("late")
+    clipboard_windows.windows_text_set("late")
     assert win32.formats[13].decode("utf-16-le") == "late\x00"
 
 
 def test_windows_read_ends_at_the_first_nul_and_closes_the_clipboard(win32: FakeWin32) -> None:
     win32.formats[13] = "Привет\0XYZ\0".encode("utf-16-le")
-    assert clipboard_windows._windows_text_get() == "Привет"
+    assert clipboard_windows.windows_text_get() == "Привет"
     win32.formats[13] = b"\0\0\0\0"
-    assert clipboard_windows._windows_text_get() == ""
+    assert clipboard_windows.windows_text_get() == ""
     win32.formats.clear()  # an image-only clipboard has no text
-    assert clipboard_windows._windows_text_get() is None
+    assert clipboard_windows.windows_text_get() is None
     assert not win32.is_open
 
 
@@ -83,10 +83,10 @@ def test_windows_picture_read_closes_the_clipboard_even_for_a_damaged_bitmap(
 ) -> None:
     win32.formats[8] = b"damaged"
     with pytest.raises(clipboard.ClipboardError, match="damaged"):
-        clipboard_windows._windows_png()
+        clipboard_windows.windows_png()
     assert not win32.is_open
     win32.formats[win32.user32.RegisterClipboardFormatW("PNG")] = b"\x89PNG data"
-    assert clipboard_windows._windows_png() == b"\x89PNG data"
+    assert clipboard_windows.windows_png() == b"\x89PNG data"
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Win32 prototypes")
@@ -116,7 +116,7 @@ def test_win32_calls_are_typed_for_64_bit_handles_and_not_set_on_the_shared_dll(
 def test_snapshot_and_restore_give_back_text_and_picture(win32: FakeWin32) -> None:
     """The tools the opt-in real-clipboard test relies on, proven on the fake: whatever
     the test writes in between, the clipboard ends as it was, formats and all."""
-    clipboard_windows._windows_text_set("my own text")
+    clipboard_windows.windows_text_set("my own text")
     png = win32.user32.RegisterClipboardFormatW("PNG")
     owner, ours = clipboard_windows._owner_window(win32)
     clipboard_windows._open_clipboard(win32.user32, owner)
@@ -129,7 +129,7 @@ def test_snapshot_and_restore_give_back_text_and_picture(win32: FakeWin32) -> No
     before = dict(win32.formats)
     saved = snapshot(win32)
     assert {fmt for fmt, _ in saved} == {13, png}
-    clipboard_windows._windows_text_set("karox6 test text")  # what the real test writes in between
+    clipboard_windows.windows_text_set("karox6 test text")  # what the real test writes in between
     assert win32.formats != before
     restore(win32, saved)
     assert win32.formats == before

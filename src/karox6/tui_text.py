@@ -16,9 +16,9 @@ from pathlib import Path
 
 from karox6.tui_theme import Theme
 
-_BOX_FANCY = ("╭", "╮", "╰", "╯", "─", "│")
-_BOX_ASCII = ("+", "+", "+", "+", "-", "|")
-_ANSI = re.compile("\x1b\\[[0-9;]*m")
+BOX_FANCY = ("╭", "╮", "╰", "╯", "─", "│")
+BOX_ASCII = ("+", "+", "+", "+", "-", "|")
+ANSI = re.compile("\x1b\\[[0-9;]*m")
 _TERMINAL_CONTROL = re.compile(
     r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]"
     r"|(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)"
@@ -102,30 +102,30 @@ def legacy_console(env: dict[str, str] | None = None, platform: str | None = Non
     return not any(env.get(name) for name in hints)
 
 
-def _glyphs(encoding: str | None, legacy: bool = False) -> dict[str, str]:
+def glyph_set(encoding: str | None, legacy: bool = False) -> dict[str, str]:
     fancy = dict(_BASIC if legacy else _RICH)
     try:
         "".join(fancy.values()).encode(encoding or "ascii")
     except (LookupError, UnicodeEncodeError):
         return {**_PLAIN, "box": "ascii"}
     try:
-        "".join(_BOX_FANCY).encode(encoding or "ascii")
+        "".join(BOX_FANCY).encode(encoding or "ascii")
         fancy["box"] = "fancy"
     except (LookupError, UnicodeEncodeError):
         fancy["box"] = "ascii"
     return fancy
 
 
-def _plain_text(text: str) -> str:
+def plain_text(text: str) -> str:
     # Keep newlines and tabs. Model and tool output must never move the terminal cursor.
     return _TERMINAL_CONTROL.sub("", text)
 
 
-def _k(n: int) -> str:
+def thousands(n: int) -> str:
     return f"{n / 1000:.1f}k" if n >= 1000 else str(n)
 
 
-def _git_branch(workspace: Path) -> str:
+def git_branch(workspace: Path) -> str:
     """The checked-out branch read from .git/HEAD (no git process: it runs before the first
     prompt); empty when the project is not a git checkout or HEAD is detached."""
     for folder in (workspace, *workspace.parents):
@@ -197,14 +197,14 @@ def clip_cells(text: str, limit: int) -> str:
 def _clip_painted(text: str, limit: int) -> tuple[str, int]:
     """A string that may hold colour codes, cut to ``limit`` visible cells: (text, cells).
     Colour codes are kept whole and the colour is reset after a cut."""
-    plain = _ANSI.sub("", text)
+    plain = ANSI.sub("", text)
     width = cell_width(plain)
     if width <= limit:
         return text, width
     out: list[str] = []
     room = max(limit - 1, 0)  # the ellipsis takes one cell
     pos = 0
-    for match in (*_ANSI.finditer(text), None):
+    for match in (*ANSI.finditer(text), None):
         chunk = text[pos : match.start() if match else len(text)]
         if cell_width(chunk) > room:
             out.append(clip_cells(chunk + " ", room + 1).removesuffix(ELLIPSIS))
@@ -216,10 +216,10 @@ def _clip_painted(text: str, limit: int) -> tuple[str, int]:
             pos = match.end()
     cut = "".join(out)
     reset = "\x1b[0m" if "\x1b[" in cut else ""
-    return cut + reset + ELLIPSIS, cell_width(_ANSI.sub("", cut)) + 1
+    return cut + reset + ELLIPSIS, cell_width(ANSI.sub("", cut)) + 1
 
 
-def _box(
+def boxed(
     title: str,
     rows: list[tuple[str, str]],
     fancy: bool,
@@ -230,13 +230,13 @@ def _box(
     With ``max_width`` (terminal cells) longer rows are cut with an ellipsis, so the frame
     never wraps on a narrow terminal. ``paint`` colours the frame (role ``subtle``) and the
     labels (``muted``)."""
-    tl, tr, bl, br, h, v = _BOX_FANCY if fancy else _BOX_ASCII
+    tl, tr, bl, br, h, v = BOX_FANCY if fancy else BOX_ASCII
     frame = paint.frame if paint is not None else (lambda text: text)
     label = (lambda text: paint("muted", text)) if paint is not None else (lambda text: text)
     wide = max((len(k) for k, _ in rows), default=0)
     lines = [(label(f"{k:<{wide}}") + f"  {val}" if wide else val) for k, val in rows]
-    seen = [cell_width(_ANSI.sub("", ln)) for ln in lines]
-    shown = cell_width(_ANSI.sub("", title))
+    seen = [cell_width(ANSI.sub("", ln)) for ln in lines]
+    shown = cell_width(ANSI.sub("", title))
     width = max([*seen, shown + 2]) + 2
     if max_width is not None and width + 2 > max_width:
         width = max(max_width - 2, 8)
@@ -297,9 +297,9 @@ def banner_text(
 ) -> str:
     """The welcome card: what runs where, and the keys a new user needs first."""
     dot = glyph["dot"]
-    project = short_path(_plain_text(workspace))
+    project = short_path(plain_text(workspace))
     if branch:
-        project += paint("muted", f"{dot}{_plain_text(branch)}")
+        project += paint("muted", f"{dot}{plain_text(branch)}")
 
     def keys(*pairs: tuple[str, str]) -> str:
         return paint("muted", dot).join(
@@ -308,7 +308,7 @@ def banner_text(
 
     mode = paint({"allow": "warning", "deny": "error"}.get(approval_mode, ""), approval_mode)
     if model:
-        model_row = paint("bold", _plain_text(model)) + paint("muted", f"{dot}{provider}")
+        model_row = paint("bold", plain_text(model)) + paint("muted", f"{dot}{provider}")
     else:
         model_row = paint("muted", "none yet (/setup adds one)")
     rows = [
@@ -321,7 +321,7 @@ def banner_text(
     ]
     fancy = glyph.get("box", "ascii") == "fancy"
     title = paint("brand", "KaroX") + " " + paint("muted", version)
-    card = _box(title, rows, fancy, max_width, paint if paint.enabled else None)
+    card = boxed(title, rows, fancy, max_width, paint if paint.enabled else None)
     if not model:
         hint = paint("accent", "/bridge") + paint("muted", " lets ChatGPT or Claude work here.")
         return card + "\n" + hint + "\n"

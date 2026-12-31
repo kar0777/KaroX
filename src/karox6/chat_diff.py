@@ -6,7 +6,7 @@ import asyncio
 import contextlib
 from typing import TYPE_CHECKING
 
-from karox6.tui_text import _plain_text
+from karox6.tui_text import plain_text
 
 if TYPE_CHECKING:
     from karox6.tui import ChatApp
@@ -31,7 +31,7 @@ async def show_diff(chat: ChatApp) -> None:
         changed = await asyncio.to_thread(chat.session.files.changed_files)
         chat.write("not a git repository; files changed this session:\n")
         for path in changed or ["(none)"]:
-            chat.write(f"  {_plain_text(path)}\n")
+            chat.write(f"  {plain_text(path)}\n")
         return
     if not text.strip() and not untracked:
         chat.write("no changes\n")
@@ -47,13 +47,13 @@ async def show_diff(chat: ChatApp) -> None:
             in_hunk = False
         elif line.startswith("@@ "):
             in_hunk = True
-        chat.write(_colored(chat, _plain_text(line), in_hunk=in_hunk) + "\n")
+        chat.write(_colored(chat, plain_text(line), in_hunk=in_hunk) + "\n")
     if len(text) > DIFF_CAP:
         chat.write(chat.paint("dim", f"... {len(text) - DIFF_CAP} more characters") + "\n")
     if untracked:
         chat.write(chat.paint("bold", "untracked:") + "\n")
         for path in untracked[:50]:
-            chat.write(chat.paint("green", f"  {_plain_text(path)}") + "\n")
+            chat.write(chat.paint("green", f"  {plain_text(path)}") + "\n")
 
 
 def _colored(chat: ChatApp, line: str, *, in_hunk: bool) -> str:

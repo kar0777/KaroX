@@ -13,7 +13,7 @@ if TYPE_CHECKING:
     from karox6.browser.chrome import Chrome
 
 
-def _checked(reply: dict[str, Any]) -> dict[str, Any]:
+def checked(reply: dict[str, Any]) -> dict[str, Any]:
     """The value of a Runtime reply; an exception in the page is an error here."""
     if details := reply.get("exceptionDetails"):
         thrown = details.get("exception") or {}
@@ -55,7 +55,7 @@ class Scripts:
                 f"{asked.get('message')!r}. Answer it with action=dialog accept=true|false; "
                 "the script then goes on, without its value here"
             )
-        reply = _checked(answer)
+        reply = checked(answer)
         if object_id := reply.get("objectId"):
             try:
                 if reply.get("subtype") == "promise":
@@ -68,7 +68,7 @@ class Scripts:
                         "functionDeclaration": "function () { return this; }",
                     }
                 by_value = {**params, "returnByValue": True}
-                reply = _checked(await chrome.send(tab, method, by_value, timeout=timeout))
+                reply = checked(await chrome.send(tab, method, by_value, timeout=timeout))
             finally:
                 with contextlib.suppress(BrowserError):
                     await chrome.send(

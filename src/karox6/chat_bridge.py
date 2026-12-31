@@ -7,7 +7,7 @@ import contextlib
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from karox6.tui_text import _box
+from karox6.tui_text import boxed
 
 if TYPE_CHECKING:
     from karox6.bridge import Bridge
@@ -197,7 +197,7 @@ class ChatBridge:
             ("Project", str(b.root)),
             ("", chat.paint("dim", "/bridge url secret no-auth link · /bridge log · /bridge stop")),
         ]
-        chat.work.say(_box("KaroX bridge", rows, chat.glyph.get("box", "ascii") == "fancy") + "\n")
+        chat.work.say(boxed("KaroX bridge", rows, chat.glyph.get("box", "ascii") == "fancy") + "\n")
 
     async def close(self, grace_s: float) -> None:
         """Stop it with the chat, together with its Tailscale route."""

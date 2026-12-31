@@ -12,7 +12,7 @@ from karox6.chat_features import diff_preview
 from karox6.core import events as ev
 from karox6.core.digest import brief, clip, explain_error, is_tool_failure, outcome
 from karox6.tui_markdown import Markdown
-from karox6.tui_text import _k, _plain_text, clip_cells, open_fence
+from karox6.tui_text import clip_cells, open_fence, plain_text, thousands
 
 if TYPE_CHECKING:
     from karox6.core.messages import ToolCall
@@ -83,7 +83,7 @@ class Renderer:
             self._open("text")
             chat.work.phase = "Model responding"
             self.streamed_text = True
-            text = _plain_text(event.text)
+            text = plain_text(event.text)
             done = self._md.feed(text)
             if done:
                 chat.write(done)
@@ -95,7 +95,7 @@ class Renderer:
             chat.work.phase = "Model thinking"
             if chat.show_reasoning:
                 self._open("reasoning")
-                text = _plain_text(event.text)
+                text = plain_text(event.text)
                 chat.write(p("muted+italic", text))
                 if text:
                     self._stream_newline = text.endswith("\n")
@@ -103,7 +103,7 @@ class Renderer:
         if isinstance(event, ev.AssistantMessage):
             if event.text and not self.streamed_text:
                 self._open("text")
-                text = self._md.feed(_plain_text(event.text).rstrip() + "\n") + self._md.flush()
+                text = self._md.feed(plain_text(event.text).rstrip() + "\n") + self._md.flush()
                 chat.write(text)
                 self._stream_newline = text.endswith("\n")
             self.streamed_text = False
@@ -124,7 +124,7 @@ class Renderer:
         elif isinstance(event, ev.Retry):
             self.streamed_text = False
             chat.work.phase = f"Retrying model (attempt {event.attempt})"
-            error = clip(_plain_text(explain_error(event.error)[0]), 140)
+            error = clip(plain_text(explain_error(event.error)[0]), 140)
             # The same refusal again (a busy provider answers 429 a dozen times): one line
             # says it, the activity line counts the attempts.
             if error != self._last_retry:
@@ -135,7 +135,7 @@ class Renderer:
                     + "\n"
                 )
         elif isinstance(event, ev.Notice):
-            chat.write(p("warning", f"  [{event.kind}] {_plain_text(event.text)}") + "\n")
+            chat.write(p("warning", f"  [{event.kind}] {plain_text(event.text)}") + "\n")
         elif isinstance(event, ev.Compacted):
             chat.write(
                 p(
@@ -147,7 +147,7 @@ class Renderer:
             )
         elif isinstance(event, ev.ErrorEvent):
             line, hint = explain_error(event.message)
-            chat.write(p("error", f"{g['fail']} error: {_plain_text(line)}") + "\n")
+            chat.write(p("error", f"{g['fail']} error: {plain_text(line)}") + "\n")
             if hint:
                 chat.write(p("accent", f"  {g['arrow']} ") + p("muted", hint) + "\n")
             self._error_shown = True
@@ -175,8 +175,8 @@ class Renderer:
         chat.work.phase = "Model thinking"
         self.had_tools = True
         p, g = chat.paint, chat.glyph
-        name = " ".join(_plain_text(event.name).split())[:80]
-        target = _plain_text(brief(start.arguments)) if start is not None else ""
+        name = " ".join(plain_text(event.name).split())[:80]
+        target = plain_text(brief(start.arguments)) if start is not None else ""
         pad = "    " if "/" in name else ""  # a subagent's call
         failed = is_tool_failure(event)
         bullet = p("error" if failed else "success", g["tool"])
@@ -192,7 +192,7 @@ class Renderer:
             else None
         )
         if stats is None:
-            summary = _plain_text(outcome(event)).replace(" · ", g["dot"])
+            summary = plain_text(outcome(event)).replace(" · ", g["dot"])
             detail = p("error" if failed else "muted", summary)
         else:
             detail = self.diff_stats(*stats)
@@ -246,7 +246,7 @@ class Renderer:
         # clip_cells, not digest.clip: that one squeezes whitespace for one-line
         # summaries and flattened the indentation of code and diffs here.
         lines = [
-            clip_cells(_plain_text(line.expandtabs(4)).rstrip(), 400)
+            clip_cells(plain_text(line.expandtabs(4)).rstrip(), 400)
             for line in event.output.strip("\n").splitlines()
         ]
         lines = [line for line in lines if line.strip() and not _EXIT_LINE.match(line)]
@@ -265,7 +265,7 @@ class Renderer:
         parts = [
             f"{event.steps} steps",
             f"{event.elapsed_s:.0f}s",
-            f"{_k(usage.get('input_tokens', 0))} in / {_k(usage.get('output_tokens', 0))} out",
+            f"{thousands(usage.get('input_tokens', 0))} in / {thousands(usage.get('output_tokens', 0))} out",
         ]
         cost = event.run_cost_usd if event.run_usage else event.cost_usd
         if cost is not None:
@@ -284,7 +284,7 @@ class Renderer:
         reason = ""
         if event.reason and not done and not self._error_shown:
             # (an error was just printed in full above the footer: not twice)
-            reason = f" {clip(_plain_text(explain_error(event.reason)[0]), 160)}"
+            reason = f" {clip(plain_text(explain_error(event.reason)[0]), 160)}"
         return f"{head}{reason}" + chat.paint("muted", g["dot"] + g["dot"].join(parts).strip())
 
     def _open(self, kind: str) -> None:
@@ -329,7 +329,7 @@ class Renderer:
         for m in messages[start:]:
             if m.role == "user":
                 if m.meta.get("kind") in (None, "compaction"):
-                    lines = _plain_text(m.content).split("\n")
+                    lines = plain_text(m.content).split("\n")
                     if m.meta.get("kind"):
                         lines = ["(summary of the earlier conversation)"]
                     self.end_stream()

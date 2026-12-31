@@ -4,12 +4,6 @@ from __future__ import annotations
 
 import re
 from pathlib import PurePosixPath
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    pass
-    pass
-
 
 _WRAPPERS = {"timeout", "time", "nice", "stdbuf", "exec"}
 _RUNNERS = {"pytest", "py.test", "unittest", "tox", "nox"}
@@ -37,11 +31,11 @@ _BEFORE_A_RUNNER = {
 # pytest options. Reports: final_check has its own. Flags and values are passed on.
 _REPORT = {"--tb", "--durations", "--color", "--maxfail"}
 _FLAGS = {"--no-cov", "--forked", "--strict-markers", "--runslow", "--run-slow"}
-_REPORT_FLAGS = {"--no-header", "--no-summary", "--verbose", "--quiet", "--exitfirst"}
-_VALUES = {"-p", "-c", "-o", "-n", "-W", "-m", "--ignore", "--ignore-glob", "--deselect"}
+REPORT_FLAGS = {"--no-header", "--no-summary", "--verbose", "--quiet", "--exitfirst"}
+VALUES = {"-p", "-c", "-o", "-n", "-W", "-m", "--ignore", "--ignore-glob", "--deselect"}
 
 
-def _statements(command: str) -> list[tuple[int, int, str]]:
+def statements(command: str) -> list[tuple[int, int, str]]:
     """(start, end, the operator before) of the statements of ``command``, a pipeline being
     one, up to the first loop, condition or function: what those run is not known here."""
     out: list[tuple[int, int, str]] = []
@@ -112,7 +106,7 @@ def _statements(command: str) -> list[tuple[int, int, str]]:
     return [] if quote or depth else out
 
 
-def _pieces(command: str) -> list[tuple[str, bool]]:
+def pieces(command: str) -> list[tuple[str, bool]]:
     """The simple commands of ``command`` and whether each reads a pipe. Operators inside
     quotes are text."""
     out: list[tuple[str, bool]] = []
@@ -139,7 +133,7 @@ def _pieces(command: str) -> list[tuple[str, bool]]:
     return [*out, (command[start:], piped)]
 
 
-def _options(words: list[str]) -> tuple[list[str], list[str]] | None:
+def pytest_options(words: list[str]) -> tuple[list[str], list[str]] | None:
     """Targets and the options to pass on. None for an option that selects tests in a way
     final_check would lose, or that is not known here."""
     targets: list[str] = []
@@ -154,16 +148,16 @@ def _options(words: list[str]) -> tuple[list[str], list[str]] | None:
         elif name in _REPORT:
             i += not eq
         elif (
-            name in _REPORT_FLAGS
+            name in REPORT_FLAGS
             or re.fullmatch(r"-(?:[qvsxl]+|r\w+)", word)
             or (re.match(r"--junit-?xml=/tmp/[\w./-]+$", word) and ".." not in word)
         ):
             continue
         elif name in _FLAGS:
             kept.append(word)
-        elif name in _VALUES or (not word.startswith("--") and word[:2] in _VALUES):
+        elif name in VALUES or (not word.startswith("--") and word[:2] in VALUES):
             pair = [word]
-            if word in _VALUES:
+            if word in VALUES:
                 if i >= len(words):
                     return None
                 pair.append(words[i])
@@ -182,7 +176,7 @@ def _options(words: list[str]) -> tuple[list[str], list[str]] | None:
     return list(dict.fromkeys(targets)), kept
 
 
-def _python(words: list[str], venv: str) -> str | None:
+def python_of(words: list[str], venv: str) -> str | None:
     """How the command starts Python, as final_check wants it; None when that cannot be said
     (an environment variable for this command, a launcher final_check does not take)."""
     from karox6.tools.finalcheck.targets import PYTHON_CMD
@@ -216,7 +210,7 @@ def _python(words: list[str], venv: str) -> str | None:
     return None
 
 
-def _unredirected(words: list[str]) -> list[str]:
+def unredirected(words: list[str]) -> list[str]:
     """``words`` without shell redirections (`2>&1`, `> out`, `&>out`)."""
     kept: list[str] = []
     target = False
@@ -237,7 +231,7 @@ def _runner(word: str) -> str | None:
     return name if name in _RUNNERS else None
 
 
-def _segment(words: list[str]) -> tuple[str, list[str]] | None:
+def segment(words: list[str]) -> tuple[str, list[str]] | None:
     """(runner, its arguments) when the command words run tests, else None."""
     i = 0
     while i < len(words):

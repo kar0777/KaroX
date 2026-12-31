@@ -102,7 +102,7 @@ def test_a_test_file_the_change_broke(ctx, repo):
 
 def test_a_snapshot_when_only_file_times_changed(ctx, repo, monkeypatch):
     """`git stash create` refuses in a fresh container until the index is refreshed."""
-    real, calls = baseline._git, []
+    real, calls = baseline.git, []
 
     def git_(root, *args, **kwargs):
         calls.append(args[0])
@@ -111,7 +111,7 @@ def test_a_snapshot_when_only_file_times_changed(ctx, repo, monkeypatch):
             done.returncode = 1
         return done
 
-    monkeypatch.setattr(baseline, "_git", git_)
+    monkeypatch.setattr(baseline, "git", git_)
     assert Baseline.snapshot(repo, ctx.session_dir, ctx.shell) is not None
 
 

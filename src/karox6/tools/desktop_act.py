@@ -18,7 +18,7 @@ from karox6.desktop.uia_ids import (
 )
 
 
-def _press_node(auto: Any, node: Any) -> bool:
+def press_node(auto: Any, node: Any) -> bool:
     """A left click done the control's own way; False when it has none."""
     if node.prop(HAS_INVOKE) and auto.act(node, "invoke", 3):
         return True
@@ -32,7 +32,7 @@ def _press_node(auto: Any, node: Any) -> bool:
     return False
 
 
-def _set_value(auto: Any, node: Any, text: str) -> bool:
+def set_value(auto: Any, node: Any, text: str) -> bool:
     from karox6.desktop import com
 
     if not node.prop(HAS_VALUE) or node.prop(VALUE_READ_ONLY):
@@ -44,7 +44,7 @@ def _set_value(auto: Any, node: Any, text: str) -> bool:
         com.free_bstr(value)
 
 
-def _choose(auto: Any, node: Any, wanted: str) -> str | None:
+def choose(auto: Any, node: Any, wanted: str) -> str | None:
     """Pick an option the control's own way: an item that can be selected, else the
     combo box's value, else open its list. A Win32 drop-down is never opened: open in a
     background window, it holds the app in a loop that answers nothing until closed."""
@@ -62,7 +62,7 @@ def _choose(auto: Any, node: Any, wanted: str) -> str | None:
     if choice is not None:
         auto.act(choice, "select", 3)
         return str(choice.name)
-    if node.kind == "combobox" and _set_value(auto, node, wanted):
+    if node.kind == "combobox" and set_value(auto, node, wanted):
         fresh = auto.subtree(node)
         try:
             value = fresh.prop(VALUE)

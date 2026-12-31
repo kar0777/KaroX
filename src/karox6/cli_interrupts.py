@@ -6,16 +6,12 @@ import contextlib
 import os
 import sys
 from collections.abc import Callable, Coroutine
-from typing import TYPE_CHECKING, Any
-
-if TYPE_CHECKING:
-    pass
-
+from typing import Any
 
 SIGTERM_EXIT = 143  # 128 + SIGTERM
 
 
-class _Interrupts:
+class Interrupts:
     """Ctrl+C (SIGINT) for a chat, taken before its first frame is painted.
 
     Python's own handler raises KeyboardInterrupt wherever the main thread happens to be,
@@ -69,7 +65,7 @@ class _Interrupts:
             signal.signal(signal.SIGINT, self._previous)
 
 
-def run_async[T](main_coro: Coroutine[Any, Any, T], interrupts: _Interrupts | None = None) -> T:
+def run_async[T](main_coro: Coroutine[Any, Any, T], interrupts: Interrupts | None = None) -> T:
     """asyncio.run, where SIGTERM (POSIX) stops the program the way Ctrl+C does: the main
     task is cancelled, so `finally` blocks run, child process trees are killed and the
     session is recorded. MCP clients and process managers stop a server with SIGTERM;

@@ -267,6 +267,6 @@ def git_summary(workspace: Path) -> str:
     return f"Git: repository on branch {branch}, {state}"
 
 
-def _git_root(workspace: Path) -> Path | None:
+def find_git_root(workspace: Path) -> Path | None:
     root = _git(workspace, "rev-parse", "--show-toplevel")
     return Path(root).resolve() if root else None

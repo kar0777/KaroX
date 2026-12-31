@@ -7,8 +7,8 @@ from typing import TYPE_CHECKING, Any
 
 from karox6.desktop.uia_ids import HAS_INVOKE, HAS_SELECTION_ITEM, HAS_TOGGLE, NATIVE_HANDLE
 from karox6.tools.base import ToolContext, ToolResult, int_arg, split_keys
-from karox6.tools.desktop_act import _choose, _press_node, _set_value
-from karox6.tools.desktop_view import DesktopError, Target, _has_area, _nodes_at, _scroll_nodes
+from karox6.tools.desktop_act import choose, press_node, set_value
+from karox6.tools.desktop_view import DesktopError, Target, has_area, nodes_at, scroll_nodes
 
 if TYPE_CHECKING:
     from karox6.tools.desktop import DesktopTool
@@ -53,10 +53,10 @@ class Actions:
             if (
                 button == "left"
                 and not double
-                and await desktop._on(_press_node, desktop._auto, node)
+                and await desktop._on(press_node, desktop._auto, node)
             ):
                 return ToolResult(await desktop.reader.show(target, f"Clicked {args['ref']}."))
-            if not _has_area(node):
+            if not has_area(node):
                 raise DesktopError("that control has no place on the screen to click")
             x, y = node.center
             what = str(args["ref"])
@@ -72,7 +72,7 @@ class Actions:
                 raise DesktopError("that point is outside the window")
             what = f"({args['x']}, {args['y']})"
             await desktop.reader.read(target)  # what is there now, not at the last look
-            hits = _nodes_at(target.nodes, x, y)  # a label and its button
+            hits = nodes_at(target.nodes, x, y)  # a label and its button
             for hit in hits:
                 if blocked := await desktop.consent.payment(hit.name, ctx, target.title):
                     return blocked
@@ -84,7 +84,7 @@ class Actions:
                 control is not None
                 and button == "left"
                 and not double
-                and await desktop._on(_press_node, desktop._auto, control)
+                and await desktop._on(press_node, desktop._auto, control)
             ):
                 return ToolResult(await desktop.reader.show(target, f"Clicked {what}."))
         try:
@@ -105,12 +105,12 @@ class Actions:
         if enter and (blocked := await desktop.consent.key(target, node, ctx)):
             return blocked
         said = f"Typed {len(text)} characters"
-        replaced = node is not None and await desktop._on(_set_value, desktop._auto, node, text)
+        replaced = node is not None and await desktop._on(set_value, desktop._auto, node, text)
         handle = 0
         if node is not None:
             handle = await self._own(target, node.prop(NATIVE_HANDLE))
         if not replaced:
-            if node is not None and not handle and _has_area(node):
+            if node is not None and not handle and has_area(node):
                 if blocked := await desktop.consent.payment(node.name, ctx, target.title):
                     return blocked  # the click below would press it
                 # A control without its own window: a click there gives it the keyboard
@@ -121,7 +121,7 @@ class Actions:
         else:
             said = f"Set the text of {args['ref']}"
         if args.get("submit"):
-            if not handle and node is not None and _has_area(node):
+            if not handle and node is not None and has_area(node):
                 # The text was set without focusing the control: Enter must reach it,
                 # not whatever had the keyboard before.
                 handle = await desktop._on(win.click, target.hwnd, *node.center)
@@ -165,7 +165,7 @@ class Actions:
             raise DesktopError("select needs ref= (the list or combo box) and text= (the option)")
         if blocked := await desktop.consent.payment(wanted, ctx, target.title):
             return blocked
-        chosen = await desktop._on(_choose, desktop._auto, node, wanted)
+        chosen = await desktop._on(choose, desktop._auto, node, wanted)
         if chosen is None:
             raise DesktopError(f"no option matching {wanted!r} in {args['ref']}")
         return ToolResult(await desktop.reader.show(target, f'Chose "{chosen}".'))
@@ -178,9 +178,9 @@ class Actions:
         pages = max(1, min(int_arg(args, "amount", 1), 20))
         node = self._node(target, args)
         nodes = target.nodes or []
-        if not await desktop._on(_scroll_nodes, desktop._auto, node, nodes, direction, pages):
+        if not await desktop._on(scroll_nodes, desktop._auto, node, nodes, direction, pages):
             area = node or (nodes[0] if nodes else None)
-            if area is None or not _has_area(area):
+            if area is None or not has_area(area):
                 raise DesktopError("nothing to scroll: look at the window first")
             clicks = 3 * pages * (1 if direction == "up" else -1)
             if direction in ("left", "right"):

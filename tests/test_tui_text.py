@@ -14,13 +14,13 @@ from karox6 import splash
 from karox6.core.digest import error_detail, explain_error
 from karox6.tui_status import StatusSnapshot, status_bar_fragments
 from karox6.tui_text import (
-    _ANSI,
+    ANSI,
     Palette,
-    _box,
-    _glyphs,
     banner_text,
+    boxed,
     cell_width,
     clip_cells,
+    glyph_set,
     narrow,
     open_fence,
 )
@@ -48,7 +48,7 @@ def test_an_answer_ending_inside_a_code_block_is_open(text, cut):
     assert open_fence(text) is cut
 
 
-GLYPH = _glyphs("utf-8")
+GLYPH = glyph_set("utf-8")
 
 
 def snapshot(**changes):
@@ -153,7 +153,7 @@ def test_status_bar_gauge_update_and_roles():
     assert ("warning", "▰▰▰▰") in half  # 70 %: four of five, in the warning colour
     full = status_bar_fragments(snapshot(context_pct=97), GLYPH, 100)
     assert ("error", "▰▰▰▰▰") in full
-    plain = _glyphs("ascii")
+    plain = glyph_set("ascii")
     assert "ctx ##--- 40%" in "".join(
         t for _, t in status_bar_fragments(snapshot(context_pct=40), plain, 100)
     )
@@ -186,14 +186,14 @@ def test_the_welcome_card_never_wraps_on_a_narrow_terminal():
             glyph=GLYPH,
             max_width=width,
         )
-        lines = [_ANSI.sub("", line) for line in card.rstrip("\n").split("\n")]
+        lines = [ANSI.sub("", line) for line in card.rstrip("\n").split("\n")]
         assert max(cell_width(line) for line in lines) <= width
         box = lines[:-1]
         assert len({cell_width(line) for line in box}) == 1  # the box stays a box
         assert box[0].startswith("╭")
         assert box[-1].startswith("╰")
     # without a limit nothing is cut
-    assert "v" * 300 in _box("T", [("k", "v" * 300)], True)
+    assert "v" * 300 in boxed("T", [("k", "v" * 300)], True)
 
 
 def frame_args(**changes):

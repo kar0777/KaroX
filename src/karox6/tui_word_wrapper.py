@@ -5,17 +5,17 @@ from __future__ import annotations
 import copy
 
 from karox6.tui_pieces import (
-    _TOKEN,
+    TOKEN,
+    Piece,
     Run,
-    _fit_width,
-    _marker_only,
-    _Piece,
-    _pieces_text,
-    _pieces_width,
-    _split_pieces,
-    _split_pieces_chars,
     continuation_fits,
     extend,
+    fit_width,
+    is_marker_only,
+    pieces_text,
+    pieces_width,
+    split_pieces,
+    split_pieces_chars,
 )
 from karox6.tui_text import cell_width, narrow
 
@@ -48,9 +48,9 @@ class WordWrapper:
         self.joins: list[str] = [""]  # whitespace elided before each visual row
         self.col = 0  # cells used on the last row, including a virtual indent
         self.row_has_text = False
-        self.pending: list[_Piece] = []  # whitespace waiting to hear if the next word fits
+        self.pending: list[Piece] = []  # whitespace waiting to hear if the next word fits
         self.pending_width = 0
-        self.word: list[_Piece] = []  # the current, possibly incomplete word
+        self.word: list[Piece] = []  # the current, possibly incomplete word
         self.word_width = 0
         self._leading = True  # only whitespace has been seen on this logical line
         self._split_row = False  # the current row is a fragment of a hard-split word
@@ -59,10 +59,10 @@ class WordWrapper:
         """Append newly arrived text. Runs must be append-only for one logical line."""
         for style, text in runs:
             one_cell = narrow(text)
-            for match in _TOKEN.finditer(text):
+            for match in TOKEN.finditer(text):
                 chunk = match.group(0)
                 width = len(chunk) if one_cell else cell_width(chunk)
-                piece = _Piece(style, chunk, width)
+                piece = Piece(style, chunk, width)
                 if chunk[0].isspace():
                     self._flush_word()
                     if self._leading:
@@ -100,7 +100,7 @@ class WordWrapper:
         Cells beyond the row width are invisible anyway; adding another visual row only
         for spaces would make the transcript look as though the answer had blank lines.
         """
-        fitting = _fit_width(self.pending, self.width - self.col)
+        fitting = fit_width(self.pending, self.width - self.col)
         self._emit(fitting, text=False)
         self.pending = []
         self.pending_width = 0
@@ -114,7 +114,7 @@ class WordWrapper:
         self.word = []
         self.word_width = 0
 
-    def _place_word(self, pieces: list[_Piece], width: int) -> None:
+    def _place_word(self, pieces: list[Piece], width: int) -> None:
         fresh_capacity = max(self.width - self.indent_width, 1)
         if self.col + self.pending_width + width <= self.width:
             self._emit(self.pending, text=False)
@@ -122,7 +122,7 @@ class WordWrapper:
         elif width <= fresh_capacity:
             # A word that fits on a fresh line moves there whole; the whitespace that
             # separated it is the line break and is not drawn at the start of the row.
-            self._new_row(_pieces_text(self.pending))
+            self._new_row(pieces_text(self.pending))
             self._emit(pieces, text=True)
         else:
             # Only now may a word be cut. Starting it on a fresh row gives its pieces
@@ -130,12 +130,12 @@ class WordWrapper:
             # except a bare list/quote marker, which must not become an orphan.
             marker = self._row_is_marker_only()
             if self.row_has_text and not marker:
-                self._new_row(_pieces_text(self.pending))
+                self._new_row(pieces_text(self.pending))
             elif self.col + self.pending_width <= self.width:
                 self._emit(self.pending, text=False)
             else:
                 # Even beside a marker, do not paint whitespace beyond the row width.
-                self._new_row(_pieces_text(self.pending))
+                self._new_row(pieces_text(self.pending))
             self._emit_long(pieces)
         self.pending = []
         self.pending_width = 0
@@ -143,11 +143,11 @@ class WordWrapper:
     def _row_is_marker_only(self) -> bool:
         if self._split_row:
             return False
-        return _marker_only("".join(part for _style, part in self.rows[-1]))
+        return is_marker_only("".join(part for _style, part in self.rows[-1]))
 
-    def _emit_long(self, pieces: list[_Piece]) -> None:
+    def _emit_long(self, pieces: list[Piece]) -> None:
         remaining = list(pieces)
-        remaining_width = _pieces_width(remaining)
+        remaining_width = pieces_width(remaining)
         while remaining and remaining_width > self.width - self.col:
             room = self.width - self.col
             if room <= 0:
@@ -155,7 +155,7 @@ class WordWrapper:
                     continue
                 self._new_row()
                 continue
-            piece, tail = _split_pieces(remaining, room, prefer_break=True)
+            piece, tail = split_pieces(remaining, room, prefer_break=True)
             if not piece:
                 if self._clear_prefix_for_room():
                     continue
@@ -163,9 +163,9 @@ class WordWrapper:
                     self._new_row()
                     continue
                 # A character wider than even a full row is kept whole rather than dropped.
-                piece, tail = _split_pieces_chars(remaining, 1)
+                piece, tail = split_pieces_chars(remaining, 1)
             remaining = tail
-            piece_width = _pieces_width(piece)
+            piece_width = pieces_width(piece)
             self._emit(piece, text=True)
             self._split_row = True
             remaining_width -= piece_width
@@ -187,7 +187,7 @@ class WordWrapper:
             self.indent_runs = []
         return True
 
-    def _emit(self, pieces: list[_Piece], *, text: bool) -> None:
+    def _emit(self, pieces: list[Piece], *, text: bool) -> None:
         if not pieces:
             return
         row = self.rows[-1]
@@ -222,8 +222,8 @@ class WordWrapper:
         self.row_has_text = False
         self._split_row = False
 
-    def _leading_space(self, piece: _Piece) -> None:
+    def _leading_space(self, piece: Piece) -> None:
         # Leading whitespace is the line's indentation, not a separator. Extra cells
         # beyond the width are invisible anyway, so dropping them is safer than a row
         # that can never fit a word.
-        self._emit(_fit_width([piece], self.width - self.col), text=False)
+        self._emit(fit_width([piece], self.width - self.col), text=False)

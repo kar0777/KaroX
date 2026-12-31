@@ -9,10 +9,10 @@ import tempfile
 from pathlib import Path
 
 from karox6.tools.png import ScreenError, png_size
-from karox6.tools.shot import PNG_LIMIT, Shot, _smaller, fits
+from karox6.tools.shot import PNG_LIMIT, Shot, fits, smaller
 
 
-def _posix_capture(query: str | None, max_width: int) -> Shot:
+def posix_capture(query: str | None, max_width: int) -> Shot:
     if query is not None:
         raise ScreenError(
             f"capturing one window by title is not supported on this platform ({sys.platform}); "
@@ -43,7 +43,7 @@ def _posix_capture(query: str | None, max_width: int) -> Shot:
             if width <= target:
                 if fits(png, width):
                     break
-                target = _smaller(width, len(png))
+                target = smaller(width, len(png))
             out = Path(tmp) / f"small{attempt}.png"
             _resize(path, out, target)
             png = out.read_bytes()

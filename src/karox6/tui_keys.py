@@ -13,7 +13,7 @@ from prompt_toolkit.keys import Keys
 
 from karox6.chat_input import PromptInterrupt
 from karox6.tui_picker import ROWS as PICK_ROWS
-from karox6.tui_text import _plain_text
+from karox6.tui_text import plain_text
 
 if TYPE_CHECKING:
     from karox6.tui_app import FullScreenTui
@@ -120,7 +120,7 @@ class KeyMap:
             text = ui._answer_buffer.text
             ui._answer_buffer.reset()
             ui._transcript.scroll.to_bottom()
-            ui.write(f"  {_plain_text(ui.dialogs.question_prompt)}{_plain_text(text)}\n")
+            ui.write(f"  {plain_text(ui.dialogs.question_prompt)}{plain_text(text)}\n")
             if ui.dialogs.question is not None and not ui.dialogs.question.done():
                 ui.dialogs.question.set_result(text)
 

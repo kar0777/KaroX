@@ -33,11 +33,11 @@ from karox6.providers.openai_chat import to_wire
 from karox6.providers.openai_responses import OpenAIResponsesProvider
 from karox6.tools.png import encode_png
 from karox6.tui import ChatApp
-from karox6.tui_text import Palette, _glyphs
+from karox6.tui_text import Palette, glyph_set
 
 needs_git = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
 PLAIN = Palette(False)
-GLYPH = _glyphs("utf-8")
+GLYPH = glyph_set("utf-8")
 
 
 class Term:
@@ -230,9 +230,11 @@ def test_fork_continues_in_a_copy_and_leaves_the_original(tmp_path):
 
 
 def test_cli_flags_continue_and_fork():
-    args = cli_args._parser({}).parse_args(["chat", "--model", "m", "--continue"])
+    args = cli_args.build_parser({}).parse_args(["chat", "--model", "m", "--continue"])
     assert args.resume == "last"
-    args = cli_args._parser({}).parse_args(["chat", "--model", "m", "--fork", "last", "--no-undo"])
+    args = cli_args.build_parser({}).parse_args(
+        ["chat", "--model", "m", "--fork", "last", "--no-undo"]
+    )
     assert (args.fork, args.resume, args.no_undo) == ("last", None, True)
 
 

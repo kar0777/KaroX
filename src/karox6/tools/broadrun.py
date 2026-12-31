@@ -21,8 +21,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from karox6.tools.broad_parse import _READERS, Broad, cut, parse
-from karox6.tools.broad_words import _REPORT_FLAGS, _VALUES
+from karox6.tools.broad_parse import READERS, Broad, cut, parse
+from karox6.tools.broad_words import REPORT_FLAGS, VALUES
 
 if TYPE_CHECKING:
     from karox6.tools.base import ToolContext
@@ -37,9 +37,9 @@ _NOTHING_RAN = "[not run, nothing of this command]"
 _TEST_PATH = re.compile(
     r"(?:^|/)(?:tests?|testing)/|(?:^|/)(?:test_[^/]*|[^/]*_test|conftest)\.py$"
 )
-_READERS |= {"wc", "diff", "comm", "cut", "tr"}
-_REPORT_FLAGS |= {"--showlocals", "--disable-warnings", "--continue-on-collection-errors"}
-_VALUES |= {"--timeout", "--import-mode", "--rootdir", "--confcutdir", "--dist"}
+READERS |= {"wc", "diff", "comm", "cut", "tr"}
+REPORT_FLAGS |= {"--showlocals", "--disable-warnings", "--continue-on-collection-errors"}
+VALUES |= {"--timeout", "--import-mode", "--rootdir", "--confcutdir", "--dist"}
 
 
 @dataclass(slots=True)

@@ -122,13 +122,13 @@ def test_at_file_mention_completion(tmp_path, monkeypatch):
     (ws / "__pycache__" / "junk.pyc").write_bytes(b"x")
 
     scans = []
-    original_list_files = globs._list_files
+    original_list_files = globs.list_files
 
     def list_files(root):
         scans.append(root)
         return original_list_files(root)
 
-    monkeypatch.setattr(globs, "_list_files", list_files)
+    monkeypatch.setattr(globs, "list_files", list_files)
     completer = build_completer(workspace=ws)
     assert _complete(completer, "/he")[0].text == "/help"
     assert scans == []

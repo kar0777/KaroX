@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from karox6.core.digest import clip
-from karox6.tui_text import _plain_text
+from karox6.tui_text import plain_text
 
 if TYPE_CHECKING:
     from karox6.core.checkpoint import Checkpoints
@@ -157,13 +157,13 @@ class TurnHistory:
             return "no files to change"
         parts = []
         if changed:
-            shown = ", ".join(_plain_text(p) for p in changed[:6])
+            shown = ", ".join(plain_text(p) for p in changed[:6])
             more = f" and {len(changed) - 6} more" if len(changed) > 6 else ""
             verb = "restored" if back else "re-applied"
             plural = "s" if len(changed) != 1 else ""
             parts.append(f"{verb} {len(changed)} file{plural}: {shown}{more}")
         if skipped:
-            shown = ", ".join(_plain_text(p) for p in skipped[:6])
+            shown = ", ".join(plain_text(p) for p in skipped[:6])
             parts.append(f"left alone (changed since): {shown}")
         return "; ".join(parts)
 
@@ -175,7 +175,7 @@ class TurnHistory:
         record = self._turns.pop()
         files = await self._move_files(record, back=True)
         dropped = self._rewind_to(record)
-        title = clip(_plain_text(record.prompt), 70)
+        title = clip(plain_text(record.prompt), 70)
         chat.write(f"undid: {chat.paint('bold', title)}\n")
         chat.write(chat.paint("dim", f"  {files}") + "\n")
         if dropped is None:
@@ -208,6 +208,6 @@ class TurnHistory:
                 "redo", "[The user put that turn back: the files hold its changes again.]"
             )
         self._turns.append(record)
-        title = clip(_plain_text(record.prompt), 70)
+        title = clip(plain_text(record.prompt), 70)
         chat.write(f"redid: {chat.paint('bold', title)}\n")
         chat.write(chat.paint("dim", f"  {files}") + "\n")

@@ -26,7 +26,7 @@ def home(tmp_path, monkeypatch):
 
 def parse(argv):
     settings = load_settings(requested_profile(argv))
-    return cli_args._parser(settings).parse_args(argv)
+    return cli_args.build_parser(settings).parse_args(argv)
 
 
 def test_defaults_from_file(home):

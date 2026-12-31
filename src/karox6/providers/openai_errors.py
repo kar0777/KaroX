@@ -3,14 +3,10 @@
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from karox6.providers.base import ErrorCode, ProviderError
 from karox6.providers.retry import retry_after_seconds
-
-if TYPE_CHECKING:
-    pass
-
 
 _TOO_LONG = (  # overflow in the words of one provider each; clear in any answer
     "prompt is too long",  # Anthropic: prompt is too long: N tokens > M maximum
@@ -70,16 +66,16 @@ _QUOTA_HINTS = (
 QUOTA_SHORT_WAIT_S = 120.0
 
 
-def _body_error(err: Any) -> ProviderError:
+def body_error(err: Any) -> ProviderError:
     """An error sent where the reply should be."""
     message = err.get("message") if isinstance(err, dict) else str(err)
     code = err.get("code") if isinstance(err, dict) else None
     kind = err.get("type") if isinstance(err, dict) else None
     labels = [str(x) for x in (code, kind) if x is not None and not str(x).isdigit()]
-    return _http_error(_sse_error_status(code, kind), ": ".join([*labels, str(message)]), {})
+    return http_error(sse_error_status(code, kind), ": ".join([*labels, str(message)]), {})
 
 
-def _sse_error_status(code: Any, kind: Any) -> int:
+def sse_error_status(code: Any, kind: Any) -> int:
     """HTTP-like status for an error sent inside the stream; its code is often a string
     ("rate_limit_exceeded", "context_length_exceeded") rather than a number."""
     if str(code).isdigit() and 400 <= int(str(code)) < 600:
@@ -94,7 +90,7 @@ def _sse_error_status(code: Any, kind: Any) -> int:
     return 500
 
 
-def _http_error(status: int, text: str, headers: Any) -> ProviderError:
+def http_error(status: int, text: str, headers: Any) -> ProviderError:
     snippet = " ".join(text.split())[:500]
     retry_after = retry_after_seconds(headers, text)
     code: ErrorCode

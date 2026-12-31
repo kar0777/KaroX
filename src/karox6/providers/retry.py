@@ -8,7 +8,7 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from karox6.providers.base import (
     DeltaCallback,
@@ -18,10 +18,6 @@ from karox6.providers.base import (
     ProviderError,
     RetryCallback,
 )
-
-if TYPE_CHECKING:
-    pass
-
 
 RETRYABLE: frozenset[str] = frozenset(
     {"rate_limit", "server", "timeout", "transport", "empty_response"}

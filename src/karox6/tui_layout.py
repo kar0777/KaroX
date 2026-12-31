@@ -24,7 +24,7 @@ from karox6.tui_status import (
     key_hints,
     status_bar_fragments,
 )
-from karox6.tui_text import _plain_text, cell_width, clip_cells
+from karox6.tui_text import cell_width, clip_cells, plain_text
 from karox6.tui_theme import Theme
 from karox6.tui_transcript import TranscriptWindow
 
@@ -45,7 +45,7 @@ _MENUS = {
 }
 
 
-def _build_style(color: bool, theme: Theme | None = None) -> Style:
+def build_style(color: bool, theme: Theme | None = None) -> Style:
     if not color:
         return Style.from_dict(
             {
@@ -284,7 +284,7 @@ class ScreenLayout:
             left = [("", " "), ("accent", spinner), ("", " ")]
             tail = [("muted", f"  {elapsed:.1f}s{dot}"), ("muted+bold", "esc"), ("muted", " stop")]
             room = self.width() - 6 - sum(cell_width(t) for _, t in tail) - 24
-            left += [("", clip_cells(_plain_text(phase), max(room, 10))), *tail]
+            left += [("", clip_cells(plain_text(phase), max(room, 10))), *tail]
         right: list[tuple[str, str]] = []
         jobs = ui._chat_app.work.jobs() if ui._chat_app is not None else []
         if jobs:
@@ -296,7 +296,7 @@ class ScreenLayout:
             job = [
                 ("accent", spin[int(elapsed * 10) % len(spin)]),
                 ("", " "),
-                ("", clip_cells(_plain_text(what), max(room, 12))),
+                ("", clip_cells(plain_text(what), max(room, 12))),
                 ("muted", f"{more}  {elapsed:.0f}s"),
             ]
             if ui._turn_active:

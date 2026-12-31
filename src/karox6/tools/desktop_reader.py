@@ -11,8 +11,8 @@ from karox6.tools.desktop_view import (
     SUSPENDED,
     DesktopError,
     Target,
-    _clip,
-    _render,
+    clip,
+    render,
     stuck,
 )
 from karox6.tools.web_view import changed_lines
@@ -40,7 +40,7 @@ class Reader:
         except uia.UIAError as exc:
             raise DesktopError(str(exc)) from exc
         target.title = root.name or target.title
-        lines = _render(root, target, full=full)
+        lines = render(root, target, full=full)
         if target.app.lower() == "applicationframehost.exe" and len(target.nodes) <= FRAME_ONLY:
             target.frame_since = target.frame_since or time.monotonic()
             if not stuck(target):
@@ -101,9 +101,9 @@ class Reader:
         changed = changed_lines(before, lines) if before and not whole else None
         cap = FULL_CHARS if full else LOOK_CHARS
         if changed is None or len("\n".join(changed)) > DIFF_SHARE * len("\n".join(lines)):
-            parts.append(_clip(lines, cap) if lines else "(the window shows no controls)")
+            parts.append(clip(lines, cap) if lines else "(the window shows no controls)")
         elif changed:
-            parts.append(_clip(changed, cap))
+            parts.append(clip(changed, cap))
         else:
             parts.append("No change in the window.")
         if stuck(target) and lines and lines[-1] not in parts[-1]:

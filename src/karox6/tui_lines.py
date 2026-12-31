@@ -10,15 +10,15 @@ from prompt_toolkit.formatted_text import StyleAndTextTuples
 
 from karox6.tui_runs import (
     Run,
-    _continuation_for,
-    _expand_tabs,
-    _parse_lines,
-    _runs,
-    _runs_style_key,
-    _slice_runs,
-    _StyleKey,
-    _wrap_complete_detailed,
-    _WrapResult,
+    StyleKey,
+    WrapResult,
+    continuation_for,
+    expand_tabs,
+    parse_lines,
+    runs_style_key,
+    slice_runs,
+    text_runs,
+    wrap_complete_detailed,
 )
 from karox6.tui_text import cell_width
 from karox6.tui_word_wrapper import WordWrapper
@@ -57,7 +57,7 @@ class WrappedText:
         self.joins: list[str] = [""]  # whitespace elided before each row of one line
         self.offsets: list[int] = []  # the first row of each logical line
         self._wrapped: list[list[StyleAndTextTuples]] = []  # the rows of each logical line
-        self._line_cache: list[dict[int, _WrapResult]] = [{}]
+        self._line_cache: list[dict[int, WrapResult]] = [{}]
         self._dirty_from = 0
         # The open line's incremental word wrapper: (logical line index, runs fed, state).
         self._open_wrap: tuple[int, int, WordWrapper] | None = None
@@ -66,7 +66,7 @@ class WrappedText:
         self.live_rows: list[StyleAndTextTuples] = []
         self.live_joins: list[str] = []
         # The live line's append-only wrapper: (width, text fed, style key, state).
-        self._live_wrap: tuple[int, str, _StyleKey, WordWrapper] | None = None
+        self._live_wrap: tuple[int, str, StyleKey, WordWrapper] | None = None
 
     @property
     def total(self) -> int:
@@ -76,14 +76,14 @@ class WrappedText:
 
     def set_live(self, text: str) -> None:
         """Show ``text`` (one line, may hold colours) after the last line until replaced."""
-        self._live = _runs(text.replace("\n", " ")) if text else []
+        self._live = text_runs(text.replace("\n", " ")) if text else []
         if not text:
             self._live_wrap = None
 
     def append(self, text: str) -> None:
         text = text.replace("\r\n", "\n").replace("\r", "")
         self._dirty_from = min(self._dirty_from, len(self.lines) - 1)
-        for style, chunk in _runs(text):
+        for style, chunk in text_runs(text):
             for n, raw in enumerate(chunk.split("\n")):
                 if n:
                     self.lines.append([])
@@ -91,7 +91,7 @@ class WrappedText:
                     self._chars = 0
                 if raw:
                     self._line_cache[-1].clear()
-                    part = _expand_tabs(raw, self._chars) if "\t" in raw else raw
+                    part = expand_tabs(raw, self._chars) if "\t" in raw else raw
                     self.lines[-1].append((style, part))
                     self._chars += cell_width(part)
         if len(self.lines) > MAX_LOGICAL_LINES:
@@ -127,7 +127,7 @@ class WrappedText:
         shift = 0
         for block in self._blocks:
             block.start += shift
-            shown = _parse_lines(block.full if self.expanded else block.folded)
+            shown = parse_lines(block.full if self.expanded else block.folded)
             self.lines[block.start : block.start + block.count] = shown
             shift += len(shown) - block.count
             block.count = len(shown)
@@ -191,7 +191,7 @@ class WrappedText:
             self.rows.extend(wrapped)
             self.joins.extend(joins)
 
-    def _wrap_complete_cached(self, index: int, width: int) -> _WrapResult:
+    def _wrap_complete_cached(self, index: int, width: int) -> WrapResult:
         """The immutable logical line's wrap at ``width``, kept for later resizes."""
         cache = self._line_cache[index]
         found = cache.get(width)
@@ -200,13 +200,13 @@ class WrappedText:
             return found
         if len(cache) >= 2:
             cache.pop(next(iter(cache)))  # keep memory bounded, not the width in use
-        result = _wrap_complete_detailed(self.lines[index], width)
+        result = wrap_complete_detailed(self.lines[index], width)
         cache[width] = result
         return result
 
-    def _wrap_open_line(self, index: int, line: list[Run], width: int) -> _WrapResult:
+    def _wrap_open_line(self, index: int, line: list[Run], width: int) -> WrapResult:
         """Word-wrap the growing last logical line, feeding its wrapper only new runs."""
-        indent, indent_runs = _continuation_for(line, width)
+        indent, indent_runs = continuation_for(line, width)
         state: WordWrapper | None = None
         fed = 0
         if self._open_wrap is not None:
@@ -238,13 +238,13 @@ class WrappedText:
         self.joins[start + common : start + len(old)] = joins[common:]
         self._wrapped[index] = wrapped
 
-    def _wrap_live(self, width: int) -> _WrapResult:
+    def _wrap_live(self, width: int) -> WrapResult:
         """The streaming preview, fed only the suffix since the previous frame."""
         plain = "".join(text for _style, text in self._live)
         if not plain:
             self._live_wrap = None
             return [], []
-        indent, indent_runs = _continuation_for(self._live, width)
+        indent, indent_runs = continuation_for(self._live, width)
         state: WordWrapper | None = None
         if self._live_wrap is not None:
             old_width, fed_text, fed_key, old_state = self._live_wrap
@@ -252,13 +252,13 @@ class WrappedText:
                 old_width == width
                 and old_state.indent_text == indent
                 and plain.startswith(fed_text)
-                and _runs_style_key(self._live, len(fed_text)) == fed_key
+                and runs_style_key(self._live, len(fed_text)) == fed_key
             ):
                 state = old_state
-                state.feed(_slice_runs(self._live, len(fed_text), len(plain)))
+                state.feed(slice_runs(self._live, len(fed_text), len(plain)))
         if state is None:
             state = WordWrapper(width, indent, indent_runs)
             state.feed(self._live)
         rows, joins = state.snapshot_detailed()
-        self._live_wrap = (width, plain, _runs_style_key(self._live, len(plain)), state)
+        self._live_wrap = (width, plain, runs_style_key(self._live, len(plain)), state)
         return cast(list[StyleAndTextTuples], rows), joins

@@ -37,10 +37,10 @@ from pathlib import Path
 from typing import Any
 
 from karox6 import update_version
-from karox6.tui_text import _plain_text
-from karox6.update_install import _build_wheel, _check_wheel, _cleanup_old_launchers, _install
-from karox6.update_process import UpdateError, _git, _git_ok, _no_secrets, _remove_tree, _run, arm
-from karox6.update_version import _VERSION_LINE, Installed, newer
+from karox6.tui_text import plain_text
+from karox6.update_install import build_wheel, check_wheel, cleanup_old_launchers, install_package
+from karox6.update_process import UpdateError, arm, git, git_ok, no_secrets, remove_tree, run
+from karox6.update_version import VERSION_LINE, Installed, newer
 
 DEFAULT_REPO = "https://github.com/kar0777/KaroX.git"
 DEFAULT_BRANCH = "karox6/main"
@@ -60,7 +60,7 @@ class Source:
     def shown(self) -> str:
         """The repository without a name and password in its address: what is printed and
         kept in files."""
-        return _no_secrets(self.repo)
+        return no_secrets(self.repo)
 
     @classmethod
     def from_settings(
@@ -120,7 +120,7 @@ def run_update(
     try:
         out(f"fetching {source.branch} from {source.shown} ...")
         repo = temp / "repo"
-        _git(
+        git(
             temp,
             "clone",
             "--quiet",
@@ -133,14 +133,14 @@ def run_update(
             what=f"cannot fetch {source.branch} from {source.shown}",
             timeout=600,
         )
-        head = _git(repo, "rev-parse", "HEAD").strip()
+        head = git(repo, "rev-parse", "HEAD").strip()
         version = _read_version(repo / "src" / "karox6" / "__init__.py")
         status = _compare(repo, old, version, head)
         changes = _changes(repo, old, head) if status != "older" else []
         result = Result(status, old, version, head, changes)
         if check_only or (status in ("current", "older") and not force):
             return result
-        _cleanup_old_launchers(python)
+        cleanup_old_launchers(python)
         (repo / "src" / "karox6" / "_build.py").write_text(
             '"""Written by `karox update`: where this build came from."""\n\n'
             f"REPO = {source.shown!r}\nBRANCH = {source.branch!r}\nCOMMIT = {head!r}\n",
@@ -148,11 +148,11 @@ def run_update(
             newline="\n",
         )
         out(f"building KaroX {version} ({head[:7]}) ...")
-        wheel = _build_wheel(python, repo, temp / "dist")
+        wheel = build_wheel(python, repo, temp / "dist")
         out("checking the new build ...")
-        requires = _check_wheel(python, wheel, version, temp / "check")
+        requires = check_wheel(python, wheel, version, temp / "check")
         out("installing ...")
-        _install(python, wheel, requires)
+        install_package(python, wheel, requires)
         now = update_version.installed(python, ask=True)
         if now.version != version:
             raise UpdateError(
@@ -162,7 +162,7 @@ def run_update(
         result.status = "updated"
         return result
     finally:
-        _remove_tree(temp)
+        remove_tree(temp)
 
 
 def _compare(repo: Path, old: Installed, version: str, head: str) -> str:
@@ -174,17 +174,17 @@ def _compare(repo: Path, old: Installed, version: str, head: str) -> str:
         return "older"
     if not old.commit:
         return "current"  # same version, build unknown (installed some other way)
-    known = _git_ok(repo, "merge-base", "--is-ancestor", head, old.commit)
+    known = git_ok(repo, "merge-base", "--is-ancestor", head, old.commit)
     return "current" if known else "available"
 
 
 def _changes(repo: Path, old: Installed, head: str, limit: int = 30) -> list[str]:
     """Titles of the commits between the installed build and ``head``, newest first."""
     base = ""
-    if old.commit and _git_ok(repo, "cat-file", "-e", f"{old.commit}^{{commit}}"):
+    if old.commit and git_ok(repo, "cat-file", "-e", f"{old.commit}^{{commit}}"):
         base = old.commit
     elif old.version and old.version != "0":
-        found = _git(
+        found = git(
             repo,
             "log",
             "--format=%H",
@@ -196,7 +196,7 @@ def _changes(repo: Path, old: Installed, head: str, limit: int = 30) -> list[str
         ).split()
         base = found[-1] if found else ""  # the oldest: where that version was set
     span = f"{base}..{head}" if base else head
-    log = _git(repo, "log", "--no-merges", f"-{limit + 1}", "--format=%h %s", span, check=False)
+    log = git(repo, "log", "--no-merges", f"-{limit + 1}", "--format=%h %s", span, check=False)
     lines = [line for line in log.splitlines() if line.strip()]
     if len(lines) > limit:
         lines = [*lines[:limit], "..."]
@@ -205,7 +205,7 @@ def _changes(repo: Path, old: Installed, head: str, limit: int = 30) -> list[str
 
 def _read_version(init: Path) -> str:
     try:
-        match = _VERSION_LINE.search(init.read_text(encoding="utf-8"))
+        match = VERSION_LINE.search(init.read_text(encoding="utf-8"))
     except OSError as exc:
         raise UpdateError(f"the branch has no {init.name} of karox6 ({exc})") from exc
     if match is None:
@@ -265,7 +265,7 @@ def check_cached(
         with contextlib.suppress(OSError):
             home.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(state), encoding="utf-8")
-        _cleanup_old_launchers()
+        cleanup_old_launchers()
     version = str(state.get("version") or "")
     commit = str(state.get("commit") or "")
     if version and newer(version, mine.version):
@@ -288,7 +288,7 @@ def remote_head(source: Source, timeout: float = 8.0) -> tuple[str, str]:
     and the daily check silently reported nothing forever)."""
     commit = ""
     if shutil.which("git"):
-        proc = _run(
+        proc = run(
             ["git", "ls-remote", source.repo, f"refs/heads/{source.branch}"], timeout=timeout
         )
         if proc.returncode == 0 and proc.stdout.strip():
@@ -305,13 +305,13 @@ def remote_head(source: Source, timeout: float = 8.0) -> tuple[str, str]:
         )
         response = httpx.get(url, timeout=timeout, follow_redirects=True)
         if response.status_code == 200:
-            found = _VERSION_LINE.search(response.text)
+            found = VERSION_LINE.search(response.text)
             version = found.group(1) if found else ""
     if not version and shutil.which("git"):
         tmp = Path(tempfile.mkdtemp(prefix="karox6-head-"))
         try:
             clone = tmp / "r"
-            proc = _run(
+            proc = run(
                 [
                     "git",
                     "clone",
@@ -327,14 +327,14 @@ def remote_head(source: Source, timeout: float = 8.0) -> tuple[str, str]:
                 timeout=timeout,
             )
             if proc.returncode == 0:
-                head = _git(clone, "rev-parse", "HEAD", check=False).strip()
+                head = git(clone, "rev-parse", "HEAD", check=False).strip()
                 if head:
                     commit = head  # ls-remote's sha or the moved tip — the fetched one
-                show = _git(clone, "show", "HEAD:src/karox6/__init__.py", check=False)
-                found = _VERSION_LINE.search(show)
+                show = git(clone, "show", "HEAD:src/karox6/__init__.py", check=False)
+                found = VERSION_LINE.search(show)
                 version = found.group(1) if found else ""
         finally:
-            _remove_tree(tmp)
+            remove_tree(tmp)
     return version, commit
 
 
@@ -361,4 +361,4 @@ def describe(result: Result) -> list[str]:
             lines += [f"  {line}" for line in result.changes]
     # Versions and commit subjects are bytes the remote repo wrote — strip terminal
     # controls before they reach a tty (`karox update`, the chat's /update).
-    return [_plain_text(line) for line in lines]
+    return [plain_text(line) for line in lines]

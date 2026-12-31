@@ -34,15 +34,15 @@ from karox6.tui import ChatApp
 from karox6.tui_completion import CompletionBuffer
 from karox6.tui_copy import Copying
 from karox6.tui_dialogs import Dialogs
-from karox6.tui_draft import Draft, _command_output
+from karox6.tui_draft import Draft, command_output
 from karox6.tui_input import coalescing_input
 from karox6.tui_keys import KeyMap
-from karox6.tui_layout import ScreenLayout, _build_style
+from karox6.tui_layout import ScreenLayout, build_style
 from karox6.tui_notice import Notice
-from karox6.tui_text import _git_branch, _glyphs
+from karox6.tui_text import git_branch, glyph_set
 from karox6.tui_theme import Theme
 from karox6.tui_transcript import TranscriptControl
-from karox6.tui_turn_view import _FullScreenTurnView
+from karox6.tui_turn_view import FullScreenTurnView
 
 if TYPE_CHECKING:
     from karox6.splash import Splash
@@ -84,10 +84,10 @@ class FullScreenTui:
         self._workspace = (workspace or Path.cwd()).resolve()
         self._color = color
         self._theme = theme if theme is not None else Theme("ansi", 4 if color else 0)
-        self._glyph = _glyphs(encoding or getattr(sys.stdout, "encoding", None), legacy_glyphs)
+        self._glyph = glyph_set(encoding or getattr(sys.stdout, "encoding", None), legacy_glyphs)
         self._fallback_model = model
         self._fallback_approval = approval_mode
-        self._fallback_branch = _git_branch(self._workspace)
+        self._fallback_branch = git_branch(self._workspace)
         self._chat_app: ChatApp | None = None
 
         self._mode: str = "prompt"  # "prompt" | "running" | "question" | "secret" | "pick"
@@ -140,7 +140,7 @@ class FullScreenTui:
         depth = {0: ColorDepth.DEPTH_1_BIT, 4: ColorDepth.DEPTH_4_BIT, 8: ColorDepth.DEPTH_8_BIT}
         self._app: Application[None] = Application(
             layout=Layout(self.layout.build(), focused_element=self.layout.input_window),
-            style=_build_style(color, self._theme),
+            style=build_style(color, self._theme),
             color_depth=depth.get(self._theme.depth, ColorDepth.DEPTH_24_BIT)
             if color
             else ColorDepth.DEPTH_1_BIT,
@@ -233,7 +233,7 @@ class FullScreenTui:
             self._app.invalidate()
 
     def write(self, text: str) -> None:
-        held = _command_output.get()
+        held = command_output.get()
         if held is not None:
             held.append(text)
             return
@@ -242,9 +242,9 @@ class FullScreenTui:
 
     def turn_display(
         self, write: Callable[[str], None], status: Callable[[], str], interrupt: Callable[[], None]
-    ) -> _FullScreenTurnView:
+    ) -> FullScreenTurnView:
         del write
-        return _FullScreenTurnView(self, status, interrupt)
+        return FullScreenTurnView(self, status, interrupt)
 
     # -- lifecycle & guaranteed terminal restore ---------------------------------------
 

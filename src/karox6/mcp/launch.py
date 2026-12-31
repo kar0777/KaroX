@@ -43,7 +43,7 @@ def expand_vars(value: str) -> str:
     return _VAR_RX.sub(one, value)
 
 
-def _words(spec: dict[str, Any]) -> list[str]:
+def expand_words(spec: dict[str, Any]) -> list[str]:
     """The command of a server with its arguments. Some configs write it as one list, or the
     arguments as one line."""
     head, args = spec.get("command") or [], spec.get("args") or []
@@ -60,7 +60,9 @@ def server_url(spec: dict[str, Any]) -> str:
     return expand_vars(str(spec.get("url") or ""))
 
 
-async def _open(spec: dict[str, Any], home: Path | None = None) -> StdioConnection | HttpConnection:
+async def open_connection(
+    spec: dict[str, Any], home: Path | None = None
+) -> StdioConnection | HttpConnection:
     kind = str(spec.get("type") or spec.get("transport") or "").lower()
     if kind == "sse":
         raise McpClientError(
@@ -82,7 +84,7 @@ async def _open(spec: dict[str, Any], home: Path | None = None) -> StdioConnecti
 
             auth = SignedIn(home, url)
         return HttpConnection(url, headers, call_timeout=call_timeout(spec), auth=auth)
-    if words := _words(spec):
+    if words := expand_words(spec):
         env = {str(k): expand_vars(str(v)) for k, v in (spec.get("env") or {}).items()}
         path = env.get("PATH") or env.get("Path")
         command = [_executable(words[0], path), *[expand_vars(word) for word in words[1:]]]
@@ -92,7 +94,7 @@ async def _open(spec: dict[str, Any], home: Path | None = None) -> StdioConnecti
     raise McpClientError("needs 'command' (stdio) or 'url' (HTTP)")
 
 
-async def _initialize(connection: Connection) -> dict[str, Any]:
+async def initialize(connection: Connection) -> dict[str, Any]:
     result = await connection.request(
         "initialize",
         {

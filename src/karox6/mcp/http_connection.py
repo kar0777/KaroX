@@ -15,9 +15,9 @@ from karox6.mcp.connection import (
     CALL_TIMEOUT_S,
     PROTOCOL_VERSION,
     McpClientError,
-    _answer_to,
-    _result,
+    answer_to,
     negotiated_version,
+    result_of,
 )
 from karox6.providers.base import sse_lines
 
@@ -116,7 +116,7 @@ class HttpConnection:
                     f"token in the environment variable bearer_token_env names. {text}"
                 )
             raise McpClientError(text)
-        result = _result(reply)
+        result = result_of(reply)
         if method == "initialize":
             self.session_id = response.headers.get("mcp-session-id") or None
             self.protocol_version = negotiated_version(result)
@@ -165,7 +165,7 @@ class HttpConnection:
     async def _answer(self, message: dict[str, Any]) -> None:
         with contextlib.suppress(Exception):
             async with asyncio.timeout(10):
-                await self.client.post(self.url, json=_answer_to(message), headers=self._headers())
+                await self.client.post(self.url, json=answer_to(message), headers=self._headers())
 
     def _later(self, work: Coroutine[Any, Any, None]) -> None:
         task = asyncio.get_running_loop().create_task(work)

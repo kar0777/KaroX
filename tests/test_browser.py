@@ -112,7 +112,7 @@ def test_a_browser_that_hangs_is_killed_with_its_children(monkeypatch, tmp_path)
     for limit in (2.0, 25.0):  # a busy computer may not start it within the first
         monkeypatch.setattr(browser_run, "TIME_LIMIT_S", limit)
         began = time.monotonic()
-        code, _ = asyncio.run(browser_run._run(_spawner(tmp_path, wait=True), tmp_path))
+        code, _ = asyncio.run(browser_run.run_browser(_spawner(tmp_path, wait=True), tmp_path))
         assert code is None
         assert time.monotonic() - began < limit + 28
         if (tmp_path / "child.pid").exists():
@@ -125,7 +125,7 @@ def test_a_browser_that_hangs_is_killed_with_its_children(monkeypatch, tmp_path)
 
 
 def test_a_child_that_outlives_the_browser_is_killed_too(tmp_path):
-    code, _ = asyncio.run(browser_run._run(_spawner(tmp_path, wait=False), tmp_path))
+    code, _ = asyncio.run(browser_run.run_browser(_spawner(tmp_path, wait=False), tmp_path))
     assert code == 0
     pid = _child_pid(tmp_path)
     deadline = time.monotonic() + 5

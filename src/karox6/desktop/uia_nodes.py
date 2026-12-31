@@ -156,7 +156,7 @@ def release(nodes: list[Node]) -> None:
         node.element.release()
 
 
-def _build(root: Com) -> Node:
+def build(root: Com) -> Node:
     top = _node(root)
     count = 1
     stack = [top]
@@ -219,10 +219,10 @@ def _children(element: Com) -> list[Com]:
         found = element.get(GET_CACHED_CHILDREN)
     except OSError:
         return []
-    return _array(found)
+    return array(found)
 
 
-def _array(found: Com | None) -> list[Com]:
+def array(found: Com | None) -> list[Com]:
     if found is None:
         return []
     try:
@@ -243,7 +243,7 @@ def _array(found: Com | None) -> list[Com]:
         found.release()
 
 
-def _hresult(exc: OSError) -> str:
+def hresult(exc: OSError) -> str:
     code = (exc.winerror or 0) & 0xFFFFFFFF
     known = {
         0x80040201: "the control is gone",

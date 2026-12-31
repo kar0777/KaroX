@@ -11,17 +11,14 @@ import contextlib
 import sys
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 from urllib.parse import urlsplit
 
 from karox6 import cli_output, cli_session, update_process
-from karox6.cli_args import _parser
-from karox6.cli_chat import _chat
+from karox6.cli_args import build_parser
+from karox6.cli_chat import chat
 from karox6.cli_interrupts import run_async
-from karox6.cli_mcp import _mcp
-
-if TYPE_CHECKING:
-    pass
+from karox6.cli_mcp import mcp
 
 EXIT_CODES = {"completed": 0, "error": 1, "limit": 3, "loop": 4, "cancelled": 130}
 
@@ -77,7 +74,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 2
         sys.stderr.write(f"karox: {exc}; going on without the config file\n")
         settings = {}
-    parser = _parser(settings)
+    parser = build_parser(settings)
     if not argv and sys.stdin.isatty() and sys.stdout.isatty():
         argv = ["chat"]
     args = parser.parse_args(argv)
@@ -86,9 +83,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "run":
         return _run(args, parser)
     if args.command == "chat":
-        return _chat(args, parser)
+        return chat(args, parser)
     if args.command == "mcp":
-        return _mcp(args, parser, argv)
+        return mcp(args, parser, argv)
     if args.command == "update":
         return _update(args, settings)
     if args.command == "uninstall":
@@ -140,12 +137,12 @@ def _plugin(args: argparse.Namespace) -> int:
 
 
 def _skills_list() -> int:
-    from karox6.core.prompt import _git_root
+    from karox6.core.prompt import find_git_root
     from karox6.settings import default_home
     from karox6.skills import discover
 
     workspace = Path.cwd()
-    found = discover(workspace, default_home(), git_root=_git_root(workspace), commands=True)
+    found = discover(workspace, default_home(), git_root=find_git_root(workspace), commands=True)
     if not found:
         print("No skills or slash commands found (see `karox --help` and docs/guide.md).")
     for s in found:
@@ -170,19 +167,19 @@ def _uninstall(args: argparse.Namespace) -> int:
 
 def _update(args: argparse.Namespace, settings: dict[str, Any]) -> int:
     from karox6 import update
-    from karox6.tui_text import _plain_text
+    from karox6.tui_text import plain_text
 
     source = update.Source.from_settings(settings, args.repo, args.branch)
 
     def out(line: str) -> None:
         # progress/subject lines carry bytes the remote repo wrote — never raw to a tty
-        sys.stdout.write(_plain_text(line) + "\n")
+        sys.stdout.write(plain_text(line) + "\n")
         sys.stdout.flush()
 
     try:
         result = update.run_update(source, out, force=args.force, check_only=args.check)
     except update_process.UpdateError as exc:
-        sys.stderr.write(f"karox: update failed: {_plain_text(str(exc))}\n")
+        sys.stderr.write(f"karox: update failed: {plain_text(str(exc))}\n")
         return 1
     for line in update.describe(result):
         out(line)
@@ -229,23 +226,23 @@ async def _run_async(args: argparse.Namespace, task: str) -> int:
     workspace = (args.cwd or Path.cwd()).expanduser().resolve()
     if not workspace.is_dir():
         raise ValueError(f"workspace {workspace} is not a directory")
-    config = cli_session._session_config(
+    config = cli_session.session_config(
         args, workspace, home, stream_deltas=args.stream or not args.json
     )
     # The key leaves the environment before any MCP server starts: they inherit it.
-    provider = cli_session._provider(args)
+    provider = cli_session.provider(args)
     mcp_handles: list[Any] = []
     status = "error"
     try:
-        mcp_tools, mcp_handles = await cli_session._mcp_tools(args, home)
-        approver = cli_output._approver(args.approve_dangerous, json_mode=args.json)
+        mcp_tools, mcp_handles = await cli_session.mcp_tools(args, home)
+        approver = cli_output.approver(args.approve_dangerous, json_mode=args.json)
         session_kwargs = (
             resume_kwargs(home, args.resume, workspace=workspace) if args.resume else {}
         )
         session = Session(
             config, provider, approver=approver, extra_tools=mcp_tools, **session_kwargs
         )
-        render = cli_output._JsonRenderer() if args.json else cli_output._TextRenderer()
+        render = cli_output.JsonRenderer() if args.json else cli_output.TextRenderer()
         async with contextlib.aclosing(session.run(task)) as events:
             async for event in events:
                 render(event)
@@ -253,11 +250,11 @@ async def _run_async(args: argparse.Namespace, task: str) -> int:
                     status = getattr(event, "status", "error")
     finally:
         await provider.aclose()
-        await cli_session._close_mcp(mcp_handles)
+        await cli_session.close_mcp(mcp_handles)
     return EXIT_CODES.get(status, 1)
 
 
-def _local_url(url: str | None) -> bool:
+def local_url(url: str | None) -> bool:
     """A model server on this machine (Ollama, LM Studio, ...) usually needs no key."""
     host = urlsplit(url or "").hostname or ""
     return host in ("localhost", "127.0.0.1", "::1")

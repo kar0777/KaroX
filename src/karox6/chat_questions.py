@@ -6,8 +6,8 @@ import asyncio
 import sys
 from typing import TYPE_CHECKING
 
-from karox6.chat_input import ReadLine, _plain_read
-from karox6.tui_text import _plain_text
+from karox6.chat_input import ReadLine, plain_read
+from karox6.tui_text import plain_text
 
 if TYPE_CHECKING:
     from karox6.tools.base import ApprovalRequest
@@ -48,24 +48,24 @@ class Questions:
         if chat.approval_mode == "allow":
             return True
         chat.view.end_stream()
-        if chat._read_answer is _plain_read and not sys.stdin.isatty():
+        if chat._read_answer is plain_read and not sys.stdin.isatty():
             # The next line of piped input is a message, not an answer to this.
             chat.write(
-                chat.paint("yellow", f"  refused: {_plain_text(request.summary)[:160]}")
+                chat.paint("yellow", f"  refused: {plain_text(request.summary)[:160]}")
                 + chat.paint("dim", " (nobody to ask; --approve-dangerous allow runs it)")
                 + "\n"
             )
             return False
         if chat.approval_mode == "deny":
             chat.write(
-                chat.paint("yellow", f"  refused: {_plain_text(request.summary)[:160]}")
+                chat.paint("yellow", f"  refused: {plain_text(request.summary)[:160]}")
                 + chat.paint("dim", " (/approve ask to be asked)")
                 + "\n"
             )
             return False
         chat.write(
-            chat.paint("yellow", f"! {_plain_text(request.reason)}")
-            + f"\n  rule: {_plain_text(request.rule)}\n  command: {_plain_text(request.summary)}\n"
+            chat.paint("yellow", f"! {plain_text(request.reason)}")
+            + f"\n  rule: {plain_text(request.rule)}\n  command: {plain_text(request.summary)}\n"
         )
         try:
             answer = (await self.read_answer("  Run it? [y/N/a = always] ")).strip().lower()

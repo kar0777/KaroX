@@ -6,7 +6,7 @@ import functools
 from typing import TYPE_CHECKING
 
 from karox6.chat_input import CLEAR_SCREEN
-from karox6.tui_text import _plain_text
+from karox6.tui_text import plain_text
 
 if TYPE_CHECKING:
     from karox6.tui import ChatApp
@@ -50,7 +50,7 @@ class Sessions:
             mark = "*" if session_id == chat.session.session_id else " "
             # A title is the start of a saved message: none of its control
             # sequences may reach the terminal.
-            chat.write(f"{mark} {session_id}  {chat.paint('dim', _plain_text(title))}\n")
+            chat.write(f"{mark} {session_id}  {chat.paint('dim', plain_text(title))}\n")
 
     def resume(self, arg: str) -> None:
         chat = self.chat
@@ -103,7 +103,7 @@ class Sessions:
         try:
             events = await chat.session.context.compact(emit=chat.view.show, keep=keep)
         except ProviderError as exc:
-            reason = _plain_text(str(exc))
+            reason = plain_text(str(exc))
             message = f"{chat.glyph['fail']} compaction failed: {reason}"
             chat.write(chat.paint("red", message) + "\n")
             return "error"

@@ -25,7 +25,7 @@ class Windows:
             from karox6.desktop import win
 
             found = []
-            for window in screen_windows._win_windows():
+            for window in screen_windows.win_windows():
                 if window.width < 40 or window.height < 20:
                     continue
                 pid, app = win.process_of(window.hwnd)
@@ -61,9 +61,7 @@ class Windows:
                     raise DesktopError(f"no window {query}: list them with action=windows")
             else:
                 try:
-                    window, _count = shot._find(
-                        await desktop._on(screen_windows._win_windows), query
-                    )
+                    window, _count = shot.find(await desktop._on(screen_windows.win_windows), query)
                 except png.ScreenError as exc:
                     raise DesktopError(str(exc)) from exc
                 hwnd = window.hwnd

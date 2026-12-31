@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from karox6.chat_features import find_images, picture_chip, store_image
-from karox6.tui_text import _plain_text
+from karox6.tui_text import plain_text
 
 if TYPE_CHECKING:
     from karox6.tui import ChatApp
@@ -39,7 +39,7 @@ class ImageQueue:
         pending, self._carried = [*self._carried, *pending], []
         found = find_images(text, chat.session.workspace, already=len(pending))
         for warning in found.warnings:
-            chat.write(chat.paint("yellow", f"  {_plain_text(warning)}") + "\n")
+            chat.write(chat.paint("yellow", f"  {plain_text(warning)}") + "\n")
         images: list[dict[str, str]] = []
         labels: list[str] = []
         for path in [*pending, *found.paths]:

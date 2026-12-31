@@ -11,7 +11,7 @@ from karox6.core.messages import Message, Usage
 from karox6.providers import base
 from karox6.providers.base import ModelRequest, ModelResponse, ProviderError
 from karox6.providers.openai_chat import OpenAIChatProvider
-from karox6.providers.openai_errors import _http_error
+from karox6.providers.openai_errors import http_error
 from karox6.providers.retry import RetryPolicy, complete_with_retry, retry_after_seconds
 
 
@@ -238,7 +238,7 @@ def test_an_empty_reply_is_asked_for_again_only_once(monkeypatch):
 )
 def test_a_daily_allowance_is_quota_not_a_rate_limit(body):
     # minutes of waiting cannot bring back a per-day allowance
-    assert _http_error(429, body, {}).code == "quota"
+    assert http_error(429, body, {}).code == "quota"
 
 
 def test_quota_wording_with_a_short_wait_is_a_rate_limit():
@@ -249,15 +249,15 @@ def test_quota_wording_with_a_short_wait_is_a_rate_limit():
         '23.5s.", "details": [{"@type": "type.googleapis.com/google.rpc.RetryInfo", '
         '"retryDelay": "23s"}]}}'
     )
-    error = _http_error(429, body, {})
+    error = http_error(429, body, {})
     assert error.code == "rate_limit"
     assert error.retry_after == pytest.approx(23.5)
     # the same words with no wait, or a long one, mean the allowance is gone
-    assert _http_error(429, "You exceeded your current quota, check billing", {}).code == "quota"
+    assert http_error(429, "You exceeded your current quota, check billing", {}).code == "quota"
     long_wait = {"retry-after": "7200"}
-    assert _http_error(429, "You exceeded your current quota", long_wait).code == "quota"
+    assert http_error(429, "You exceeded your current quota", long_wait).code == "quota"
     # a payment problem is never waited out
-    assert _http_error(402, "Insufficient balance. Please retry in 5s", {}).code == "quota"
+    assert http_error(402, "Insufficient balance. Please retry in 5s", {}).code == "quota"
 
 
 def test_minute_and_concurrency_limits_stay_rate_limits():
@@ -267,7 +267,7 @@ def test_minute_and_concurrency_limits_stay_rate_limits():
         '{"error": {"message": "This model is at concurrency capacity."}}',
         '{"error": {"message": "Rate limit reached for requests per minute"}}',
     ):
-        assert _http_error(429, body, {}).code == "rate_limit"
+        assert http_error(429, body, {}).code == "rate_limit"
 
 
 # -- a stream that goes silent -------------------------------------------------------

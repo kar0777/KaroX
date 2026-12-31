@@ -6,7 +6,7 @@ import subprocess
 import pytest
 
 from karox6.tools.globs import GlobTool, glob_regex
-from karox6.tools.ripgrep import _RG_LINES, ripgrep
+from karox6.tools.ripgrep import RG_LINES, ripgrep
 from karox6.tools.search import GrepTool
 
 
@@ -212,11 +212,11 @@ def test_literal_and_ignore_case_are_options_for_ripgrep(ctx, monkeypatch):
     seen = []
 
     async def rg(_rg, _root, pattern, _include, *flags):
-        seen.append((pattern, flags[: -len(_RG_LINES)]))
+        seen.append((pattern, flags[: -len(RG_LINES)]))
         return "", True
 
     monkeypatch.setattr("karox6.tools.search.ripgrep", lambda: "rg")
-    monkeypatch.setattr("karox6.tools.search._run_rg", rg)
+    monkeypatch.setattr("karox6.tools.search.run_rg", rg)
     call(GrepTool(), ctx, pattern="def foo", literal=True, ignore_case=True)
     call(GrepTool(), ctx, pattern="a b")
     assert seen == [("def foo", ("--fixed-strings", "--ignore-case")), ("a b", ())]

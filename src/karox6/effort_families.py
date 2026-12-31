@@ -46,7 +46,7 @@ class EffortFamily:
 
     def matches(self, model: str) -> bool:
         name = model.strip().lower()
-        name = name.removeprefix("openrouter/") if self.match_full else _base_name(name)
+        name = name.removeprefix("openrouter/") if self.match_full else base_name(name)
         return re.fullmatch(self.pattern, name) is not None
 
 
@@ -372,5 +372,5 @@ FAMILIES: tuple[EffortFamily, ...] = (
 )
 
 
-def _base_name(model: str) -> str:
+def base_name(model: str) -> str:
     return model.strip().lower().rsplit("/", 1)[-1].split(":", 1)[0]

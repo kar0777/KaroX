@@ -436,7 +436,7 @@ def test_the_server_checks_its_tunnel_in_the_background(
     monkeypatch.delenv("KAROX_MCP_TOKEN", raising=False)
     monkeypatch.delenv("KAROX_API_KEY", raising=False)
     flags = ["--direct", "--http", "127.0.0.1:0", "--tunnel", "tailscale", "--no-mcp"]
-    args = cli_args._parser().parse_args(
+    args = cli_args.build_parser().parse_args(
         ["mcp", *flags, "--home", str(tmp_path / "home"), "--root", str(tmp_path)]
     )
 

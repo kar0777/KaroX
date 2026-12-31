@@ -75,9 +75,9 @@ def grab_image(target: Path) -> Path:
         source = fake / "image.png"
         data = source.read_bytes() if source.is_file() else None
     elif sys.platform == "win32":
-        from karox6.clipboard_windows import _windows_png
+        from karox6.clipboard_windows import windows_png
 
-        data = _windows_png()
+        data = windows_png()
     elif sys.platform == "darwin":
         data = _mac_png(target)
     else:
@@ -102,9 +102,9 @@ def grab_text() -> str | None:
         except OSError:
             return None
     if sys.platform == "win32":
-        from karox6.clipboard_windows import _windows_text_get
+        from karox6.clipboard_windows import windows_text_get
 
-        return _windows_text_get()
+        return windows_text_get()
     if sys.platform == "darwin":
         if not shutil.which("pbpaste"):
             raise ClipboardError("reading the clipboard needs pbpaste")
@@ -146,9 +146,9 @@ def copy_text(text: str, *, emit_osc52: Callable[[str], None] | None = None) -> 
         (fake / "text").write_text(text, encoding="utf-8")
         return "fake"
     if sys.platform == "win32":
-        from karox6.clipboard_windows import _windows_text_set
+        from karox6.clipboard_windows import windows_text_set
 
-        _windows_text_set(text)
+        windows_text_set(text)
         return "win32"
     reasons: list[str] = []
     commands: list[tuple[str, list[str]]]

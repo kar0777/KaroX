@@ -14,7 +14,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 from urllib.parse import urlsplit
 
-from karox6.effort_families import FAMILIES, UNIVERSAL_EFFORTS, EffortFamily, _base_name
+from karox6.effort_families import FAMILIES, UNIVERSAL_EFFORTS, EffortFamily, base_name
 
 OFF_VALUES = frozenset({"off", "default", "none"})
 
@@ -83,7 +83,7 @@ def configured_efforts(
     """The user's rule for ``model`` (exact full/base name first, then fnmatch patterns)."""
     if not rules:
         return None
-    full, base = model.strip().lower(), _base_name(model)
+    full, base = model.strip().lower(), base_name(model)
     exact: dict[str, Sequence[str]] = {}
     patterns: list[tuple[str, Sequence[str]]] = []
     for key, value in rules.items():

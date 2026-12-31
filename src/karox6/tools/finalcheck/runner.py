@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from karox6.tools.base import ToolContext
-from karox6.tools.baseline import _inside
+from karox6.tools.baseline import inside
 from karox6.tools.finalcheck.outcome import Case, Outcome, read_cases, read_live
 from karox6.tools.finalcheck.targets import node_id, not_found
 from karox6.tools.memuse import available_mb, tree_rss_mb
@@ -184,7 +184,7 @@ class Runner:
         """JUnit names a case relative to pytest's rootdir, which a configuration file next
         to the ``targets`` may move: take the file that is one of the targets."""
         wanted = [Path(w.split("::", 1)[0]) for t in targets if (w := self.node(t))]
-        here = _inside(self.cwd, self.root) or Path()
+        here = inside(self.cwd, self.root) or Path()
         places = dict.fromkeys(p for one in (here, *wanted) for p in (one, *one.parents))
         dotted, name = case if case[0] else (case[1].replace("/", ".").removesuffix(".py"), "")
         parts = dotted.split(".")

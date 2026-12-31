@@ -524,8 +524,8 @@ def test_snapshot_can_be_disabled(tmp_path):
 def test_step_limits_by_command(tmp_path):
 
     def built(*argv):
-        args = cli_args._parser().parse_args([*argv, "--model", "m"])
-        return cli_session._session_config(args, tmp_path, tmp_path / "home", stream_deltas=False)
+        args = cli_args.build_parser().parse_args([*argv, "--model", "m"])
+        return cli_session.session_config(args, tmp_path, tmp_path / "home", stream_deltas=False)
 
     assert built("run", "t").max_steps is None
     assert built("mcp").max_steps is None

@@ -7,17 +7,14 @@ import contextlib
 import os
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 from urllib.parse import urlsplit
 
 from karox6 import cli_session
 from karox6.cli_interrupts import run_async
 
-if TYPE_CHECKING:
-    pass
 
-
-def _mcp(args: argparse.Namespace, parser: argparse.ArgumentParser, argv: list[str]) -> int:
+def mcp(args: argparse.Namespace, parser: argparse.ArgumentParser, argv: list[str]) -> int:
     from karox6.mcp.tunnel import TunnelError
 
     if not args.model and not args.direct:
@@ -96,10 +93,10 @@ async def _mcp_async(args: argparse.Namespace) -> None:
         )
         server = McpServer(direct=backend, redactor=redactor)
     else:
-        provider = cli_session._provider(args)
-        mcp_tools, mcp_handles = await cli_session._mcp_tools(args, home)
+        provider = cli_session.provider(args)
+        mcp_tools, mcp_handles = await cli_session.mcp_tools(args, home)
         backend = RunManager(
-            lambda ws: cli_session._session_config(args, ws, home, stream_deltas=False),
+            lambda ws: cli_session.session_config(args, ws, home, stream_deltas=False),
             lambda: provider,
             root=root,
             any_workspace=args.any_cwd,
@@ -173,7 +170,7 @@ async def _mcp_async(args: argparse.Namespace) -> None:
         await backend.shutdown()
         if provider is not None:
             await provider.aclose()
-        await cli_session._close_mcp(mcp_handles)
+        await cli_session.close_mcp(mcp_handles)
 
 
 async def _open_tunnel(port: int, host: str, *, public: bool) -> Any:

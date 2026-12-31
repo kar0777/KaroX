@@ -19,7 +19,7 @@ _STYLE = (
 Response = tuple[int, dict[str, str], bytes]
 
 
-def _page(status: int, title: str, text: str) -> Response:
+def page(status: int, title: str, text: str) -> Response:
     body = (
         f"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
         f"<title>KaroX</title><style>{_STYLE}</style><main><h1>{html.escape(title)}</h1>"
@@ -28,7 +28,7 @@ def _page(status: int, title: str, text: str) -> Response:
     return status, {"Content-Type": "text/html; charset=utf-8"}, body.encode()
 
 
-def _approval_page(request_id: str, client: str, error: str) -> Response:
+def approval_page(request_id: str, client: str, error: str) -> Response:
     err = f"<p class=err>{html.escape(error)}</p>" if error else ""
     body = (
         "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"

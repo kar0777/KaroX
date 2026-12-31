@@ -13,11 +13,11 @@ _MIXED_WORD = re.compile(r"[A-Za-z][\u0370-\uffff]|[\u0370-\uffff][A-Za-z]")
 READ_MAX_FILE_BYTES = 64 * 1024 * 1024  # larger files: grep or a shell slice
 
 
-def _is_binary(data: bytes) -> bool:
+def is_binary(data: bytes) -> bool:
     return b"\0" in data[:BINARY_PROBE] or data.startswith(b"%PDF-")
 
 
-def _utf16(data: bytes) -> str | None:
+def utf16(data: bytes) -> str | None:
     """The codec of a UTF-16 text with a byte order mark (Windows PowerShell's ``>``)."""
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
         codec = "utf-16-le" if data[0] == 0xFF else "utf-16-be"
@@ -29,7 +29,7 @@ def _utf16(data: bytes) -> str | None:
     return None
 
 
-def _code_page(data: bytes, pages: tuple[str, ...] | None = None) -> str | None:
+def code_page(data: bytes, pages: tuple[str, ...] | None = None) -> str | None:
     """The Windows code page of an old text file (a CSV of Excel, a PHP page); None for
     anything that is UTF-8 in part, does not read well or would not be written back the same."""
     if is_utf8(data) or any(not n.isascii() and is_utf8(n) for n in data.split(b"\n")):
@@ -46,7 +46,7 @@ def _code_page(data: bytes, pages: tuple[str, ...] | None = None) -> str | None:
     return page
 
 
-def _too_large(shown: str, size: int) -> ToolResult:
+def too_large(shown: str, size: int) -> ToolResult:
     return ToolResult(
         f"Error: {shown} is {size // (1024 * 1024)} MB, too large to "
         "read whole; use grep, or shell head/tail/sed -n on the part you need.",
@@ -54,12 +54,12 @@ def _too_large(shown: str, size: int) -> ToolResult:
     )
 
 
-def _shown_text(text: str) -> str:
+def shown_text(text: str) -> str:
     """Text safe to show and log: bytes kept by surrogateescape become U+FFFD."""
     return text.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 
 
-def _decode(data: bytes) -> str:
+def decode(data: bytes) -> str:
     if data.startswith(b"\xef\xbb\xbf"):
         data = data[3:]
     return data.decode("utf-8", errors="replace")

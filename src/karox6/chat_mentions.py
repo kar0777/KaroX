@@ -7,19 +7,14 @@ import re
 import stat
 from dataclasses import dataclass
 from pathlib import Path, PureWindowsPath
-from typing import TYPE_CHECKING
 
 from karox6.tools.jobs import incomplete_utf8_tail
-
-if TYPE_CHECKING:
-    pass
-
 
 MENTION_MAX_BYTES = 64 * 1024
 
 MENTION_TOTAL_BYTES = 128 * 1024
 
-_MENTION_RE = re.compile(r'(?:^|(?<=[\s(\[{]))@(?:"([^"]+)"|([^\s"]+))')
+MENTION_RE = re.compile(r'(?:^|(?<=[\s(\[{]))@(?:"([^"]+)"|([^\s"]+))')
 
 MENTION_PREFIX_RE = re.compile(r'(?:^|(?<=[\s(\[{]))@(?:"([^"]*)|([^\s"]*))$')
 
@@ -76,7 +71,7 @@ def expand_file_mentions(text: str, workspace: Path) -> MentionResult:
     warnings: list[str] = []
     remaining = MENTION_TOTAL_BYTES
 
-    for match in _MENTION_RE.finditer(text):
+    for match in MENTION_RE.finditer(text):
         quoted = match.group(1)
         raw = quoted if quoted is not None else match.group(2)
         resolved, warning = resolve_mention(raw, root, quoted=quoted is not None)

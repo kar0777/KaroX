@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     pass
 
 
-class _FullScreenTurnView:
+class FullScreenTurnView:
     """Lightweight TurnView binding ChatApp turns to the persistent FullScreenTui."""
 
     def __init__(
@@ -25,7 +25,7 @@ class _FullScreenTurnView:
         self._interrupt = interrupt
         self._ticker: asyncio.Task[None] | None = None
 
-    async def __aenter__(self) -> _FullScreenTurnView:
+    async def __aenter__(self) -> FullScreenTurnView:
         self._ui._begin_turn(self._status, self._interrupt)
         self._ticker = asyncio.create_task(self._tick())
         return self

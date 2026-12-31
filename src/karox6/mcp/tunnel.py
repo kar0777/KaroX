@@ -107,7 +107,7 @@ def open_tailscale(
             "https://tailscale.com/download, sign in, then start KaroX again"
         )
     code, out = run([exe, "status", "--json"], 20)
-    status = _json_object(out) if code == 0 else None
+    status = json_object(out) if code == 0 else None
     if status is None:
         raise TunnelError(
             "Tailscale does not answer: open the Tailscale app (or run `tailscale up`). "
@@ -254,7 +254,7 @@ def open_tailscale(
 def _serve_config(exe: str, run: Runner) -> dict[str, Any]:
     code, out = run([exe, "serve", "status", "--json"], 20)
     text = out.strip()
-    config = {} if code == 0 and text in ("", "null", "{}") else _json_object(text)
+    config = {} if code == 0 and text in ("", "null", "{}") else json_object(text)
     if code != 0 or config is None:
         raise TunnelError(
             "could not read the current Tailscale routes (`tailscale serve status --json`), "
@@ -371,7 +371,7 @@ def _section(config: dict[str, Any], name: str) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
-def _json_object(text: str) -> dict[str, Any] | None:
+def json_object(text: str) -> dict[str, Any] | None:
     try:
         value = json.loads(text)
     except ValueError:

@@ -39,7 +39,7 @@ MAX_LIVE_PICTURES = 8  # pictures resent with each request before the oldest are
 KEEP_PICTURES = 4  # how many stay after a trim
 
 
-def _without_images(messages: list[Message]) -> list[Message]:
+def without_images(messages: list[Message]) -> list[Message]:
     """Copies of ``messages`` with each picture replaced by a line of text: for a model
     that takes none (the stored conversation keeps them)."""
     out: list[Message] = []
@@ -65,7 +65,7 @@ def _bytes_of(paths: list[str]) -> int:
     return total
 
 
-def _tool_pictures(messages: list[Message]) -> list[Message]:
+def tool_pictures(messages: list[Message]) -> list[Message]:
     """Tool messages carry text only on the wire (most APIs take no pictures there): the
     pictures of a run of results follow it as one user message."""
     if not any(m.role == "tool" and m.images for m in messages):

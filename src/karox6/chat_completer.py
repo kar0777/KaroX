@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 from karox6.chat_commands import ARGUMENTS, BUILT_IN_NAMES, COMMAND_ALIASES, rank_commands
 from karox6.chat_mentions import MENTION_PREFIX_RE, format_bytes, resolve_mention
 from karox6.core.digest import clip
-from karox6.tui_text import _plain_text
+from karox6.tui_text import plain_text
 
 if TYPE_CHECKING:
     from prompt_toolkit.completion import Completer
@@ -29,10 +29,10 @@ class _WorkspaceFiles:
     def list(self) -> list[str]:
         now = time.monotonic()
         if now >= self._expires:
-            from karox6.tools.globs import _list_files
+            from karox6.tools.globs import list_files
 
             try:
-                self._files = sorted(_list_files(self.workspace))
+                self._files = sorted(list_files(self.workspace))
             except OSError:
                 self._files = []
             done = time.monotonic()  # a listing that takes long is kept longer
@@ -150,7 +150,7 @@ def build_completer(
                 from karox6.core.store import recent_sessions
 
                 for sid, title in recent_sessions(home, limit=15, workspace=ws):
-                    choices.append((sid, _plain_text(title) or "saved session"))
+                    choices.append((sid, plain_text(title) or "saved session"))
             for value, desc in choices:
                 if value.lower().startswith(low):
                     yield Completion(

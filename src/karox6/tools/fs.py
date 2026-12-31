@@ -18,11 +18,11 @@ from karox6.tools.atomic import write_atomic
 from karox6.tools.base import ToolContext, ToolResult
 from karox6.tools.text_files import (
     READ_MAX_FILE_BYTES,
-    _code_page,
-    _decode,
-    _is_binary,
-    _too_large,
-    _utf16,
+    code_page,
+    decode,
+    is_binary,
+    too_large,
+    utf16,
 )
 
 READ_LIMIT = 2000
@@ -30,7 +30,7 @@ READ_MAX_LINE = 2000
 READ_MAX_BYTES = 50 * 1024
 
 
-def _display(path: Path, ctx: ToolContext) -> str:
+def display(path: Path, ctx: ToolContext) -> str:
     try:
         return path.relative_to(ctx.workspace).as_posix()
     except ValueError:
@@ -118,7 +118,7 @@ def _read_file(
 ) -> tuple[ToolResult, int]:
     """One file's read result and the bytes of content it used."""
     path = ctx.resolve(raw)
-    shown = _display(path, ctx)
+    shown = display(path, ctx)
     if not path.exists():
         return ToolResult(f"Error: {shown} does not exist.", is_error=True), 0
     if path.is_dir():
@@ -130,12 +130,12 @@ def _read_file(
             # A FIFO without a writer or a device would block the whole session.
             return ToolResult(f"Error: {shown} is not a regular file.", is_error=True), 0
         if info.st_size > READ_MAX_FILE_BYTES:
-            return _too_large(shown, info.st_size), 0
+            return too_large(shown, info.st_size), 0
         data = path.read_bytes()
     except OSError as exc:
         return ToolResult(f"Error: cannot read {shown}: {exc}", is_error=True), 0
-    codec = _utf16(data)
-    if codec is None and _is_binary(data):
+    codec = utf16(data)
+    if codec is None and is_binary(data):
         kind = IMAGE_TYPES.get(path.suffix.lower())
         if kind is not None and len(data) <= IMAGE_MAX_BYTES:
             # A picture: shown to a model that takes pictures, right after this result.
@@ -145,8 +145,8 @@ def _read_file(
             ToolResult(f"Error: {shown} is a binary file ({len(data)} bytes).", is_error=True),
             0,
         )
-    page = None if codec else _code_page(data)
-    content = data[2:].decode(codec) if codec else data.decode(page) if page else _decode(data)
+    page = None if codec else code_page(data)
+    content = data[2:].decode(codec) if codec else data.decode(page) if page else decode(data)
     lines = content.replace("\r\n", "\n").split("\n")
     if lines and lines[-1] == "":
         lines.pop()
@@ -224,7 +224,7 @@ class WriteTool:
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         path = ctx.resolve(str(args.get("file_path") or args.get("path") or ""))
-        shown = _display(path, ctx)
+        shown = display(path, ctx)
         content = str(args["content"])
         if path.is_dir():
             return ToolResult(f"Error: {shown} is a directory.", is_error=True)
@@ -248,14 +248,14 @@ class WriteTool:
         lines = content.count("\n") + (0 if content.endswith("\n") or not content else 1)
         verb = "Updated" if existed else "Created"
         return ToolResult(
-            f"{verb} {shown} ({lines} lines).{_outside_note(ctx, path)}", meta={"path": str(path)}
+            f"{verb} {shown} ({lines} lines).{outside_note(ctx, path)}", meta={"path": str(path)}
         )
 
 
 def _as_before(content: str, old: bytes) -> bytes:
     """``content`` with the line endings and the byte order mark of the file it replaces:
     without its mark Windows PowerShell reads a script as being in the system's code page."""
-    codec = _utf16(old)
+    codec = utf16(old)
     was = old[2:].decode(codec) if codec else old.decode("latin-1")  # to count line endings
     crlfs, lfs = was.count("\r\n"), was.count("\n")
     if crlfs * 2 > lfs and "\r\n" not in content:
@@ -265,7 +265,7 @@ def _as_before(content: str, old: bytes) -> bytes:
     return content.encode(codec or "utf-8", "replace")
 
 
-def _outside_note(ctx: ToolContext, path: Path) -> str:
+def outside_note(ctx: ToolContext, path: Path) -> str:
     """A file outside the workspace: said once per result, so work on a scratch copy is
     not mistaken for a change to the project."""
     try:

@@ -4,15 +4,11 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from karox6.core.messages import Message, ToolCall, Usage
 from karox6.providers.base import Delta, DeltaCallback, ModelResponse, ProviderError
-from karox6.providers.openai_errors import _body_error
-
-if TYPE_CHECKING:
-    pass
-
+from karox6.providers.openai_errors import body_error
 
 _REASONING_FIELDS = ("reasoning_content", "reasoning", "reasoning_text")
 # Fields some servers add to a choice about how the reply ended: ReformBoss's own
@@ -67,7 +63,7 @@ def _plain_stop(notes: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-class _Accumulator:
+class Accumulator:
     def __init__(self) -> None:
         self.notes: dict[str, Any] = {}
         self.text: list[str] = []
@@ -93,7 +89,7 @@ class _Accumulator:
             return
         chunk = json.loads(data)
         if isinstance(chunk, dict) and chunk.get("error"):
-            raise _body_error(chunk["error"])
+            raise body_error(chunk["error"])
         self._chunk(chunk, on_delta)
 
     def _chunk(self, chunk: dict[str, Any], on_delta: DeltaCallback | None) -> None:
@@ -155,7 +151,7 @@ class _Accumulator:
 
     def feed_complete(self, payload: dict[str, Any]) -> None:
         if payload.get("error"):  # some gateways say 200 to it
-            raise _body_error(payload["error"])
+            raise body_error(payload["error"])
         self.model = payload.get("model")
         if payload.get("usage"):
             self._usage(payload["usage"])

@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from karox6.chat_jobs import Job
 from karox6.core import events as ev
 from karox6.core.digest import brief
-from karox6.tui_text import _plain_text
+from karox6.tui_text import plain_text
 
 if TYPE_CHECKING:
     from types import TracebackType
@@ -167,7 +167,7 @@ class Work:
         note = session.jobs.running_note() if session is not None else ""
         if note and note != self._said_running:
             chat.write(
-                chat.paint("dim", f"still running in the background: {_plain_text(note)}") + "\n"
+                chat.paint("dim", f"still running in the background: {plain_text(note)}") + "\n"
             )
         self._said_running = note
 
@@ -214,7 +214,7 @@ class Work:
                 except Exception as exc:  # said in the chat, never lost in a task
                     self.say(
                         self.chat.paint(
-                            "red", f"{self.chat.glyph['fail']} {label}: {_plain_text(str(exc))}"
+                            "red", f"{self.chat.glyph['fail']} {label}: {plain_text(str(exc))}"
                         )
                         + "\n"
                     )
@@ -229,10 +229,10 @@ class Work:
         phase = self.phase
         if self.active_tools:
             calls = list(self.active_tools.values())
-            names = (" ".join(_plain_text(call.name).split())[:80] for call in calls)
+            names = (" ".join(plain_text(call.name).split())[:80] for call in calls)
             phase = "Running " + ", ".join(dict.fromkeys(names))
             if len(calls) == 1:
-                target = _plain_text(brief(calls[0].arguments, 60))
+                target = plain_text(brief(calls[0].arguments, 60))
                 phase += f" {target}" if target else ""
         return phase, elapsed
 

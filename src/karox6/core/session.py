@@ -30,8 +30,8 @@ from karox6.core.pictures import Pictures
 from karox6.core.prompt import (
     BASE_PROMPT,
     FINAL_CHECK_PROMPT,
-    _git_root,
     build_system_prompt,
+    find_git_root,
     with_chat,
     without_moment,
 )
@@ -85,7 +85,7 @@ class Session:
             *(extra_tools or []),
         ]
         self.skills: list[Any] = []
-        self.git_root = _git_root(self.workspace)
+        self.git_root = find_git_root(self.workspace)
         self.hooks: Any = None  # karox6.hooks.Hooks when the user or a plugin has some
         self.hook_problems: list[str] = []
         if tools is None:

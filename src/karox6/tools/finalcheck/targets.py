@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from karox6.tools.base import ToolContext
-from karox6.tools.baseline import DROP_OPTIONS, TAKES_VALUE, _inside
+from karox6.tools.baseline import DROP_OPTIONS, TAKES_VALUE, inside
 
 _PYTHON = r"(?:[\w.:~+\\/-]*[\\/])?(?:python|pypy)[\w.]*"
 # only options may stand between `run` and the interpreter: `uv run rm x python` runs rm
@@ -59,7 +59,7 @@ def from_here(target: str, cwd: Path, ctx: ToolContext) -> str:
         return target
     path = ctx.resolve(file)
     homes = [ctx.workspace, cwd, *([ctx.original.root] if ctx.original is not None else [])]
-    if all(_inside(path, home) is None for home in homes):
+    if all(inside(path, home) is None for home in homes):
         return target
     try:
         return Path(os.path.relpath(path.resolve(), cwd.resolve())).as_posix() + sep + rest
@@ -90,7 +90,7 @@ def plain_options(options: list[str]) -> list[str]:
 def node_id(target: str, cwd: Path, root: Path) -> str:
     """A pytest target given in ``cwd`` as an id from ``root``; "" when it lies outside."""
     file, sep, rest = target.partition("::")
-    rel = _inside(cwd / file, root)
+    rel = inside(cwd / file, root)
     return "" if rel is None else rel.as_posix() + sep + rest
 
 

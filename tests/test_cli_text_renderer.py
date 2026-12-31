@@ -6,7 +6,7 @@ import io
 import sys
 from typing import Any
 
-from karox6.cli_output import _TextRenderer
+from karox6.cli_output import TextRenderer
 from karox6.core.events import AssistantMessage, TextDelta, ToolStarted
 
 
@@ -38,7 +38,7 @@ def test_tool_line_starts_on_its_own_line(monkeypatch: Any) -> None:
     pipe = _Pipe()
     monkeypatch.setattr(sys, "stdout", pipe.stream(buffered=True))
     monkeypatch.setattr(sys, "stderr", pipe.stream(buffered=False))
-    render = _TextRenderer()
+    render = TextRenderer()
     render(TextDelta(text="Clear bug."))
     render(AssistantMessage(step=1, text="Clear bug."))
     render(ToolStarted(call_id="1", name="edit", arguments='{"file_path": "calc.py"}'))

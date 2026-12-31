@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 
 from karox6.context.spill import limit_output
 from karox6.tools.base import ToolContext, ToolResult
-from karox6.tools.baseline import _git
+from karox6.tools.baseline import git
 from karox6.tools.finalcheck.outcome import Outcome
 
 TAIL_CHARS = 6000
@@ -60,7 +60,7 @@ class Report:
             self.tails.append(("pytest run", run.text))
 
     def changed_files(self, ctx: ToolContext) -> None:
-        done = _git(ctx.workspace, "status", "--short")
+        done = git(ctx.workspace, "status", "--short")
         if done is None or done.returncode != 0:
             return
         rows = done.stdout.decode("utf-8", "replace").rstrip().splitlines()

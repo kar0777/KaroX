@@ -496,15 +496,15 @@ def test_flags_defaults_and_cli_config_switchable(
     default_cfg = SessionConfig(model="m")
     assert default_cfg.progress_guard is True
 
-    args = cli_args._parser().parse_args(["run", "--model", "m", "task"])
-    cfg = cli_session._session_config(args, tmp_path, tmp_path / "home", stream_deltas=False)
+    args = cli_args.build_parser().parse_args(["run", "--model", "m", "task"])
+    cfg = cli_session.session_config(args, tmp_path, tmp_path / "home", stream_deltas=False)
     assert cfg.progress_guard is True
 
     # a CLI flag turns it off
-    args_toggled = cli_args._parser().parse_args(
+    args_toggled = cli_args.build_parser().parse_args(
         ["run", "--model", "m", "--no-progress-guard", "task"]
     )
-    cfg_toggled = cli_session._session_config(
+    cfg_toggled = cli_session.session_config(
         args_toggled, tmp_path, tmp_path / "home", stream_deltas=False
     )
     assert cfg_toggled.progress_guard is False
@@ -515,9 +515,9 @@ def test_flags_defaults_and_cli_config_switchable(
     )
     settings = load_settings()
     assert settings == {"progress_guard": False}
-    args_cfg = cli_args._parser(settings).parse_args(["run", "--model", "m", "task"])
+    args_cfg = cli_args.build_parser(settings).parse_args(["run", "--model", "m", "task"])
     assert args_cfg.progress_guard is False
-    args_override = cli_args._parser(settings).parse_args(
+    args_override = cli_args.build_parser(settings).parse_args(
         ["run", "--model", "m", "--progress-guard", "task"]
     )
     assert args_override.progress_guard is True

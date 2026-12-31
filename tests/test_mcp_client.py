@@ -659,7 +659,7 @@ def test_closing_does_not_wait_for_a_server_that_hangs(monkeypatch):
     ],
 )
 def test_the_ways_configs_write_a_command(spec):
-    assert launch._words(spec) == ["tool", "-y", "a b", "C:/x"]
+    assert launch.expand_words(spec) == ["tool", "-y", "a b", "C:/x"]
     assert client.describe_server(spec) == ("stdio", "tool -y a b C:/x")
 
 

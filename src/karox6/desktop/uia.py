@@ -38,7 +38,7 @@ from karox6.desktop.uia_ids import (
     TREE_SCOPE_SUBTREE,
     VALUE,
 )
-from karox6.desktop.uia_nodes import PROPERTIES, Node, _array, _build, _hresult, release
+from karox6.desktop.uia_nodes import PROPERTIES, Node, array, build, hresult, release
 
 if sys.platform != "win32":  # pragma: no cover - imported only on Windows
     raise ImportError("UI Automation is Windows-only")  # (mypy elsewhere skips the rest)
@@ -90,7 +90,7 @@ class Automation:
             try:
                 auto = com.create(CLSID_CUIAUTOMATION8, IID_IUIAUTOMATION2)
             except OSError as exc:
-                raise UIAError(f"UI Automation is unavailable ({_hresult(exc)})") from exc
+                raise UIAError(f"UI Automation is unavailable ({hresult(exc)})") from exc
             try:
                 # Pattern calls must not bring the target to the front: without this
                 # switch there is no desktop tool rather than one that steals focus.
@@ -99,7 +99,7 @@ class Automation:
                 auto.call(SET_TRANSACTION_TIMEOUT, UIA_TIMEOUT_MS, types=(ctypes.c_uint,))
             except OSError as exc:
                 auto.release()
-                raise UIAError(f"UI Automation cannot be set up ({_hresult(exc)})") from exc
+                raise UIAError(f"UI Automation cannot be set up ({hresult(exc)})") from exc
             self._auto = auto
         if self._request is None:
             request = self._auto.get(CREATE_CACHE_REQUEST)
@@ -125,10 +125,10 @@ class Automation:
                 types=(ctypes.c_void_p, ctypes.c_void_p),
             )
         except OSError as exc:
-            raise UIAError(f"the window did not answer UI Automation ({_hresult(exc)})") from exc
+            raise UIAError(f"the window did not answer UI Automation ({hresult(exc)})") from exc
         if root is None:
             raise UIAError("the window has no UI Automation element")
-        top = _build(root)
+        top = build(root)
         self._texts(top)
         return top
 
@@ -157,7 +157,7 @@ class Automation:
         parts: list[str] = []
         ranges: list[Com] = []
         try:
-            ranges = _array(pattern.get(GET_VISIBLE_RANGES))
+            ranges = array(pattern.get(GET_VISIBLE_RANGES))
             for text_range in ranges:
                 out = ctypes.c_void_p()
                 text_range.call(
@@ -181,10 +181,10 @@ class Automation:
         try:
             fresh = node.element.get(BUILD_UPDATED_CACHE, request.ptr)
         except OSError as exc:
-            raise UIAError(f"could not read the control ({_hresult(exc)})") from exc
+            raise UIAError(f"could not read the control ({hresult(exc)})") from exc
         if fresh is None:
             raise UIAError("the control is gone")
-        return _build(fresh)
+        return build(fresh)
 
     def pattern(self, node: Node, name: str) -> Com | None:
         pattern_id, iid = PATTERNS[name]
@@ -209,7 +209,7 @@ class Automation:
         try:
             pattern.call(method, *args, types=types)
         except OSError as exc:
-            raise UIAError(f"the control refused it ({_hresult(exc)})") from exc
+            raise UIAError(f"the control refused it ({hresult(exc)})") from exc
         finally:
             pattern.release()
         return True

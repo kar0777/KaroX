@@ -7,7 +7,7 @@ import contextlib
 import re
 from pathlib import Path
 
-from karox6.tools.baseline import Baseline, _git
+from karox6.tools.baseline import Baseline, git
 from karox6.tools.files import without_heavy
 
 
@@ -16,7 +16,7 @@ def has_pytest(workspace: Path) -> bool:
     marks = ("pyproject.toml", "setup.py", "setup.cfg", "pytest.ini", "tox.ini", "conftest.py")
     if any((workspace / name).is_file() for name in marks):
         return True
-    done = _git(workspace, "ls-files", "--", "*test_*.py", "*_test.py", "*conftest.py", timeout=5)
+    done = git(workspace, "ls-files", "--", "*test_*.py", "*_test.py", "*conftest.py", timeout=5)
     return done is not None and done.returncode == 0 and bool(done.stdout)
 
 
@@ -27,7 +27,7 @@ def changed_paths(base: Baseline) -> list[str]:
         ("diff", "--name-only", "-z", base.rev),
         ("ls-files", "-z", "-o", "--exclude-standard", *without_heavy(base.root)),
     ):
-        done = _git(base.root, *args)
+        done = git(base.root, *args)
         if done is not None and done.returncode == 0:
             out += [raw.decode("utf-8", "replace") for raw in done.stdout.split(b"\0") if raw]
     return [p for p in dict.fromkeys(out) if p not in base.untracked]
@@ -49,7 +49,7 @@ def changed_tests(base: Baseline, cases: list[str]) -> set[str]:
 
 
 def _both_versions(base: Baseline, path: str) -> tuple[_Source, _Source] | None:
-    done = _git(base.root, "show", f"{base.rev}:{path}")
+    done = git(base.root, "show", f"{base.rev}:{path}")
     if done is not None and done.returncode == 0:
         with contextlib.suppress(OSError, SyntaxError, ValueError):
             now = (base.root / path).read_bytes()

@@ -57,10 +57,10 @@ def test_window_lookup_prefers_an_exact_title_then_the_topmost_match():
         return Window(1, title, 0, 0, 100, 100, False)
 
     windows = [win("Notes - Editor"), win("editor"), win("Other")]
-    assert shots._find(windows, "EDITOR") == (windows[1], 2)  # exact beats topmost
-    assert shots._find(windows, "notes") == (windows[0], 1)
+    assert shots.find(windows, "EDITOR") == (windows[1], 2)  # exact beats topmost
+    assert shots.find(windows, "notes") == (windows[0], 1)
     with pytest.raises(ScreenError, match=r"no visible window title contains 'zzz'.*\"Other\""):
-        shots._find(windows, "zzz")
+        shots.find(windows, "zzz")
 
 
 def fake_png(width, height=10):

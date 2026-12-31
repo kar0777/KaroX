@@ -708,8 +708,10 @@ def test_http_token_is_kept_across_restarts(tmp_path, monkeypatch):
     import stat
 
     monkeypatch.delenv("KAROX_MCP_TOKEN", raising=False)
-    args = cli_args._parser().parse_args(["mcp", "--model", "m", "--http", "0"])
-    renew = cli_args._parser().parse_args(["mcp", "--model", "m", "--http", "0", "--new-token"])
+    args = cli_args.build_parser().parse_args(["mcp", "--model", "m", "--http", "0"])
+    renew = cli_args.build_parser().parse_args(
+        ["mcp", "--model", "m", "--http", "0", "--new-token"]
+    )
     token, kept = cli_mcp._http_token(args, tmp_path)
     assert kept == tmp_path / "mcp" / "http-token"
     assert cli_mcp._http_token(args, tmp_path) == (token, kept)  # the next start: same URL
@@ -734,10 +736,10 @@ def test_cli_drops_api_key_from_environment(monkeypatch):
     import os
 
     monkeypatch.setenv("TEST_LLM_KEY", "test-secret-value")
-    args = cli_args._parser().parse_args(
+    args = cli_args.build_parser().parse_args(
         ["run", "--model", "m", "--api-key-env", "TEST_LLM_KEY", "--base-url", "http://x/v1", "t"]
     )
-    provider = cli_session._provider(args)
+    provider = cli_session.provider(args)
     assert "TEST_LLM_KEY" not in os.environ  # agent shell commands inherit os.environ
     asyncio.run(provider.aclose())
 

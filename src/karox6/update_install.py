@@ -11,14 +11,14 @@ import time
 import zipfile
 from pathlib import Path
 
-from karox6.update_process import UpdateError, _run, _same_python, _tail
-from karox6.update_version import _VERSION_LINE
+from karox6.update_process import UpdateError, run, same_python, tail
+from karox6.update_version import VERSION_LINE
 
 
 def _installer(python: str) -> tuple[list[str], list[str]]:
     """(build a wheel, install) commands for ``python``'s environment: its own pip, or uv
     for an environment made without pip (``uv tool install karox6``)."""
-    if _run([python, "-m", "pip", "--version"], timeout=60).returncode == 0:
+    if run([python, "-m", "pip", "--version"], timeout=60).returncode == 0:
         return (
             [python, "-m", "pip", "wheel", "--disable-pip-version-check", "--no-deps", "-w"],
             [python, "-m", "pip", "install", "--disable-pip-version-check"],
@@ -32,16 +32,16 @@ def _installer(python: str) -> tuple[list[str], list[str]]:
     )
 
 
-def _build_wheel(python: str, repo: Path, dist: Path) -> Path:
+def build_wheel(python: str, repo: Path, dist: Path) -> Path:
     build, _install_cmd = _installer(python)
-    proc = _run([*build, str(dist), str(repo)], timeout=900)
+    proc = run([*build, str(dist), str(repo)], timeout=900)
     wheels = sorted(dist.glob("karox6-*.whl"))
     if proc.returncode != 0 or not wheels:
-        raise UpdateError("building the wheel failed:\n" + _tail(proc))
+        raise UpdateError("building the wheel failed:\n" + tail(proc))
     return wheels[-1]
 
 
-def _check_wheel(python: str, wheel: Path, version: str, scratch: Path) -> list[str]:
+def check_wheel(python: str, wheel: Path, version: str, scratch: Path) -> list[str]:
     """The wheel holds the expected version and starts; returns its requirements."""
     try:
         with zipfile.ZipFile(wheel) as archive:
@@ -50,20 +50,20 @@ def _check_wheel(python: str, wheel: Path, version: str, scratch: Path) -> list[
             metadata = archive.read(meta_name).decode("utf-8")
     except (OSError, KeyError, StopIteration, zipfile.BadZipFile) as exc:
         raise UpdateError(f"the built wheel {wheel.name} is not usable: {exc}") from exc
-    match = _VERSION_LINE.search(init)
+    match = VERSION_LINE.search(init)
     if match is None or match.group(1) != version:
         raise UpdateError(f"the built wheel {wheel.name} does not hold KaroX {version}")
     _build, install = _installer(python)
-    proc = _run([*install, "--no-deps", "--target", str(scratch), str(wheel)], timeout=300)
+    proc = run([*install, "--no-deps", "--target", str(scratch), str(wheel)], timeout=300)
     if proc.returncode != 0:
-        raise UpdateError("unpacking the new build failed:\n" + _tail(proc))
+        raise UpdateError("unpacking the new build failed:\n" + tail(proc))
     probe = (
         "import sys; sys.path.insert(0, sys.argv[1]); import karox6.cli as c; "
         "raise SystemExit(c.main(['--version']))"
     )
-    proc = _run([python, "-I", "-c", probe, str(scratch)], timeout=120)
+    proc = run([python, "-I", "-c", probe, str(scratch)], timeout=120)
     if proc.returncode != 0 or version not in proc.stdout:
-        raise UpdateError("the new build does not start (`karox --version`):\n" + _tail(proc))
+        raise UpdateError("the new build does not start (`karox --version`):\n" + tail(proc))
     return [
         line.split(":", 1)[1].strip()
         for line in metadata.splitlines()
@@ -71,24 +71,24 @@ def _check_wheel(python: str, wheel: Path, version: str, scratch: Path) -> list[
     ]
 
 
-def _install(python: str, wheel: Path, requires: list[str]) -> None:
+def install_package(python: str, wheel: Path, requires: list[str]) -> None:
     _build, pip = _installer(python)
     if requires:
-        proc = _run([*pip, *requires], timeout=900)
+        proc = run([*pip, *requires], timeout=900)
         if proc.returncode != 0:
             raise UpdateError(
-                "installing the dependencies failed (KaroX itself was not changed):\n" + _tail(proc)
+                "installing the dependencies failed (KaroX itself was not changed):\n" + tail(proc)
             )
     moved = _move_launchers(python, wheel)
     try:
-        proc = _run([*pip, "--force-reinstall", "--no-deps", str(wheel)], timeout=900)
+        proc = run([*pip, "--force-reinstall", "--no-deps", str(wheel)], timeout=900)
     except BaseException:  # it took too long, or the user stopped it
         _restore_launchers(moved)
         raise
     if proc.returncode != 0:
         _restore_launchers(moved)
         raise UpdateError(
-            "installing the new build failed (the installed KaroX was kept):\n" + _tail(proc)
+            "installing the new build failed (the installed KaroX was kept):\n" + tail(proc)
         )
     for old in moved.values():
         with contextlib.suppress(OSError):
@@ -96,11 +96,11 @@ def _install(python: str, wheel: Path, requires: list[str]) -> None:
 
 
 def _scripts_dir(python: str) -> Path:
-    if _same_python(python):
+    if same_python(python):
         import sysconfig
 
         return Path(sysconfig.get_path("scripts"))
-    proc = _run([python, "-c", "import sysconfig; print(sysconfig.get_path('scripts'))"])
+    proc = run([python, "-c", "import sysconfig; print(sysconfig.get_path('scripts'))"])
     return Path(proc.stdout.strip())
 
 
@@ -149,7 +149,7 @@ def _restore_launchers(moved: dict[Path, Path]) -> None:
             old.rename(exe)
 
 
-def _cleanup_old_launchers(python: str | None = None) -> None:
+def cleanup_old_launchers(python: str | None = None) -> None:
     """Delete launchers an earlier update moved aside (those still running stay)."""
     if sys.platform != "win32":
         return

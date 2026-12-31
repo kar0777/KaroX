@@ -17,7 +17,7 @@ import karox6
 from karox6.desktop import uia_ids
 from karox6.tools.base import ApprovalRequest, ToolContext
 from karox6.tools.desktop import DesktopTool
-from karox6.tools.desktop_view import Target, _render, _text_lines
+from karox6.tools.desktop_view import Target, _text_lines, render
 from karox6.tools.files import FileTracker
 from karox6.tools.jobs import JobManager
 from karox6.tools.shell import detect_shell
@@ -70,7 +70,7 @@ def form():
 
 def test_a_window_reads_as_compact_lines_with_refs():
     target = Target(1, "Form", "app.exe", 1)
-    lines = _render(form(), target, full=False)
+    lines = render(form(), target, full=False)
     text = "\n".join(lines)
     assert text.splitlines()[0].startswith('[e1] textbox "Your name" = "Ann"')
     assert "Your name  [e1]" not in text  # the label is the field's name, not a line
@@ -82,7 +82,7 @@ def test_a_window_reads_as_compact_lines_with_refs():
     assert '"Later" disabled' in text
     assert "Gone" not in text  # off-screen
     assert "nothing yet" in text
-    again = _render(form(), target, full=False)  # new objects, same controls
+    again = render(form(), target, full=False)  # new objects, same controls
     assert again == lines  # refs stay the same between reads
 
 
@@ -94,7 +94,7 @@ def test_terminal_text_shows_its_last_lines():
     assert len(rows) == 80
     assert _text_lines("a  \n\n\n\nb\n\n", full=True) == ["a", "", "b"]
     target = Target(1, "Term", "wt.exe", 1)
-    lines = _render(
+    lines = render(
         node("window", "Term", node("text", "Terminal", text="$ ls\nfile")), target, full=False
     )
     assert lines == ['text "Terminal":', "  $ ls", "  file"]
@@ -395,7 +395,7 @@ def test_keys_and_positions_go_through_the_payment_check(tmp_path):
         shell=detect_shell(),
         approve=deny,
     )
-    from karox6.tools.desktop_view import _nodes_at
+    from karox6.tools.desktop_view import nodes_at
 
     tool = DesktopTool()
     shop = Target(5, "Shop", "shop.exe", 10)
@@ -406,11 +406,11 @@ def test_keys_and_positions_go_through_the_payment_check(tmp_path):
     window = node("window", "Shop", field, buy)
     window.rect = (0, 0, 800, 600)
     shop.nodes = [window, field, buy]
-    assert _nodes_at(shop.nodes, 150, 120) == [buy]
-    assert _nodes_at(shop.nodes, 10, 10) == [window]
+    assert nodes_at(shop.nodes, 150, 120) == [buy]
+    assert nodes_at(shop.nodes, 10, 10) == [window]
     price = node("text", "$25.00")  # a label inside the button: the button counts
     price.rect = (110, 110, 150, 130)
-    assert _nodes_at([window, buy, price], 120, 120) == [price, buy]
+    assert nodes_at([window, buy, price], 120, 120) == [price, buy]
 
     async def go() -> None:
         blocked = await tool.consent.key(shop, None, ctx)  # Enter may press the default button
@@ -561,7 +561,7 @@ def test_the_time_limit_is_for_the_window_not_for_the_users_answer(monkeypatch, 
 
 
 def test_a_click_in_a_row_hits_the_button_in_it():
-    from karox6.tools.desktop_view import _nodes_at
+    from karox6.tools.desktop_view import nodes_at
 
     row = node("listitem", "Report")
     row.props[30036] = True
@@ -570,7 +570,7 @@ def test_a_click_in_a_row_hits_the_button_in_it():
     delete.rect = (700, 5, 750, 35)
     label = node("text", "Delete")
     label.rect = (705, 10, 745, 30)
-    assert _nodes_at([row, delete, label], 720, 20) == [label, delete, row]
+    assert nodes_at([row, delete, label], 720, 20) == [label, delete, row]
 
 
 @windows_only

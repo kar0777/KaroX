@@ -36,7 +36,7 @@ class Shot:
     region: tuple[float, float, float, float] | None = None  # x, y, width, height, enlarged
 
 
-def _scale(region: tuple[float, float, float, float]) -> float:
+def scale(region: tuple[float, float, float, float]) -> float:
     return round(max(1.0, min(4.0, 1000 / max(region[2], region[3]))), 1)
 
 
@@ -47,7 +47,7 @@ async def _page_size(send: Callable[..., Awaitable[dict[str, Any]]]) -> tuple[in
     return 0, 0
 
 
-async def _capture(
+async def capture(
     folder: Path, url: str, shot: Shot, wait: int, taken: list[tuple[bytes, tuple[int, int]]]
 ) -> None:
     """Open ``url`` in a viewport of exactly the asked size, let it run
@@ -61,7 +61,7 @@ async def _capture(
     2.5 s, so animations stood still; the wait is real time now."""
     port_file = folder / "profile" / "DevToolsActivePort"
     lines: list[str] = []
-    while len(lines) < 2:  # ended by _run's time limit, or when the browser exits
+    while len(lines) < 2:  # ended by run_browser's time limit, or when the browser exits
         with contextlib.suppress(OSError):
             lines = port_file.read_text(encoding="utf-8").split()
         await asyncio.sleep(0.02)
@@ -113,7 +113,7 @@ async def _capture(
         if shot.region:
             names = ("x", "y", "width", "height")
             clip = dict(zip(names, shot.region, strict=True))
-            options["clip"] = {**clip, "scale": _scale(shot.region)}
+            options["clip"] = {**clip, "scale": scale(shot.region)}
             options["captureBeyondViewport"] = True
         picture = await send("Page.captureScreenshot", **options)
         taken.append((base64.b64decode(picture["data"]), size))
@@ -123,7 +123,7 @@ async def _capture(
         await cdp.close()
 
 
-async def _run(
+async def run_browser(
     argv: list[str], cwd: Path, drive: Callable[[], Awaitable[None]] | None = None
 ) -> tuple[int | None, str]:
     """Run the browser; (exit code or None after the time limit, the tail of its stderr).
@@ -246,7 +246,7 @@ class _Tail:
         return bytes(self.data[-STDERR_KEEP:]).decode("utf-8", "replace")
 
 
-def _remove(folder: Path) -> None:
+def remove(folder: Path) -> None:
     """Delete the throwaway profile; a browser process still closing may hold a file for
     a moment on Windows, for several seconds on a busy machine."""
     for attempt in range(10):

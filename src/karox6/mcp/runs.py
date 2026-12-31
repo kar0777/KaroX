@@ -23,7 +23,7 @@ from karox6.core.digest import event_line
 from karox6.core.events import Event
 from karox6.core.session import Session
 from karox6.core.store import resume_kwargs
-from karox6.mcp.run_record import PendingApproval, Run, _cap, _shrink, git_diff
+from karox6.mcp.run_record import PendingApproval, Run, capped, git_diff, shrink
 from karox6.providers.base import Provider
 from karox6.tools.base import ApprovalRequest, Tool
 
@@ -176,7 +176,7 @@ class RunManager:
         view[key] = []
         view.update(
             next=self._next(run),
-            final_text=_cap(run.final_text, FINAL_CAP) if not run.running else "",
+            final_text=capped(run.final_text, FINAL_CAP) if not run.running else "",
             reason=run.reason,
             usage=run.session.usage.to_dict(),
             cost_usd=round(run.session.cost_usd, 6),
@@ -281,7 +281,7 @@ class RunManager:
             # Runs live in memory only, so after a restart every old id lands here. Say so
             # plainly: a model told only "unknown run_id" tends to retry it or give up.
             raise RunError(
-                f"unknown run_id {_cap(run_id, 100)!r}: this KaroX server does not know it, "
+                f"unknown run_id {capped(run_id, 100)!r}: this KaroX server does not know it, "
                 "most likely because the server was restarted (runs are kept in memory "
                 "only). The run's work is still on disk in its workspace: start a new "
                 "karox_run there and check the changes with karox_diff on that run (or with "
@@ -342,7 +342,7 @@ class RunManager:
     def _record(self, run: Run, event: Event) -> None:
         if event.type in SKIPPED_EVENTS:
             return
-        data = {k: _shrink(v) for k, v in event.to_dict().items()}
+        data = {k: shrink(v) for k, v in event.to_dict().items()}
         data["i"] = self._next(run)
         line = event_line(event, run.calls)
         if line:

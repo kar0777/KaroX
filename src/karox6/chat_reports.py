@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from karox6.chat_features import last_code_block
-from karox6.tui_text import _k, _plain_text
+from karox6.tui_text import plain_text, thousands
 
 if TYPE_CHECKING:
     from karox6.tui import ChatApp
@@ -78,16 +78,16 @@ class Reports:
         except OSError as exc:
             chat.write(chat.paint("red", f"cannot write {target}: {exc}") + "\n")
             return
-        chat.write(f"exported to {_plain_text(str(target))}\n")
+        chat.write(f"exported to {plain_text(str(target))}\n")
 
     def _context(self, *, with_threshold: bool = False) -> str:
         chat = self.chat
         used = chat.session.context_tokens() if chat.session.messages else 0
         window = chat.config.effective_window(chat.session.window_hint())
         pct = min(round(used / window * 100), 100) if window else 0
-        base = f"{_k(used)} / {_k(window)} ({pct}%)"
+        base = f"{thousands(used)} / {thousands(window)} ({pct}%)"
         if with_threshold:
-            return f"{base}, compacts at {_k(chat.session.context.threshold())}"
+            return f"{base}, compacts at {thousands(chat.session.context.threshold())}"
         return base
 
     def status(self) -> None:

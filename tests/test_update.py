@@ -253,7 +253,7 @@ def test_update_replaces_a_running_launcher_on_windows(
     finally:
         running.kill()
         running.wait()
-    update_install._cleanup_old_launchers(python)  # a later start removes it
+    update_install.cleanup_old_launchers(python)  # a later start removes it
     assert not list(exe.parent.glob("karox.exe.*.old"))
 
 
@@ -450,7 +450,7 @@ def test_abort_kills_the_update_subprocess_and_unblocks_the_caller() -> None:
 
     def stuck() -> None:
         try:
-            update_process._run([sys.executable, "-c", "import time; time.sleep(60)"], timeout=120)
+            update_process.run([sys.executable, "-c", "import time; time.sleep(60)"], timeout=120)
         finally:
             done.set()
 
@@ -465,7 +465,7 @@ def test_abort_kills_the_update_subprocess_and_unblocks_the_caller() -> None:
         update_process.abort()
         assert done.wait(timeout=10)  # communicate() did not wait out the 120s timeout
         with pytest.raises(update_process.UpdateError, match="stopped"):
-            update_process._run([sys.executable, "-c", "pass"])
+            update_process.run([sys.executable, "-c", "pass"])
     finally:
         update_process._ABORT.clear()  # never poison the other tests
         thread.join(timeout=10)
@@ -485,7 +485,7 @@ def test_describe_and_tail_strip_terminal_controls() -> None:
     assert "\x1b" not in text
     assert "feat: red" in text
     proc = subprocess.CompletedProcess([], 1, "", "\x1b[2Jfatal: nope\x07")
-    tail = update_process._tail(proc)
+    tail = update_process.tail(proc)
     assert "\x1b" not in tail
     assert "\x07" not in tail
     assert "fatal: nope" in tail
@@ -585,9 +585,9 @@ def test_launchers_come_back_when_the_install_is_stopped(
     def slow(*_args: object, **_kwargs: object) -> None:
         raise update_process.UpdateError("took too long")
 
-    monkeypatch.setattr(update_install, "_run", slow)
+    monkeypatch.setattr(update_install, "run", slow)
     with pytest.raises(update_process.UpdateError):
-        update_install._install("python", tmp_path / "x.whl", [])
+        update_install.install_package("python", tmp_path / "x.whl", [])
     assert exe.read_bytes() == b"good"
 
 
@@ -598,7 +598,7 @@ def test_cleaning_up_leaves_other_programs_alone(
     monkeypatch.setattr(update_install, "_scripts_dir", lambda _python: tmp_path)
     for name in ("karox.exe.12-34.old", "karox6.exe.1-2.old", "other.exe.backup.old"):
         (tmp_path / name).touch()
-    update_install._cleanup_old_launchers("python")
+    update_install.cleanup_old_launchers("python")
     assert [p.name for p in tmp_path.iterdir()] == ["other.exe.backup.old"]
 
 
@@ -611,4 +611,4 @@ def test_a_login_in_the_repository_address_is_not_shown_or_kept(tmp_path):
     token = update.Source("https://git.example.com/k.git?access_token=s3cret#x")
     assert token.shown == "https://git.example.com/k.git"
     failed = subprocess.CompletedProcess([], 1, "", f"fatal: unable to access '{secret.repo}'")
-    assert "s3cret" not in update_process._tail(failed)
+    assert "s3cret" not in update_process.tail(failed)

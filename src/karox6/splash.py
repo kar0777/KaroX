@@ -33,7 +33,7 @@ from karox6.tui_status import (
     key_hints,
     status_bar_fragments,
 )
-from karox6.tui_text import _ANSI, Fragments, Palette, _git_branch, _glyphs, banner_text, narrow
+from karox6.tui_text import ANSI, Fragments, Palette, banner_text, git_branch, glyph_set, narrow
 from karox6.tui_theme import Theme
 
 ENTER_ALTERNATE = "\x1b[?1049h"
@@ -94,8 +94,8 @@ def first_frame(
         return None
     theme = theme or Theme("ansi", 4)
     paint = Palette(True, theme)
-    glyph = _glyphs(encoding, legacy_glyphs)
-    branch = _git_branch(workspace)
+    glyph = glyph_set(encoding, legacy_glyphs)
+    branch = git_branch(workspace)
     card = banner_text(
         version=version,
         model=model,
@@ -126,7 +126,7 @@ def first_frame(
         box_bottom(columns, glyph, key_hints("prompt")),
         status_bar_fragments(snap, glyph, columns),
     ]
-    plain = [_ANSI.sub("", line) for line in lines]
+    plain = [ANSI.sub("", line) for line in lines]
     plain += [text for row in bottom for _, text in row]
     if len(lines) > rows - BOTTOM_ROWS or not all(narrow(text) for text in plain):
         return None

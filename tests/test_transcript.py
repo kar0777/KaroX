@@ -4,7 +4,7 @@ import random
 import time
 
 from karox6.tui_lines import MAX_LOGICAL_LINES
-from karox6.tui_runs import _runs, _wrap_complete
+from karox6.tui_runs import _wrap_complete, text_runs
 from karox6.tui_text import Palette, cell_width
 from karox6.tui_transcript import TranscriptControl
 
@@ -20,15 +20,15 @@ def text_of(lines):
 
 def test_colour_codes_become_styled_runs_not_a_fragment_per_character():
     paint = Palette(True)
-    runs = _runs(
+    runs = text_runs(
         paint("dim", "thinking") + " plain " + paint("red", "x error") + paint("bold", "B")
     )
     assert runs == [("dim", "thinking"), ("", " plain "), ("ansired", "x error"), ("bold", "B")]
-    assert _runs("\x1b[1;36m> \x1b[0mhello") == [("ansicyan bold", "> "), ("", "hello")]
-    assert _runs("no codes") == [("", "no codes")]
-    assert _runs("") == []
+    assert text_runs("\x1b[1;36m> \x1b[0mhello") == [("ansicyan bold", "> "), ("", "hello")]
+    assert text_runs("no codes") == [("", "no codes")]
+    assert text_runs("") == []
     # codes the chat never writes still render (through the full parser), merged into runs
-    assert _runs("\x1b[38;5;208morange\x1b[0m") == [("#ff8700", "orange")]
+    assert text_runs("\x1b[38;5;208morange\x1b[0m") == [("#ff8700", "orange")]
 
 
 def test_a_style_holds_across_the_lines_of_one_write():

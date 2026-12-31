@@ -15,8 +15,8 @@ from karox6.tui_wrap import continuation_indent, wrap_runs_detailed
 
 _TAB = 4
 Run = tuple[str, str]  # (prompt_toolkit style, text without control characters)
-_StyleKey = tuple[tuple[str, int], ...]
-_WrapResult = tuple[list[StyleAndTextTuples], list[str]]
+StyleKey = tuple[tuple[str, int], ...]
+WrapResult = tuple[list[StyleAndTextTuples], list[str]]
 _DIFF_SIGN = re.compile(r"^\s*[-+]\s")
 _SGR = re.compile("\x1b\\[([0-9;]*)m")
 _FG = {
@@ -45,7 +45,7 @@ FILL = "class:fill"
 DECO = "class:deco"  # what the app draws around the text (a quote's bar, a rule), not text
 
 
-def _runs(text: str) -> list[Run]:
+def text_runs(text: str) -> list[Run]:
     """``text`` as styled runs, the stretches the chat wrapped in ``Palette.frame`` marks
     (``DECO_START`` .. ``DECO_END``) flagged ``class:deco``: copying leaves them out."""
     if DECO_START not in text:
@@ -160,7 +160,7 @@ def _merge(fragments: StyleAndTextTuples) -> list[Run]:
     return out
 
 
-def _slice_runs(runs: list[Run], start: int, end: int) -> list[Run]:
+def slice_runs(runs: list[Run], start: int, end: int) -> list[Run]:
     """The characters ``start`` .. ``end`` of concatenated runs, styles kept."""
     if end <= start:
         return []
@@ -190,7 +190,7 @@ def _plain_prefix(runs: list[Run], limit: int) -> str:
     return "".join(out)
 
 
-def _runs_style_key(runs: list[Run], limit: int) -> _StyleKey:
+def runs_style_key(runs: list[Run], limit: int) -> StyleKey:
     """Styles and lengths of the runs covering the first ``limit`` characters."""
     out: list[tuple[str, int]] = []
     left = max(limit, 0)
@@ -248,7 +248,7 @@ def _space_prefix(runs: list[Run], count: int) -> list[Run]:
     return out
 
 
-def _continuation_for(runs: list[Run], width: int) -> tuple[str, list[Run]]:
+def continuation_for(runs: list[Run], width: int) -> tuple[str, list[Run]]:
     """Continuation prefix of a logical line as insertable styled runs.
 
     Only the first width-plus-a-marker characters can matter: a prefix wider than that is
@@ -266,31 +266,31 @@ def _continuation_for(runs: list[Run], width: int) -> tuple[str, list[Run]]:
     if not continuation_fits(width, cell_width(indent)):
         return "", []
     if prefix.startswith(indent):
-        return indent, _deco_runs(_slice_runs(runs, 0, len(indent)))
+        return indent, _deco_runs(slice_runs(runs, 0, len(indent)))
     return indent, _space_prefix(runs, len(indent))
 
 
-def _wrap_complete_detailed(runs: list[Run], width: int) -> _WrapResult:
-    indent, indent_runs = _continuation_for(runs, width)
+def wrap_complete_detailed(runs: list[Run], width: int) -> WrapResult:
+    indent, indent_runs = continuation_for(runs, width)
     rows, joins = wrap_runs_detailed(runs, width, indent, indent_runs)
     return cast(list[StyleAndTextTuples], rows), joins
 
 
 def _wrap_complete(runs: list[Run], width: int) -> list[StyleAndTextTuples]:
-    return _wrap_complete_detailed(runs, width)[0]
+    return wrap_complete_detailed(runs, width)[0]
 
 
-def _parse_lines(text: str) -> list[list[Run]]:
+def parse_lines(text: str) -> list[list[Run]]:
     """``text`` (ending in a newline) as logical lines of styled runs."""
     lines: list[list[Run]] = [[]]
     chars = 0
-    for style, chunk in _runs(text.replace("\r\n", "\n").replace("\r", "")):
+    for style, chunk in text_runs(text.replace("\r\n", "\n").replace("\r", "")):
         for n, raw in enumerate(chunk.split("\n")):
             if n:
                 lines.append([])
                 chars = 0
             if raw:
-                part = _expand_tabs(raw, chars) if "\t" in raw else raw
+                part = expand_tabs(raw, chars) if "\t" in raw else raw
                 lines[-1].append((style, part))
                 chars += cell_width(part)
     if not lines[-1]:
@@ -298,7 +298,7 @@ def _parse_lines(text: str) -> list[list[Run]]:
     return lines
 
 
-def _expand_tabs(text: str, start: int) -> str:
+def expand_tabs(text: str, start: int) -> str:
     """Tabs as spaces up to the next multiple of four cells; ``start`` is how many
     cells the line already holds."""
     out: list[str] = []

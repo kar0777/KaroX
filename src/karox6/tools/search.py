@@ -16,25 +16,32 @@ from typing import Any
 
 from karox6.context.spill import write_spill
 from karox6.tools.base import ToolContext, ToolResult
-from karox6.tools.globs import GLOB_MAX, _plain_glob, _prefix, _resolve_root, _shown, _skipped
-from karox6.tools.grep_python import _MATCH_LINE_CHARS, _grep_py
+from karox6.tools.globs import (
+    GLOB_MAX,
+    heavy_below,
+    plain_glob,
+    rel_prefix,
+    resolve_root,
+    shown_path,
+)
+from karox6.tools.grep_python import MATCH_LINE_CHARS, grep_py
 from karox6.tools.ripgrep import (
-    _RG_FLAGS,
-    _RG_LINES,
     GREP_LINE_MAX,
     GREP_TIMEOUT_S,
+    RG_FLAGS,
+    RG_LINES,
     Hit,
-    _cut_line,
-    _parse_counts,
-    _parse_rg,
-    _rel,
-    _run_rg,
+    cut_line,
+    parse_counts,
+    parse_rg,
+    relative,
     ripgrep,
+    run_rg,
 )
 
 GREP_MAX = 250
 GREP_CONTEXT_MAX = 10
-_RG_LINES.append(f"--max-columns={4 * GREP_LINE_MAX}")  # in bytes, so never a shorter line
+RG_LINES.append(f"--max-columns={4 * GREP_LINE_MAX}")  # in bytes, so never a shorter line
 
 
 # --- glob pattern matching (gitignore-like: no slash = match the basename anywhere) -------
@@ -78,9 +85,9 @@ class GrepTool:
     read_only = True
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        root = _resolve_root(args, ctx)
+        root = resolve_root(args, ctx)
         if not root.exists():
-            return ToolResult(f"Error: {_shown(root, ctx)} does not exist.", is_error=True)
+            return ToolResult(f"Error: {shown_path(root, ctx)} does not exist.", is_error=True)
         pattern = str(args["pattern"])
         literal, ignore_case = bool(args.get("literal")), bool(args.get("ignore_case"))
         include = str(args.get("include") or "") or None
@@ -92,7 +99,7 @@ class GrepTool:
         except (TypeError, ValueError):
             return ToolResult("Error: context must be an integer.", is_error=True)
         base = root if root.is_dir() else root.parent
-        include = include and _plain_glob(include, base)
+        include = include and plain_glob(include, base)
         hits: list[Hit] | None = None
         counts: dict[str, int] | None = None
         complete = True
@@ -100,17 +107,17 @@ class GrepTool:
         rg = ripgrep()
         if rg:
             flags = ["--fixed-strings"] * literal + ["--ignore-case"] * ignore_case
-            found = await _run_rg(rg, root, pattern, include, *flags, *_RG_FLAGS[mode])
+            found = await run_rg(rg, root, pattern, include, *flags, *RG_FLAGS[mode])
             if isinstance(found, ToolResult):
                 return found
             if found is not None:
                 output, complete = found
                 if mode == "count":
-                    counts = _parse_counts(output, root)
+                    counts = parse_counts(output, root)
                 elif mode == "files":
-                    hits = [(_rel(path, root), 1, "") for path in output.split("\0")[:-1]]
+                    hits = [(relative(path, root), 1, "") for path in output.split("\0")[:-1]]
                 else:
-                    hits = await asyncio.to_thread(_parse_rg, output, root)
+                    hits = await asyncio.to_thread(parse_rg, output, root)
         if hits is None and counts is None:
             try:
                 regex = re.compile(
@@ -118,7 +125,7 @@ class GrepTool:
                 )
             except re.error as exc:
                 return ToolResult(f"Error: invalid regular expression: {exc}", is_error=True)
-            hits, complete, unread = await asyncio.to_thread(_grep_py, root, regex, include, mode)
+            hits, complete, unread = await asyncio.to_thread(grep_py, root, regex, include, mode)
         if counts is None and mode == "count":
             counts = Counter(rel for rel, _, _ in hits or [])
         if counts is not None:
@@ -135,13 +142,13 @@ class GrepTool:
                 "missing here. `output: count` counts them all.)"
             )
         if unread:
-            names = ", ".join(_prefix(base, ctx) + rel for rel in unread[:5])
+            names = ", ".join(rel_prefix(base, ctx) + rel for rel in unread[:5])
             result.content += (
                 f"\n\n(Not searched to the end, {GREP_TIMEOUT_S} s were over: {names}"
                 + (f" and {len(unread) - 5} more files" if len(unread) > 5 else "")
                 + ". Narrow the search with `path` or `include`.)"
             )
-        if skipped := [f"{_prefix(root, ctx)}{folder}/" for folder in _skipped(root)]:
+        if skipped := [f"{rel_prefix(root, ctx)}{folder}/" for folder in heavy_below(root)]:
             shown = ", ".join(skipped[:5]) + (", ..." if len(skipped) > 5 else "")
             result.content += (
                 f"\n\n(Not searched: untracked folders with very many files: {shown}. To "
@@ -155,7 +162,7 @@ def _lines_at(path: Path, wanted: set[int]) -> dict[int, str]:
     found: dict[int, str] = {}
     number, last, fresh = 0, max(wanted), True
     with path.open("rb") as file:
-        while piece := file.readline(4 * _MATCH_LINE_CHARS):
+        while piece := file.readline(4 * MATCH_LINE_CHARS):
             if fresh:
                 number += 1
                 if number > last:
@@ -188,7 +195,7 @@ def _with_context(hits: list[Hit], base: Path, context: int) -> list[Hit]:
             if previous is not None and n != previous + 1:
                 out.append((rel, 0, ""))
             found = numbers.get(n)
-            out.append((rel, -n, _cut_line(lines[n])) if found is None else (rel, n, found))
+            out.append((rel, -n, cut_line(lines[n])) if found is None else (rel, n, found))
             previous = n
     return out
 
@@ -196,7 +203,7 @@ def _with_context(hits: list[Hit], base: Path, context: int) -> list[Hit]:
 def _format_files(hits: list[Hit], base: Path, ctx: ToolContext) -> ToolResult:
     if not hits:
         return ToolResult("No matches found.")
-    prefix = _prefix(base, ctx)
+    prefix = rel_prefix(base, ctx)
     files = [prefix + rel for rel in dict.fromkeys(rel for rel, _, _ in hits)]
     if len(files) <= GLOB_MAX:
         return ToolResult("\n".join(files))
@@ -210,7 +217,7 @@ def _format_files(hits: list[Hit], base: Path, ctx: ToolContext) -> ToolResult:
 def _format_counts(counts: dict[str, int], base: Path, ctx: ToolContext) -> ToolResult:
     if not counts:
         return ToolResult("No matches found.")
-    prefix = _prefix(base, ctx)
+    prefix = rel_prefix(base, ctx)
     rows = [f"{prefix}{rel}: {n}" for rel, n in counts.items()]
     return ToolResult(
         "\n".join(rows) + f"\n\n{sum(counts.values())} matches in {len(counts)} files."
@@ -220,7 +227,7 @@ def _format_counts(counts: dict[str, int], base: Path, ctx: ToolContext) -> Tool
 def _format_hits(hits: list[Hit], base: Path, ctx: ToolContext) -> ToolResult:
     if not hits:
         return ToolResult("No matches found.")
-    prefix = _prefix(base, ctx)
+    prefix = rel_prefix(base, ctx)
     matches = sum(1 for _, n, _ in hits if n > 0)
 
     def render(items: list[Hit]) -> str:

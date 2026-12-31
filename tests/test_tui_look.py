@@ -9,16 +9,16 @@ from karox6.chat_commands import rank_commands
 from karox6.chat_completer import match_workspace_files
 from karox6.tui_highlight import highlight, language
 from karox6.tui_markdown import Markdown
-from karox6.tui_runs import _runs
-from karox6.tui_text import _ANSI, Palette, _glyphs, cell_width, legacy_console, narrow
+from karox6.tui_runs import text_runs
+from karox6.tui_text import ANSI, Palette, cell_width, glyph_set, legacy_console, narrow
 from karox6.tui_theme import Theme, color_depth, theme_name, xterm256, xterm_hex
 from karox6.tui_transcript import TranscriptControl
 
-GLYPH = _glyphs("utf-8")
+GLYPH = glyph_set("utf-8")
 
 
 def plain(text: str) -> str:
-    return _ANSI.sub("", text)
+    return ANSI.sub("", text)
 
 
 # -- colours ---------------------------------------------------------------------------
@@ -85,8 +85,8 @@ def test_xterm_palette_round_trip() -> None:
 
 def test_true_colour_and_256_colour_codes_become_runs() -> None:
     text = "\x1b[38;2;122;162;247mblue\x1b[0m \x1b[38;5;208;48;2;30;58;42mtint\x1b[0m"
-    assert _runs(text) == [("#7aa2f7", "blue"), ("", " "), ("#ff8700 bg:#1e3a2a", "tint")]
-    assert _runs("\x1b[1;3;38;2;1;2;3mx\x1b[23my") == [
+    assert text_runs(text) == [("#7aa2f7", "blue"), ("", " "), ("#ff8700 bg:#1e3a2a", "tint")]
+    assert text_runs("\x1b[1;3;38;2;1;2;3mx\x1b[23my") == [
         ("#010203 bold italic", "x"),
         ("#010203 bold", "y"),
     ]
@@ -100,11 +100,11 @@ def test_glyph_sets_for_the_console_at_hand() -> None:
     assert not legacy_console({"WT_SESSION": "1"}, "win32")
     assert not legacy_console({"TERM": "xterm-256color"}, "win32")
     assert not legacy_console({}, "linux")
-    basic = _glyphs("utf-8", legacy=True)
+    basic = glyph_set("utf-8", legacy=True)
     assert basic["ok"] == "√"
     assert basic["fail"] == "×"
     assert basic["spin"] == "·•●•"
-    plain_set = _glyphs("ascii")
+    plain_set = glyph_set("ascii")
     assert plain_set["ok"] == "ok"
     assert plain_set["box"] == "ascii"
     for glyphs in (GLYPH, basic, plain_set):
@@ -370,7 +370,7 @@ def test_file_menu_matches_prefix_name_substring_then_letters_in_order() -> None
 
 def test_tinted_lines_run_to_the_edge_at_any_width() -> None:
     line = "\x1b[32;48;2;30;58;42m+ added\x1b[K\x1b[0m\n"
-    assert _runs(line) == [("ansigreen bg:#1e3a2a class:fill", "+ added"), ("", "\n")]
+    assert text_runs(line) == [("ansigreen bg:#1e3a2a class:fill", "+ added"), ("", "\n")]
     pane = TranscriptControl()
     pane.append("plain\n" + line)
     for width in (40, 12):

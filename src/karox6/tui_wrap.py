@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import re
 
-from karox6.tui_pieces import _BREAK_AFTER, _TOKEN, Run, _marker_only, extend
+from karox6.tui_pieces import BREAK_AFTER, TOKEN, Run, extend, is_marker_only
 from karox6.tui_text import cell_width, narrow
 from karox6.tui_word_wrapper import WordWrapper
 
@@ -68,7 +68,7 @@ def _fast_narrow_rows(text: str, width: int) -> tuple[list[str], list[str]]:
     def marker_only() -> bool:
         if split_row:
             return False
-        return _marker_only(rows[-1])
+        return is_marker_only(rows[-1])
 
     def emit_long(word: str) -> None:
         nonlocal col, row_has_text, split_row
@@ -85,7 +85,7 @@ def _fast_narrow_rows(text: str, width: int) -> tuple[list[str], list[str]]:
             fit = min(room, len(remaining))
             punctuation = 0
             fitting = remaining[:fit]
-            for mark in _BREAK_AFTER:
+            for mark in BREAK_AFTER:
                 index = fitting.rfind(mark)
                 if index >= 0 and index + 1 > 1:
                     punctuation = max(punctuation, index + 1)
@@ -103,7 +103,7 @@ def _fast_narrow_rows(text: str, width: int) -> tuple[list[str], list[str]]:
             row_has_text = True
             split_row = True
 
-    for match in _TOKEN.finditer(text):
+    for match in TOKEN.finditer(text):
         chunk = match.group(0)
         if chunk[0].isspace():
             if leading:

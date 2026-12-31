@@ -32,8 +32,8 @@ from karox6.providers.base import (
     stream_lines,
 )
 from karox6.providers.leaked_calls import recover_leaked_calls
-from karox6.providers.openai_errors import _http_error
-from karox6.providers.openai_stream import _Accumulator
+from karox6.providers.openai_errors import http_error
+from karox6.providers.openai_stream import Accumulator
 
 if TYPE_CHECKING:
     from collections.abc import Collection
@@ -224,13 +224,13 @@ class OpenAIChatProvider(HttpClient):
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
         body = self.build_body(request)
-        acc = _Accumulator()
+        acc = Accumulator()
         try:
             if body.get("stream"):
                 async with self._http().stream("POST", url, **json_post(body, headers)) as resp:
                     if resp.status_code >= 400:
                         await resp.aread()
-                        raise _http_error(resp.status_code, resp.text, resp.headers)
+                        raise http_error(resp.status_code, resp.text, resp.headers)
                     if "application/json" in resp.headers.get("content-type", ""):
                         # a server that does not stream sends the whole reply at once
                         acc.feed_complete(json.loads(await resp.aread()))
@@ -259,7 +259,7 @@ class OpenAIChatProvider(HttpClient):
             else:
                 resp = await self._http().post(url, **json_post(body, headers))
                 if resp.status_code >= 400:
-                    raise _http_error(resp.status_code, resp.text, resp.headers)
+                    raise http_error(resp.status_code, resp.text, resp.headers)
                 acc.feed_complete(resp.json())
         except httpx.TransportError as exc:
             raise network_error(exc) from exc
@@ -268,7 +268,7 @@ class OpenAIChatProvider(HttpClient):
         return self._finished(acc, body, request)
 
     @staticmethod
-    def _finished(acc: _Accumulator, body: dict[str, Any], request: ModelRequest) -> ModelResponse:
+    def _finished(acc: Accumulator, body: dict[str, Any], request: ModelRequest) -> ModelResponse:
         response = acc.result()
         if acc.finish_reason in _BROKEN_OFF:
             raise ProviderError("server", f"the server broke the reply off ({acc.finish_reason})")

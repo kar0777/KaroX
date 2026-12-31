@@ -14,7 +14,7 @@ METADATA_MAX_BYTES = 8 * 1024
 METADATA_TIMEOUT_S = 5.0
 
 
-def _redirect_ok(uri: object) -> bool:
+def redirect_ok(uri: object) -> bool:
     # it goes into the Location header as it is, and urlsplit drops line breaks silently
     if not isinstance(uri, str) or not re.fullmatch(r"[!-~]+", uri):
         return False
@@ -47,7 +47,7 @@ def _public_https(url: str) -> bool:
     return bool(addresses) and all(ipaddress.ip_address(a).is_global for a in addresses)
 
 
-def _fetch_client_metadata(url: str) -> dict[str, Any] | None:
+def fetch_client_metadata(url: str) -> dict[str, Any] | None:
     """A client ID metadata document: the client_id is an https URL serving its metadata."""
     if not _public_https(url):
         return None
@@ -62,7 +62,7 @@ def _fetch_client_metadata(url: str) -> dict[str, Any] | None:
     if not isinstance(meta, dict) or meta.get("client_id") != url:
         return None
     uris = meta.get("redirect_uris")
-    if not isinstance(uris, list) or not all(map(_redirect_ok, uris)):
+    if not isinstance(uris, list) or not all(map(redirect_ok, uris)):
         return None
     return {"redirect_uris": uris, "name": str(meta.get("client_name") or urlsplit(url).hostname)}
 

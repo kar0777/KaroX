@@ -12,15 +12,15 @@ from pathlib import Path
 
 from karox6.lifetime import bind_to_karox, join_karox_job
 from karox6.tools.base import ToolResult
-from karox6.tools.globs import _SKIP_DIRS, _skipped
+from karox6.tools.globs import SKIP_DIRS, heavy_below
 
 GREP_TIMEOUT_S = 60
 
 GREP_OUTPUT_BYTES = 8_000_000  # a word in every line of a large log: stop there
 GREP_LINE_MAX = 500
 Hit = tuple[str, int, str]  # file, line number, line (cut to GREP_LINE_MAX)
-_RG_LINES = ["--no-heading", "--line-number", "--column", "--max-columns-preview"]
-_RG_FLAGS = {"content": _RG_LINES, "files": ["--files-with-matches"], "count": ["--count"]}
+RG_LINES = ["--no-heading", "--line-number", "--column", "--max-columns-preview"]
+RG_FLAGS = {"content": RG_LINES, "files": ["--files-with-matches"], "count": ["--count"]}
 
 
 @lru_cache(maxsize=1)
@@ -30,7 +30,7 @@ def ripgrep() -> str | None:
     return shutil.which("rg")
 
 
-async def _run_rg(
+async def run_rg(
     rg: str, root: Path, pattern: str, include: str | None, *flags: str
 ) -> tuple[str, bool] | ToolResult | None:
     """ripgrep's output and whether it is complete; a ToolResult for an error the model
@@ -41,9 +41,9 @@ async def _run_rg(
     argv += [*flags, "--regexp", pattern]
     if include:
         argv += ["--glob", include]
-    for folder in sorted(f for f in _SKIP_DIRS if f.startswith(".")):
+    for folder in sorted(f for f in SKIP_DIRS if f.startswith(".")):
         argv += ["--glob", "!" + folder]
-    for folder in _skipped(root):  # after the include: the last glob that matches wins
+    for folder in heavy_below(root):  # after the include: the last glob that matches wins
         argv += ["--glob", "!/" + re.sub(r"([\\*?\[\]{}!])", r"\\\1", folder)]
     argv += ["--", "." if root.is_dir() else root.name]
     join_karox_job()
@@ -100,7 +100,7 @@ async def _run_rg(
     return out.decode("utf-8", "replace"), complete
 
 
-def _parse_rg(output: str, root: Path) -> list[Hit]:
+def parse_rg(output: str, root: Path) -> list[Hit]:
     """Matches from lines of "file NUL line:column:text"."""
     hits: list[Hit] = []
     # rg ends a line with "\n" only; splitlines() would also split on U+2028 and others.
@@ -112,21 +112,21 @@ def _parse_rg(output: str, root: Path) -> list[Hit]:
         column, _, text = rest.partition(":")
         if not column.isdigit():  # rg names no column for an empty match before "\r\r\n"
             column, text = "1", rest
-        line = _cut_line(text.rstrip("\r"), int(column))
-        hits.append((_rel(path, root), int(number), line))
+        line = cut_line(text.rstrip("\r"), int(column))
+        hits.append((relative(path, root), int(number), line))
     return hits
 
 
-def _parse_counts(output: str, root: Path) -> dict[str, int]:
+def parse_counts(output: str, root: Path) -> dict[str, int]:
     rows = (row.partition("\0") for row in output.split("\n"))
-    return {_rel(path, root): int(count) for path, found, count in rows if found}
+    return {relative(path, root): int(count) for path, found, count in rows if found}
 
 
-def _rel(path: str, root: Path) -> str:
+def relative(path: str, root: Path) -> str:
     return path.replace("\\", "/").removeprefix("./") if root.is_dir() else root.name
 
 
-def _cut_line(line: str, column: int = 1) -> str:
+def cut_line(line: str, column: int = 1) -> str:
     if len(line) <= GREP_LINE_MAX:
         return line
     where = f"; the match is at column {column}" if column > GREP_LINE_MAX else ""

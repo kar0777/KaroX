@@ -7,20 +7,17 @@ import contextlib
 import os
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 from karox6 import cli_session, update_version
-from karox6.cli_interrupts import _Interrupts, run_async
-
-if TYPE_CHECKING:
-    pass
+from karox6.cli_interrupts import Interrupts, run_async
 
 
-def _chat(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
+def chat(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     # No model yet: the chat starts with its setup (provider, model, key) instead.
     if not args.model and not (sys.stdin.isatty() and sys.stdout.isatty()):
         parser.error("--model is required (or set KAROX_MODEL, or run `karox` in a terminal)")
-    interrupts = _Interrupts()  # before the frame: Ctrl+C must not raise inside the imports
+    interrupts = Interrupts()  # before the frame: Ctrl+C must not raise inside the imports
     from karox6 import chat_exit
     from karox6.settings import default_home
 
@@ -75,7 +72,7 @@ def _first_frame(args: argparse.Namespace) -> Any:
     from karox6 import __version__, splash
     from karox6.effort import default_effort, resolve_effort
 
-    theme, legacy = _look(args, True)
+    theme, legacy = look(args, True)
     provider_name = args.provider or cli_session.default_provider(args.model, args.base_url)
     effort, _note = resolve_effort(
         args.reasoning_effort,
@@ -98,7 +95,7 @@ def _first_frame(args: argparse.Namespace) -> Any:
     )
 
 
-def _look(args: argparse.Namespace, color: bool) -> tuple[Any, bool]:
+def look(args: argparse.Namespace, color: bool) -> tuple[Any, bool]:
     """The chat's theme (karox6.tui_theme) for this terminal, and whether its glyphs must
     stay within what a classic Windows console font draws."""
     from karox6.tui_text import legacy_console
@@ -108,7 +105,7 @@ def _look(args: argparse.Namespace, color: bool) -> tuple[Any, bool]:
     return Theme(theme_name(getattr(args, "theme", None)), depth), legacy_console()
 
 
-def _start_update_check(args: argparse.Namespace, home: Path, app: Any) -> None:
+def start_update_check(args: argparse.Namespace, home: Path, app: Any) -> None:
     """Look for a newer KaroX in the background (at most once a day; see karox6.update):
     a daemon thread, so neither the first frame nor the exit waits for the network. Off
     with ``update_check = false`` or KAROX_UPDATE_CHECK=0, and when KaroX runs from a
@@ -140,7 +137,7 @@ def _start_update_check(args: argparse.Namespace, home: Path, app: Any) -> None:
     threading.Thread(target=check, name="karox-update-check", daemon=True).start()
 
 
-def _start_catalog_refresh(args: argparse.Namespace, home: Path, app: Any) -> None:
+def start_catalog_refresh(args: argparse.Namespace, home: Path, app: Any) -> None:
     """Download the open model catalog (which models take pictures, their windows; see
     karox6.model_catalog) at most once a day, in a daemon thread; the session looks its
     model up again when a new digest arrived. Off with ``model_catalog = false`` or

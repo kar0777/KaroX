@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
-from karox6.tui_pieces import _BREAK_AFTER, Run
+from karox6.tui_pieces import BREAK_AFTER, Run
 from karox6.tui_text import Palette, cell_width
 from karox6.tui_wrap import wrap_plain, wrap_runs
 
@@ -289,7 +289,7 @@ def _minimum_width(text: str) -> int:
     for word in text.split():
         start = 0
         for index, char in enumerate(word):
-            if char in _BREAK_AFTER:
+            if char in BREAK_AFTER:
                 best = max(best, cell_width(word[start : index + 1]))
                 start = index + 1
         best = max(best, cell_width(word[start:]))

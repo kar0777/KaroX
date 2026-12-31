@@ -147,7 +147,7 @@ class Snapshotting:
         await asyncio.gather(self._work, return_exceptions=True)
 
 
-def _git(
+def git(
     root: Path, *args: str, timeout: float = 30, stop: Stop | None = None
 ) -> subprocess.CompletedProcess[bytes] | None:
     try:
@@ -165,7 +165,7 @@ def _git(
         return None
 
 
-def _inside(path: Path, root: Path) -> Path | None:
+def inside(path: Path, root: Path) -> Path | None:
     try:
         return path.resolve().relative_to(root.resolve())
     except (ValueError, OSError):
@@ -196,27 +196,27 @@ class Baseline:
         cls, workspace: Path, session_dir: Path, shell: ShellInfo, stop: Stop | None = None
     ) -> Baseline | None:
         """Record the code as it is now (tracked files, including uncommitted edits)."""
-        top = _git(workspace, "rev-parse", "--show-toplevel", stop=stop)
+        top = git(workspace, "rev-parse", "--show-toplevel", stop=stop)
         if top is None or top.returncode != 0:
             return None
         root = Path(top.stdout.decode("utf-8", "replace").strip())
         # a commit of the dirty tree; empty when clean
-        stash = _git(root, "stash", "create", stop=stop)
+        stash = git(root, "stash", "create", stop=stop)
         if stash is not None and stash.returncode != 0:
             # it refuses while only the files' times differ from the index (a fresh copy, a
             # container image); `git status` brings the index up to date
-            _git(root, "status", "--porcelain", "-uno", stop=stop)
-            stash = _git(root, "stash", "create", stop=stop)
+            git(root, "status", "--porcelain", "-uno", stop=stop)
+            stash = git(root, "stash", "create", stop=stop)
         if stash is None or stash.returncode != 0:
             return None  # HEAD would silently drop edits present at the start: no check
         rev = stash.stdout.decode().strip()
         if not rev:
-            head = _git(root, "rev-parse", "HEAD", stop=stop)
+            head = git(root, "rev-parse", "HEAD", stop=stop)
             if head is None or head.returncode != 0:
                 return None
             rev = head.stdout.decode().strip()
         others = ("ls-files", "-z", "-o", "--exclude-standard", *without_heavy(root))
-        listed = _git(root, *others, timeout=60, stop=stop)
+        listed = git(root, *others, timeout=60, stop=stop)
         if listed is None or listed.returncode != 0:
             return None  # which files the snapshot lacks is unknown: no claim of absence
         untracked = frozenset(
@@ -274,7 +274,7 @@ class Baseline:
             dirs: list[str] = []
             for raw_line in text.splitlines():
                 line = raw_line.strip()
-                rel = _inside(Path(line), self.root) if line else None
+                rel = inside(Path(line), self.root) if line else None
                 if rel is not None and rel.as_posix() not in dirs:
                     dirs.append(rel.as_posix())
             self.import_dirs[python] = dirs
@@ -289,7 +289,7 @@ class Baseline:
         repository (inside it they would import the changed code; ``_import_paths``
         already moved them into the snapshot)."""
         old = env.get("PYTHONPATH") or os.environ.get("PYTHONPATH") or ""
-        kept = [e for e in old.split(os.pathsep) if e and _inside(Path(e), self.root) is None]
+        kept = [e for e in old.split(os.pathsep) if e and inside(Path(e), self.root) is None]
         return os.pathsep.join(front + kept)
 
     async def _start(
@@ -366,7 +366,7 @@ class Baseline:
         return None
 
     def _copy_ignored(self, tree: Path) -> None:
-        listed = _git(self.root, "ls-files", "-z", "-o", "-i", "--exclude-standard", timeout=60)
+        listed = git(self.root, "ls-files", "-z", "-o", "-i", "--exclude-standard", timeout=60)
         if listed is None or listed.returncode != 0:
             return
         total = 0

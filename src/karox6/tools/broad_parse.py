@@ -2,30 +2,19 @@
 
 from __future__ import annotations
 
+import os
 import re
+import shlex
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 
 from karox6.tools.broad_words import (
-    _options,
-    _pieces,
-    _python,
-    _segment,
-    _statements,
-    _unredirected,
+    pieces,
+    pytest_options,
+    python_of,
+    segment,
+    statements,
+    unredirected,
 )
-
-if TYPE_CHECKING:
-    pass
-
-
-import os
-import shlex
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    pass
-
 
 FILES = 3  # this many test files are a broad run too
 # `sed` scripts that print or substitute; `w` and `e` write files and run commands
@@ -50,7 +39,7 @@ _NOT_A_RUN = {
     "--setup-plan",
 }
 # what may stand beside the tests: commands that change no file, whatever their arguments
-_READERS = {"echo", "true", "pwd", "sleep", "ls", "cat", "head", "tail", "grep"}
+READERS = {"echo", "true", "pwd", "sleep", "ls", "cat", "head", "tail", "grep"}
 
 
 @dataclass(slots=True)
@@ -76,7 +65,7 @@ def parse(command: str) -> Broad | None:
     entered = None
     stash = 0  # 1: stashed, 2: and restored
     depth = 0  # of subshells
-    for piece, piped in _pieces(plain):
+    for piece, piped in pieces(plain):
         bare = piece.strip()
         inner = bare.lstrip("( \t")
         depth += bare[: len(bare) - len(inner)].count("(")
@@ -87,13 +76,13 @@ def parse(command: str) -> Broad | None:
         depth -= inner[len(bare) :].count(")")
         if not words:
             continue
-        found = _segment(words)
+        found = segment(words)
         if found is not None:
-            python = _python(words, venv)
+            python = python_of(words, venv)
             if found[0] not in ("pytest", "py.test") or python is None:
                 return None
             if not any(w in _NOT_A_RUN for w in found[1]):
-                read = _options(found[1])
+                read = pytest_options(found[1])
                 if read is None:
                     return None
                 runs.append((*read, python))
@@ -135,7 +124,7 @@ def cut(command: str) -> tuple[int, Broad] | None:
     would be at that point."""
     places = ""  # the directories and the environment entered so far
     stash: tuple[int, str] | None = None
-    for start, end, after in _statements(command):
+    for start, end, after in statements(command):
         text = command[start:end].strip()
         words = text.split()
         if words[:1] == ["export"] or (words and re.fullmatch(r"\w+=\S*", " ".join(words))):
@@ -150,7 +139,7 @@ def cut(command: str) -> tuple[int, Broad] | None:
             elif what in ("pop", "apply"):
                 stash = None
         else:
-            run = _pieces(text)[0][0]
+            run = pieces(text)[0][0]
             if stash is not None:
                 found = parse(f"{stash[1]}git stash; {run}; git stash pop")
                 if found is not None:
@@ -185,7 +174,7 @@ def _checked_words(piece: str) -> list[str] | None:
         words = shlex.split(piece)
     except ValueError:
         return None
-    return _unredirected(words)
+    return unredirected(words)
 
 
 def _only_reads(words: list[str], piped: bool) -> bool:
@@ -221,13 +210,13 @@ def _only_reads(words: list[str], piped: bool) -> bool:
             and all(re.fullmatch(r"/tmp/[\w.*/-]+", p) for p in paths)
             and (not any(".." in p for p in paths) and (head == "rm" or piped))
         )
-    return head in _READERS
+    return head in READERS
 
 
 def _without_substitutions(command: str) -> str | None:
     """``command`` with `$_` for every `$( )`; None when one does more than read."""
     while (match := _SUBSTITUTION.search(command)) is not None:
-        for piece, piped in _pieces(match[1]):
+        for piece, piped in pieces(match[1]):
             words = _checked_words(piece)
             if words is None or (words and not _only_reads(words, piped)):
                 return None

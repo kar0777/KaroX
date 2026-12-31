@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from karox6.tools.baseline import Baseline, _inside
+from karox6.tools.baseline import Baseline, inside
 from karox6.tools.finalcheck.changed import changed_paths
 from karox6.tools.finalcheck.outcome import Outcome
 from karox6.tools.finalcheck.runner import How, Runner
@@ -44,7 +44,7 @@ class OriginalCode:
 
     async def place(self) -> Place | None:
         base, runner = self.base, self.runner
-        if base is None or (here := _inside(runner.cwd, base.root)) is None:
+        if base is None or (here := inside(runner.cwd, base.root)) is None:
             return None
         self._python = self._python or await self._interpreter()
         if self._python is None:
@@ -121,7 +121,7 @@ class OriginalCode:
         named = []
         for target in new:
             path = self.runner.cwd / target.split("::", 1)[0]
-            rel = _inside(path, base.root) if path.exists() else None
+            rel = inside(path, base.root) if path.exists() else None
             if rel is not None:
                 named.append(rel)
         names = [r.as_posix() for r in named if (base.root / r).is_file()]
@@ -130,7 +130,7 @@ class OriginalCode:
             source, dest = base.root / name, tree / name
             if not source.is_file():
                 continue  # a deleted test stays: it is not among the new ones
-            if _inside(dest, tree) is None:
+            if inside(dest, tree) is None:
                 continue  # a link that leads out of the snapshot
             with contextlib.suppress(OSError):
                 undo[dest] = dest.read_bytes() if dest.is_file() else None

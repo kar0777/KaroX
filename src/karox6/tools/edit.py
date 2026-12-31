@@ -9,14 +9,14 @@ from typing import Any
 from karox6.tools.atomic import write_atomic
 from karox6.tools.base import ToolContext, ToolResult
 from karox6.tools.edit_match import apply_edit
-from karox6.tools.fs import _display, _outside_note
+from karox6.tools.fs import display, outside_note
 from karox6.tools.text_files import (
     READ_MAX_FILE_BYTES,
-    _code_page,
-    _is_binary,
-    _shown_text,
-    _too_large,
-    _utf16,
+    code_page,
+    is_binary,
+    shown_text,
+    too_large,
+    utf16,
 )
 
 SNIPPET_CONTEXT = 3
@@ -45,7 +45,7 @@ class EditTool:
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
         path = ctx.resolve(str(args.get("file_path") or args.get("path") or ""))
-        shown = _display(path, ctx)
+        shown = display(path, ctx)
         old = str(args["old_string"])
         new = str(args["new_string"])
         if not path.exists():
@@ -71,17 +71,17 @@ class EditTool:
             if not stat.S_ISREG(info.st_mode):  # reading a FIFO would wait for ever
                 return ToolResult(f"Error: {shown} is not a regular file.", is_error=True)
             if info.st_size > READ_MAX_FILE_BYTES:
-                return _too_large(shown, info.st_size)
+                return too_large(shown, info.st_size)
             data = path.read_bytes()
         except OSError as exc:
             return ToolResult(f"Error: cannot read {shown}: {exc}", is_error=True)
-        codec = _utf16(data)
-        if codec is None and _is_binary(data):
+        codec = utf16(data)
+        if codec is None and is_binary(data):
             return ToolResult(f"Error: {shown} is a binary file.", is_error=True)
         bom = data[:2] if codec else b"\xef\xbb\xbf" if data[:3] == b"\xef\xbb\xbf" else b""
         # surrogateescape keeps bytes that are not UTF-8 (a Latin-1 fixture) as they were
         # instead of turning them into U+FFFD on write.
-        codec = codec or (None if bom else _code_page(data))
+        codec = codec or (None if bom else code_page(data))
         errors = "strict" if codec else "surrogateescape"
         raw = data[len(bom) :].decode(codec or "utf-8", errors)
         crlfs = raw.count("\r\n")
@@ -129,7 +129,7 @@ class EditTool:
         note = f" (matched {how})" if how != "exactly" else ""
         plural = "s" if count != 1 else ""
         snippet = (
-            _shown_text(changed_snippet(text, updated.replace("\r\n", "\n"))) if count == 1 else ""
+            shown_text(changed_snippet(text, updated.replace("\r\n", "\n"))) if count == 1 else ""
         )
         meta: dict[str, Any] = {"path": str(path), "match": how}
         if count == 1 and how == "exactly":
@@ -137,7 +137,7 @@ class EditTool:
             meta["line"] = text.count("\n", 0, text.find(old_n)) + 1
         return ToolResult(
             f"Edited {shown}: replaced {count} occurrence{plural}{note}."
-            f"{_outside_note(ctx, path)}{snippet}",
+            f"{outside_note(ctx, path)}{snippet}",
             meta=meta,
         )
 

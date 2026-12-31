@@ -1021,13 +1021,13 @@ def test_cli_fullscreen_default_prints_exit_summary_after_leaving_alt_screen(
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     monkeypatch.setattr(chat_input, "stdout_write", capture_stdout)
-    monkeypatch.setattr(cli_session, "_provider", lambda _args: provider)
+    monkeypatch.setattr(cli_session, "provider", lambda _args: provider)
     _install_cli_timeout(monkeypatch)
 
     async def no_mcp(*_a: object, **_kw: object) -> tuple[list[object], list[object]]:
         return [], []
 
-    monkeypatch.setattr(cli_session, "_mcp_tools", no_mcp)
+    monkeypatch.setattr(cli_session, "mcp_tools", no_mcp)
 
     driver_errors: list[BaseException] = []
     with create_pipe_input() as keys, create_app_session(input=keys, output=out):

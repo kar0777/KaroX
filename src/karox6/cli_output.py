@@ -11,7 +11,7 @@ if TYPE_CHECKING:
     from karox6.tools.base import ApprovalRequest
 
 
-def _approver(mode: str | None, *, json_mode: bool) -> Any:
+def approver(mode: str | None, *, json_mode: bool) -> Any:
     from karox6.tools.base import deny_all
 
     if mode is None:
@@ -28,10 +28,10 @@ def _approver(mode: str | None, *, json_mode: bool) -> Any:
     async def ask(request: ApprovalRequest) -> bool:
         import asyncio
 
-        from karox6.tui_text import _plain_text
+        from karox6.tui_text import plain_text
 
         asked = f"[karox] {request.reason}\n  rule: {request.rule}\n  command: {request.summary}"
-        sys.stderr.write(f"\n{_plain_text(asked)}\n  Run it? [y/N] ")
+        sys.stderr.write(f"\n{plain_text(asked)}\n  Run it? [y/N] ")
         sys.stderr.flush()
         answer = await asyncio.to_thread(sys.stdin.readline)
         return answer.strip().lower() in ("y", "yes")
@@ -39,13 +39,13 @@ def _approver(mode: str | None, *, json_mode: bool) -> Any:
     return ask
 
 
-class _JsonRenderer:
+class JsonRenderer:
     def __call__(self, event: Event) -> None:
         sys.stdout.write(json.dumps(event.to_dict(), ensure_ascii=False, default=str) + "\n")
         sys.stdout.flush()
 
 
-class _TextRenderer:
+class TextRenderer:
     """Plain headless output: assistant text on stdout, tool activity on stderr."""
 
     def __init__(self) -> None:

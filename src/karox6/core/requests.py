@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 from karox6.core import events as ev
 from karox6.core.messages import Message
-from karox6.core.pictures import _tool_pictures, _without_images
+from karox6.core.pictures import tool_pictures, without_images
 from karox6.core.turn import CallTiming
 from karox6.effort import configured_efforts, default_effort, family_for_model
 from karox6.effort_families import UNIVERSAL_EFFORTS, EffortFamily
@@ -206,8 +206,8 @@ class Requests:
         again without them, while withholding them blinds a model that sees."""
         messages = self._replay_view(messages)
         if self.session.model().vision is False:
-            return _without_images(messages)
-        return _tool_pictures(self.session.pictures.recent(messages))
+            return without_images(messages)
+        return tool_pictures(self.session.pictures.recent(messages))
 
     def _effort_family(self) -> EffortFamily | None:
         base_url = getattr(self.session.provider, "base_url", None)

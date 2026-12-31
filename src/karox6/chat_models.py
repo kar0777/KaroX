@@ -7,7 +7,7 @@ import os
 from typing import TYPE_CHECKING, Any
 
 from karox6.effort import resolve_effort
-from karox6.tui_text import _plain_text
+from karox6.tui_text import plain_text
 
 if TYPE_CHECKING:
     from karox6.tui import ChatApp
@@ -197,7 +197,7 @@ class ModelChoice:
             # What the list said (window, pictures) is in models.json now: read it again.
             chat.session.reread_model_facts()
         except CatalogError as exc:
-            chat.write(chat.paint("yellow", f"no model list: {_plain_text(str(exc))}") + "\n")
+            chat.write(chat.paint("yellow", f"no model list: {plain_text(str(exc))}") + "\n")
             found = None
         self._list = (where, found)
         return found

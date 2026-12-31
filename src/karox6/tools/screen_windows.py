@@ -9,7 +9,7 @@ from functools import cache
 from typing import Any
 
 from karox6.tools.png import ScreenError, bgra_to_rgb, encode_png
-from karox6.tools.shot import Shot, Window, _find, _smaller, fits
+from karox6.tools.shot import Shot, Window, find, fits, smaller
 
 SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN = 76, 77, 78, 79
 
@@ -119,7 +119,7 @@ def _dpi_aware(api: Any) -> Iterator[None]:
             api.set_dpi(previous)
 
 
-def _win_windows() -> list[Window]:
+def win_windows() -> list[Window]:
     api = _win32()
     with _dpi_aware(api):
         return _list_windows(api)
@@ -173,7 +173,7 @@ def _frame(api: Any, hwnd: int) -> tuple[int, int, int, int]:
     return rect.left, rect.top, rect.right, rect.bottom
 
 
-def _win_capture(query: str | None, max_width: int) -> Shot:
+def win_capture(query: str | None, max_width: int) -> Shot:
     api = _win32()
     user32 = api.user32
     with _dpi_aware(api):
@@ -190,7 +190,7 @@ def _win_capture(query: str | None, max_width: int) -> Shot:
                 plural = "s" * (monitors != 1)
                 shot.what = f"the whole desktop ({monitors} monitor{plural}, {shot.what})"
                 return shot
-            window, count = _find(_list_windows(api), query)
+            window, count = find(_list_windows(api), query)
             if window.minimized:
                 raise ScreenError(
                     f'window "{window.title}" is minimized; it cannot be captured until the '
@@ -281,7 +281,7 @@ def _stretched_png(api: Any, source: int, rect: tuple[int, int, int, int], max_w
         png = encode_png(width, height, bgra_to_rgb(bgra))
         if fits(png, width):
             return Shot(png, width, height, f"{src_w}x{src_h} px")
-        width = _smaller(width, len(png))
+        width = smaller(width, len(png))
 
 
 def _stretch(

@@ -36,12 +36,12 @@ def fits(png: bytes, width: int) -> bool:
     return len(png) <= PNG_LIMIT or width <= MIN_WIDTH
 
 
-def _smaller(width: int, size: int) -> int:
+def smaller(width: int, size: int) -> int:
     """A width whose PNG should fit PNG_LIMIT (bytes grow with the pixel count)."""
     return max(MIN_WIDTH, int(width * min(0.85, (PNG_LIMIT / size) ** 0.5)))
 
 
-def _find(windows: list[Window], query: str) -> tuple[Window, int]:
+def find(windows: list[Window], query: str) -> tuple[Window, int]:
     wanted = query.casefold()
     matches = [w for w in windows if wanted in w.title.casefold()]
     exact = [w for w in matches if w.title.casefold() == wanted]

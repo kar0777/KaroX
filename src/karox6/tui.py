@@ -25,7 +25,7 @@ from karox6.chat_images import ImageQueue
 from karox6.chat_input import PromptInterrupt, ReadLine
 from karox6.chat_jobs import NoModelYet
 from karox6.chat_mcp import McpCommand
-from karox6.chat_mentions import _MENTION_RE, expand_file_mentions, format_bytes
+from karox6.chat_mentions import MENTION_RE, expand_file_mentions, format_bytes
 from karox6.chat_models import ModelChoice
 from karox6.chat_questions import Questions
 from karox6.chat_render import Renderer
@@ -37,7 +37,7 @@ from karox6.chat_undo import TurnHistory
 from karox6.chat_updates import Updates
 from karox6.chat_work import DisplayFactory, TurnView, Work, Write
 from karox6.core import events as ev
-from karox6.tui_text import Palette, _glyphs, _plain_text
+from karox6.tui_text import Palette, glyph_set, plain_text
 
 if TYPE_CHECKING:
     from karox6.core.config import SessionConfig
@@ -100,7 +100,7 @@ class ChatApp:
         self.write = write
         self.approval_mode = approval_mode
         self.paint = Palette(color, theme)
-        self.glyph = _glyphs(encoding, legacy_glyphs)
+        self.glyph = glyph_set(encoding, legacy_glyphs)
         self._copy_text = copy_to_clipboard or _default_copy_text
         self.effort_base_url = effort_base_url
         self._last_turn_s: float | None = None  # how long the last turn took
@@ -276,16 +276,16 @@ class ChatApp:
         images: list[dict[str, str]] = []
         if label is None:
             text, images = self.images.attach(text)
-        if label is None and _MENTION_RE.search(text):
+        if label is None and MENTION_RE.search(text):
             mention = await asyncio.to_thread(expand_file_mentions, text, self.session.workspace)
             for warning in mention.warnings:
-                self.write(self.paint("yellow", f"  {_plain_text(warning)}") + "\n")
+                self.write(self.paint("yellow", f"  {plain_text(warning)}") + "\n")
             items = []
             for rel, path, size, truncated in mention.attached:
                 if not truncated:
                     self.session.files.observe(path)
                 size_label = f"{format_bytes(size)}{', truncated' if truncated else ''}"
-                items.append(f"{_plain_text(rel)} ({size_label})")
+                items.append(f"{plain_text(rel)} ({size_label})")
             if items:
                 self.write(self.paint("dim", "  attached: " + ", ".join(items)) + "\n")
             text = mention.text

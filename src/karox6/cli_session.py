@@ -8,14 +8,11 @@ import os
 import sys
 from collections.abc import Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 from urllib.parse import urlsplit
 
-if TYPE_CHECKING:
-    pass
 
-
-def _session_config(
+def session_config(
     args: argparse.Namespace, workspace: Path, home: Path, *, stream_deltas: bool
 ) -> Any:
     from karox6.core.config import SessionConfig
@@ -70,14 +67,14 @@ def _session_config(
         system_append=args.append_system_prompt,
         subagents=args.subagents,
         progress_guard=args.progress_guard,
-        skills=_skills_on(args),
+        skills=skills_on(args),
         hooks=_hooks_on(args),
         final_check=args.final_check,
         memory=args.memory,
     )
 
 
-def _skills_on(args: argparse.Namespace) -> bool:
+def skills_on(args: argparse.Namespace) -> bool:
     from karox6.skills import enabled
 
     return enabled(getattr(args, "skills", None))
@@ -104,7 +101,7 @@ def default_provider(model: str | None, base_url: str | None) -> str:
     return "openai-chat"
 
 
-def _provider(args: argparse.Namespace) -> Any:
+def provider(args: argparse.Namespace) -> Any:
     from karox6.providers import make_provider
 
     # Read the key once, then drop it: the agent's shell commands (and their output in
@@ -125,7 +122,7 @@ def _provider(args: argparse.Namespace) -> Any:
     )
 
 
-async def _mcp_tools(
+async def mcp_tools(
     args: argparse.Namespace, home: Path, *, warn: Callable[[str], object] | None = None
 ) -> tuple[list[Any], list[Any]]:
     """Tools of the configured external MCP servers (none unless a config exists)."""
@@ -145,7 +142,7 @@ async def _mcp_tools(
     return list(tools), list(handles)
 
 
-async def _close_mcp(handles: list[Any]) -> None:
+async def close_mcp(handles: list[Any]) -> None:
     if handles:
         from karox6.mcp.client import close_all
 

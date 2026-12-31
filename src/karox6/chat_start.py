@@ -20,7 +20,7 @@ from karox6.core.config import SessionConfig
 from karox6.core.store import resume_kwargs
 from karox6.effort import resolve_effort
 from karox6.settings import default_home
-from karox6.tui_text import _plain_text
+from karox6.tui_text import plain_text
 
 
 async def run_chat(args: argparse.Namespace, splash: Any = None) -> int:
@@ -45,7 +45,7 @@ class ChatStart:
         self.summary: str | None = None
         self.color = not args.no_color and chat_input.color_enabled()
         self.encoding = getattr(sys.stdout, "encoding", None)
-        self.theme, self.legacy = cli_chat._look(args, self.color)
+        self.theme, self.legacy = cli_chat.look(args, self.color)
         self.ui = self._full_screen()
         if self.ui is not None:
             self.read_line, self.read_answer = self.ui.read_line, self.ui.dialogs.answer
@@ -57,7 +57,7 @@ class ChatStart:
             self.home / "chat_history",
             workspace=self.workspace,
             home=self.home,
-            skills=cli_session._skills_on(args),
+            skills=cli_session.skills_on(args),
         )
 
         async def read_secret(prompt: str) -> str:
@@ -90,7 +90,7 @@ class ChatStart:
             splash=self.splash,
             theme=self.theme,
             legacy_glyphs=self.legacy,
-            skills=cli_session._skills_on(args),
+            skills=cli_session.skills_on(args),
         )
 
     async def run(self) -> int:
@@ -115,8 +115,8 @@ class ChatStart:
                 app.adopt_model = self.adopt
                 if self.ui is not None:
                     self.ui.prefill("/bridge")
-            cli_chat._start_update_check(self.args, self.home, app)
-            cli_chat._start_catalog_refresh(self.args, self.home, app)
+            cli_chat.start_update_check(self.args, self.home, app)
+            cli_chat.start_catalog_refresh(self.args, self.home, app)
             try:
                 return await app.run(banner=banner)
             finally:
@@ -130,7 +130,7 @@ class ChatStart:
             if self.app is not None and self.app.provider is not None:
                 await self.app.provider.aclose()
         finally:
-            await cli_session._close_mcp(self.mcp_handles or [])
+            await cli_session.close_mcp(self.mcp_handles or [])
         if self.splash is not None:
             self.splash.close()  # the app never drew: back to the user's screen first
         if self.summary:
@@ -182,7 +182,7 @@ class ChatStart:
                 effort_chosen=args.reasoning_effort is not None,
                 model_efforts=getattr(args, "model_efforts", {}) or {},
                 # /skills and /NAME work before the session starts (the first message)
-                skills=cli_session._skills_on(args),
+                skills=cli_session.skills_on(args),
             ),
             provider=None,
             read_line=self.read_line,
@@ -215,9 +215,7 @@ class ChatStart:
     async def initialize(self, app: tui.ChatApp) -> dict[str, Any]:
         """The session's settings, provider and MCP servers, with the first message."""
         args, before = self.args, app.config
-        app.config = cli_session._session_config(
-            args, self.workspace, self.home, stream_deltas=True
-        )
+        app.config = cli_session.session_config(args, self.workspace, self.home, stream_deltas=True)
         app.config.chat = True
         app.config.reasoning_effort = before.reasoning_effort
         app.config.effort_chosen = before.effort_chosen
@@ -233,7 +231,7 @@ class ChatStart:
             app._fork_source = resume_kwargs(self.home, args.fork, workspace=self.workspace)
         if app.provider is None:
             # Drop the key from the environment before starting any MCP server.
-            app.provider = cli_session._provider(args)
+            app.provider = cli_session.provider(args)
             app.bridge_agent_args = ["--provider", args.provider, "--model", args.model]
             if args.base_url:
                 app.bridge_agent_args += ["--base-url", args.base_url]
@@ -254,9 +252,9 @@ class ChatStart:
             server = getattr(message, "server", None)  # mcp.client.ServerSkipped
             if server is not None:
                 failures[server] = str(getattr(message, "reason", ""))
-            app.write(_plain_text(message))
+            app.write(plain_text(message))
 
-        app.extra_tools, self.mcp_handles = await cli_session._mcp_tools(
+        app.extra_tools, self.mcp_handles = await cli_session.mcp_tools(
             self.args, self.home, warn=warn
         )
         app.mcp = McpState(
@@ -270,7 +268,7 @@ class ChatStart:
         if (
             self.asks_for_model
             or getattr(app.provider, "api_key", None)
-            or cli._local_url(getattr(app.provider, "base_url", self.args.base_url))
+            or cli.local_url(getattr(app.provider, "base_url", self.args.base_url))
             or not (sys.stdin.isatty() and sys.stdout.isatty())
         ):
             return

@@ -11,7 +11,7 @@ import sys
 from typing import Any
 
 from karox6.lifetime import bind_to_karox, join_karox_job
-from karox6.mcp.connection import McpClientError, _answer_to, _result
+from karox6.mcp.connection import McpClientError, answer_to, result_of
 from karox6.tools.proc import kill_tree
 
 STDERR_TAIL_CHARS = 2_000
@@ -114,7 +114,7 @@ class StdioConnection:
 
     async def _answer(self, message: dict[str, Any]) -> None:
         with contextlib.suppress(Exception):
-            await self._send(_answer_to(message))
+            await self._send(answer_to(message))
 
     async def _send(self, payload: dict[str, Any]) -> None:
         data = (json.dumps(payload) + "\n").encode("utf-8")
@@ -158,7 +158,7 @@ class StdioConnection:
             raise
         finally:
             self._waiting.pop(rid, None)
-        return _result(reply)
+        return result_of(reply)
 
     async def notify(self, method: str, params: dict[str, Any]) -> None:
         await self._send({"jsonrpc": "2.0", "method": method, "params": params})

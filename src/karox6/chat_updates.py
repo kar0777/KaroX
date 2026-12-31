@@ -6,7 +6,7 @@ import asyncio
 from typing import TYPE_CHECKING, Any
 
 from karox6 import update_process
-from karox6.tui_text import _plain_text
+from karox6.tui_text import plain_text
 
 if TYPE_CHECKING:
     from karox6.chat_jobs import Job
@@ -56,7 +56,7 @@ class Updates:
         def out(line: str) -> None:
             # Updater lines carry remote bytes (commit subjects, git/pip stderr): strip
             # terminal controls so a hostile repo cannot write CSI/OSC into the chat.
-            text = " ".join(_plain_text(line).split())
+            text = " ".join(plain_text(line).split())
             steps.append(text)
             if text:
                 loop.call_soon_threadsafe(setattr, job, "phase", f"{job.label}: {text}")
@@ -82,7 +82,7 @@ class Updates:
             tail = "".join(chat.paint("dim", f"  {line}") + "\n" for line in steps[-6:])
             chat.work.say(
                 tail
-                + chat.paint("red", f"{chat.glyph['fail']} update failed: {_plain_text(str(exc))}")
+                + chat.paint("red", f"{chat.glyph['fail']} update failed: {plain_text(str(exc))}")
                 + "\n"
             )
             return
@@ -95,7 +95,7 @@ class Updates:
         if result.status == "updated":
             self.note = ""
             text += (
-                chat.paint("bold", f"restart KaroX to use {_plain_text(result.new_version)}")
+                chat.paint("bold", f"restart KaroX to use {plain_text(result.new_version)}")
                 + chat.paint("dim", " (/quit, then karox; --continue resumes this session)")
                 + "\n"
             )
@@ -106,7 +106,7 @@ class Updates:
     def notice(self, version: str) -> None:
         """The background check found a newer version: one line, never during a turn."""
         chat = self.chat
-        version = _plain_text(version)  # parsed out of the remote repo's __init__.py
+        version = plain_text(version)  # parsed out of the remote repo's __init__.py
         self.note = version
         if not chat.work.turn_running:
             chat.write(chat.paint("cyan", f"version {version} is available: /update") + "\n")

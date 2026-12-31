@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from karox6.tui_text import _BOX_ASCII, _BOX_FANCY, Fragments, _plain_text, cell_width, clip_cells
+from karox6.tui_text import BOX_ASCII, BOX_FANCY, Fragments, cell_width, clip_cells, plain_text
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,10 +32,10 @@ def status_bar_fragments(snap: StatusSnapshot, glyph: dict[str, str], width: int
     context), then the model name is cut: the model, an effort you chose and the approval
     mode always stay. Level -1 also has the word "effort"."""
     dot = glyph["dot"]
-    model = _plain_text(snap.model) or "setup"
-    effort = _plain_text(snap.effort)
-    project = _plain_text(snap.workspace_name)
-    branch = _plain_text(snap.branch)
+    model = plain_text(snap.model) or "setup"
+    effort = plain_text(snap.effort)
+    project = plain_text(snap.workspace_name)
+    branch = plain_text(snap.branch)
     bar = glyph.get("bar", "") if len(glyph.get("bar", "")) == 2 else "#-"
     full, empty = bar[0], bar[1]
     pct = max(0, min(snap.context_pct, 100))
@@ -110,14 +110,14 @@ def key_hints(mode: str) -> list[tuple[str, str]]:
 
 
 def box_top(width: int, glyph: dict[str, str]) -> Fragments:
-    tl, tr, _bl, _br, h, _v = _BOX_FANCY if glyph.get("box") == "fancy" else _BOX_ASCII
+    tl, tr, _bl, _br, h, _v = BOX_FANCY if glyph.get("box") == "fancy" else BOX_ASCII
     return [("subtle", tl + h * max(width - 2, 0) + tr)]
 
 
 def box_bottom(width: int, glyph: dict[str, str], hints: list[tuple[str, str]]) -> Fragments:
     """The lower edge of the input box with ``hints`` (key, what) set into it on the
     right; hints that do not fit are left out from the end."""
-    _tl, _tr, bl, br, h, _v = _BOX_FANCY if glyph.get("box") == "fancy" else _BOX_ASCII
+    _tl, _tr, bl, br, h, _v = BOX_FANCY if glyph.get("box") == "fancy" else BOX_ASCII
     dot = glyph["dot"]
     shown = list(hints)
     while shown:
@@ -139,5 +139,5 @@ def box_bottom(width: int, glyph: dict[str, str], hints: list[tuple[str, str]]) 
 
 
 def box_sides(glyph: dict[str, str]) -> tuple[str, str]:
-    v = (_BOX_FANCY if glyph.get("box") == "fancy" else _BOX_ASCII)[5]
+    v = (BOX_FANCY if glyph.get("box") == "fancy" else BOX_ASCII)[5]
     return v + " ", " " + v

@@ -12,7 +12,7 @@ _OUTPUT_REDIR_OPS = {">", ">>", ">|", "<>", "&>", "&>>", ">&"}
 
 
 @dataclass(frozen=True, slots=True)
-class _Token:
+class Token:
     kind: Literal["word", "sep", "redir"]
     value: str
 
@@ -24,8 +24,8 @@ def _match_prefix(text: str, pos: int, prefixes: tuple[str, ...]) -> str | None:
     return None
 
 
-def _tokenize(text: str, shell: str = "bash") -> list[_Token]:
-    tokens: list[_Token] = []
+def tokenize(text: str, shell: str = "bash") -> list[Token]:
+    tokens: list[Token] = []
     escape = {"bash": "\\", "pwsh": "`"}.get(shell, "")
     i, n = 0, len(text)
     while i < n:
@@ -34,23 +34,23 @@ def _tokenize(text: str, shell: str = "bash") -> list[_Token]:
             i += 1
             continue
         if ch == "\n":
-            tokens.append(_Token("sep", "\n"))
+            tokens.append(Token("sep", "\n"))
             i += 1
             continue
         if text.startswith(("&&", "||"), i):
-            tokens.append(_Token("sep", text[i : i + 2]))
+            tokens.append(Token("sep", text[i : i + 2]))
             i += 2
             continue
         if shell == "bash" and text.startswith("|&", i):
-            tokens.append(_Token("sep", "|"))
+            tokens.append(Token("sep", "|"))
             i += 2
             continue
         if op := _match_prefix(text, i, _REDIR_OPS):
-            tokens.append(_Token("redir", op))
+            tokens.append(Token("redir", op))
             i += len(op)
             continue
         if ch in ";|&()":
-            tokens.append(_Token("sep", ch))
+            tokens.append(Token("sep", ch))
             i += 1
             continue
         after_redir = bool(tokens) and tokens[-1].kind == "redir"
@@ -59,7 +59,7 @@ def _tokenize(text: str, shell: str = "bash") -> list[_Token]:
             while j < n and text[j].isdigit():
                 j += 1
             if op := _match_prefix(text, j, _FD_REDIR_OPS):
-                tokens.append(_Token("redir", op))
+                tokens.append(Token("redir", op))
                 i = j + len(op)
                 continue
         if (
@@ -68,7 +68,7 @@ def _tokenize(text: str, shell: str = "bash") -> list[_Token]:
             and ch == "*"
             and (op := _match_prefix(text, i + 1, _PWSH_ALL_REDIR_OPS))
         ):
-            tokens.append(_Token("redir", op))
+            tokens.append(Token("redir", op))
             i += 1 + len(op)
             continue
         buf: list[str] = []
@@ -96,11 +96,11 @@ def _tokenize(text: str, shell: str = "bash") -> list[_Token]:
             else:
                 buf.append(c)
                 i += 1
-        tokens.append(_Token("word", "".join(buf)))
+        tokens.append(Token("word", "".join(buf)))
     return tokens
 
 
-def _split_redirections(segment: list[_Token]) -> tuple[list[str], list[str], list[str]]:
+def split_redirections(segment: list[Token]) -> tuple[list[str], list[str], list[str]]:
     """Separate command arguments from redirection operators and their targets.
 
     Returns ``(args, output_targets, herestrings)``.
@@ -127,7 +127,7 @@ def _split_redirections(segment: list[_Token]) -> tuple[list[str], list[str], li
     return args, outputs, herestrings
 
 
-def _substitutions(text: str, shell: str) -> list[str]:
+def substitutions(text: str, shell: str) -> list[str]:
     """Bodies of ``$(...)`` and backtick substitutions that the shell would execute.
 
     Single quotes are literal only outside double quotes, and ``$(...)`` may nest.

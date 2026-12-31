@@ -25,12 +25,12 @@ from urllib.parse import urlsplit
 
 from karox6.mcp.http_wire import (
     MAX_BODY,
-    _BadRequest,
-    _declared_length,
-    _json,
-    _read_body,
-    _read_head,
-    _write_response,
+    BadRequest,
+    declared_length,
+    json_response,
+    read_body,
+    read_head,
+    write_response,
 )
 from karox6.mcp.oauth import OAuth
 from karox6.mcp.protocol import McpServer, parse_error
@@ -84,7 +84,7 @@ class HttpMcp:
         self._open += 1
         try:
             while True:
-                head = await asyncio.wait_for(_read_head(reader), HEAD_TIMEOUT_S)
+                head = await asyncio.wait_for(read_head(reader), HEAD_TIMEOUT_S)
                 if head is None:
                     break
                 method, target, headers = head
@@ -94,21 +94,23 @@ class HttpMcp:
                 # the server buffer large uploads: a small body is dropped, a large one
                 # ends the connection.
                 early = self.precheck(method, target, headers)
-                if early is not None and _declared_length(headers) > DRAIN_LIMIT:
-                    _write_response(writer, *early, keep_alive=False)
+                if early is not None and declared_length(headers) > DRAIN_LIMIT:
+                    write_response(writer, *early, keep_alive=False)
                     await writer.drain()
                     break
                 limit = MAX_BODY if early is None else DRAIN_LIMIT
-                body = await asyncio.wait_for(_read_body(reader, headers, limit), BODY_TIMEOUT_S)
+                body = await asyncio.wait_for(read_body(reader, headers, limit), BODY_TIMEOUT_S)
                 status, out, payload = early or await self.respond(method, target, headers, body)
                 self._log_request(method, target, status, headers)
-                _write_response(writer, status, out, payload, keep_alive=keep)
+                write_response(writer, status, out, payload, keep_alive=keep)
                 await writer.drain()
                 if not keep:
                     break
-        except _BadRequest:
+        except BadRequest:
             with contextlib.suppress(Exception):
-                _write_response(writer, *_json(400, {"error": "bad request"}), keep_alive=False)
+                write_response(
+                    writer, *json_response(400, {"error": "bad request"}), keep_alive=False
+                )
                 await writer.drain()
         except (ConnectionError, asyncio.IncompleteReadError, TimeoutError):
             pass
@@ -140,7 +142,7 @@ class HttpMcp:
         # Other paths answer 404 for every origin: connector hosts probe OAuth discovery
         # (/.well-known/...) and read a 404 as "no sign-in needed".
         if origin and endpoint and not (authorized or preflight or self._origin_ok(origin)):
-            return _json(403, {"error": "origin not allowed"})
+            return json_response(403, {"error": "origin not allowed"})
         cors = self._cors(origin)
         if preflight:
             # Browsers send CORS preflights without credentials: answer before the token check.
@@ -157,8 +159,10 @@ class HttpMcp:
         if not authorized:
             if path.startswith(self.path) and self.oauth is not None:
                 challenge = self.oauth.challenge_header(headers)
-                return _json(401, {"error": "unauthorized"}, {**cors, **challenge})
-            return _json(401 if path.startswith(self.path) else 404, {"error": "not found"}, cors)
+                return json_response(401, {"error": "unauthorized"}, {**cors, **challenge})
+            return json_response(
+                401 if path.startswith(self.path) else 404, {"error": "not found"}, cors
+            )
         return None
 
     async def respond(
@@ -178,17 +182,17 @@ class HttpMcp:
             if session_id and SESSION_ID.fullmatch(session_id) and session_id not in self.ended:
                 _remember(self.ended, session_id, None)
                 return 200, cors, b""
-            return _json(404, {"error": "unknown session"}, cors)
+            return json_response(404, {"error": "unknown session"}, cors)
         if method != "POST":
             return 405, {**cors, "Allow": "POST, DELETE"}, b""
         try:
             message = json.loads(body)
         except (ValueError, RecursionError) as exc:
-            return _json(400, parse_error(str(exc) or type(exc).__name__), cors)
+            return json_response(400, parse_error(str(exc) or type(exc).__name__), cors)
         batch = isinstance(message, list)
         items = message if batch else [message]
         if batch and not 0 < len(items) <= MAX_BATCH:
-            return _json(
+            return json_response(
                 400,
                 {
                     "jsonrpc": "2.0",
@@ -206,7 +210,7 @@ class HttpMcp:
             session_id = secrets.token_hex(16)
             extra["Mcp-Session-Id"] = session_id
         elif not session_id:
-            return _json(
+            return json_response(
                 400,
                 {
                     "jsonrpc": "2.0",
@@ -216,7 +220,7 @@ class HttpMcp:
                 cors,
             )
         elif session_id in self.ended or not SESSION_ID.fullmatch(session_id):
-            return _json(
+            return json_response(
                 404,
                 {
                     "jsonrpc": "2.0",
@@ -238,7 +242,7 @@ class HttpMcp:
         if not replies:
             return 202, {**cors, **extra}, b""
         payload = replies if batch else replies[0]
-        return _json(200, payload, {**cors, **extra})
+        return json_response(200, payload, {**cors, **extra})
 
     def unmount(self, target: str) -> str:
         if self.mount and (

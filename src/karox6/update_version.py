@@ -9,9 +9,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from karox6.update_process import _run, _same_python
+from karox6.update_process import run, same_python
 
-_VERSION_LINE = re.compile(r"""^__version__\s*=\s*["']([^"']+)["']""", re.MULTILINE)
+VERSION_LINE = re.compile(r"""^__version__\s*=\s*["']([^"']+)["']""", re.MULTILINE)
 _PEP440 = re.compile(
     r"^v?(\d+(?:\.\d+)*)(?:[-_.]?(a|b|rc|alpha|beta|c)[-_.]?(\d*))?"
     r"(?:[-_.]?post[-_.]?(\d*))?(?:[-_.]?dev[-_.]?(\d*))?(?:\+.*)?$",
@@ -54,7 +54,7 @@ def newer(candidate: str, current: str) -> bool:
 def installed(python: str | None = None, *, ask: bool = False) -> Installed:
     """The KaroX version and build of ``python``: this process's when None or the same
     interpreter, unless ``ask`` (after an install the running process is out of date)."""
-    if not ask and _same_python(python):
+    if not ask and same_python(python):
         from karox6 import __version__
 
         build = _build_info()
@@ -66,7 +66,7 @@ def installed(python: str | None = None, *, ask: bool = False) -> Installed:
         "print(json.dumps({'version': karox6.__version__, 'commit': info.get('COMMIT', ''),"
         " 'branch': info.get('BRANCH', '')}))"
     )
-    proc = _run([python or sys.executable, "-c", code], timeout=60)
+    proc = run([python or sys.executable, "-c", code], timeout=60)
     if proc.returncode != 0:
         return Installed("0")
     data = json.loads(proc.stdout.strip().splitlines()[-1])

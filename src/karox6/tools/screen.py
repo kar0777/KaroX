@@ -13,8 +13,8 @@ from typing import Any
 
 from karox6.tools.base import ToolContext, ToolResult
 from karox6.tools.png import ScreenError
-from karox6.tools.screen_posix import _posix_capture
-from karox6.tools.screen_windows import _win_capture, _win_windows
+from karox6.tools.screen_posix import posix_capture
+from karox6.tools.screen_windows import win_capture, win_windows
 from karox6.tools.shot import DEFAULT_WIDTH, MAX_WIDTH, MIN_WIDTH, Shot
 
 CAPTURE_TIMEOUT_S = 30
@@ -72,14 +72,14 @@ class ScreenshotTool:
 def capture(window: str | None = None, max_width: int = DEFAULT_WIDTH) -> Shot:
     """The whole desktop, or the topmost visible window whose title contains ``window``."""
     if sys.platform == "win32":
-        return _win_capture(window, max_width)
-    return _posix_capture(window, max_width)
+        return win_capture(window, max_width)
+    return posix_capture(window, max_width)
 
 
 def windows_text() -> str:
     if sys.platform != "win32":
         raise ScreenError(f"list_windows is not supported on this platform ({sys.platform})")
-    windows = _win_windows()
+    windows = win_windows()
     if not windows:
         return "No visible windows with a title."
     lines = [

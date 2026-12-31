@@ -11,14 +11,14 @@ import pytest
 from tests.scripted import ScriptedProvider, Turn
 
 from karox6 import chat_input, chat_render, cli, cli_session, update_process, update_version
-from karox6.chat_input import _plain_read
+from karox6.chat_input import plain_read
 from karox6.core import events as ev
 from karox6.core.config import SessionConfig
 from karox6.core.digest import brief
 from karox6.core.store import CANCELLED_RESULT
 from karox6.tools.base import ApprovalRequest, ToolResult
 from karox6.tui import ChatApp
-from karox6.tui_text import Palette, _glyphs, short_path
+from karox6.tui_text import Palette, glyph_set, short_path
 
 
 class FakeTerm:
@@ -392,8 +392,8 @@ def test_effort_completion_copy_does_not_call_a_clamped_none_the_provider_defaul
 def test_helpers():
     assert Palette(True)("red", "x") == "\x1b[31mx\x1b[0m"
     assert Palette(False)("red", "x") == "x"
-    assert _glyphs("cp1252")["tool"] == "*"
-    assert _glyphs("utf-8")["tool"] == "●"
+    assert glyph_set("cp1252")["tool"] == "*"
+    assert glyph_set("utf-8")["tool"] == "●"
     assert brief('{"command": "a  b\\nc"}') == "a b c"
     assert brief("x" * 200, limit=10) == "xxxxxxx..."
 
@@ -445,11 +445,11 @@ def test_cli_reaches_prompt_without_runtime_setup(tmp_path, monkeypatch):
     monkeypatch.setattr(chat_input, "terminal_io", terminal_io)
     monkeypatch.setattr(chat_input, "stdout_write", captured.append)
     monkeypatch.setattr(chat_input, "secret_reader", unexpected)
-    monkeypatch.setattr(cli_session, "_provider", unexpected)
-    monkeypatch.setattr(cli_session, "_mcp_tools", unexpected)
+    monkeypatch.setattr(cli_session, "provider", unexpected)
+    monkeypatch.setattr(cli_session, "mcp_tools", unexpected)
     assert cli.main(["chat", "--home", str(tmp_path), "--cwd", str(tmp_path)]) == 0
     assert "configured" in captured[0]
-    assert captured.count(_glyphs(sys.stdout.encoding)["prompt"]) == 3
+    assert captured.count(glyph_set(sys.stdout.encoding)["prompt"]) == 3
     assert not (tmp_path / "sessions").exists()
 
 
@@ -479,9 +479,9 @@ def test_cli_initializes_after_input_and_reuses_runtime(tmp_path, monkeypatch, c
 
     monkeypatch.setenv("KAROX_CONFIG", str(tmp_path / "missing.toml"))
     monkeypatch.setattr(chat_input, "terminal_io", lambda history, **kwargs: (read, read))
-    monkeypatch.setattr(cli_session, "_provider", create_provider)
-    monkeypatch.setattr(cli_session, "_mcp_tools", connect)
-    monkeypatch.setattr(cli_session, "_close_mcp", close)
+    monkeypatch.setattr(cli_session, "provider", create_provider)
+    monkeypatch.setattr(cli_session, "mcp_tools", connect)
+    monkeypatch.setattr(cli_session, "close_mcp", close)
     assert cli.main(["chat", "--model", "test", "--home", str(tmp_path)]) == 0
     assert timeline == ["first task", "provider", "mcp", "second task", "/quit", "closed"]
     capture = capsys.readouterr()
@@ -506,7 +506,7 @@ def run_chat_with_effort(tmp_path, monkeypatch, lines, *extra_args):
 
     monkeypatch.setenv("KAROX_CONFIG", str(tmp_path / "missing.toml"))
     monkeypatch.setattr(chat_input, "terminal_io", lambda history, **kwargs: (read, read))
-    monkeypatch.setattr(cli_session, "_provider", lambda args: provider)
+    monkeypatch.setattr(cli_session, "provider", lambda args: provider)
     code = cli.main(
         [
             "chat",
@@ -609,7 +609,7 @@ import sys
 from karox6 import cli, cli_session
 from tests.scripted import ScriptedProvider, Turn
 provider = ScriptedProvider([Turn(text="\x1b[31mОтвет\x1b[0m")])
-cli_session._provider = lambda args: provider
+cli_session.provider = lambda args: provider
 assert cli.main(["chat", "--model", "test", "--no-mcp", "--home", sys.argv[1]]) == 0
 assert provider.requests[0].messages[0].content == "Привет мир"
 """
@@ -1140,7 +1140,7 @@ def test_piped_input_answers_no_question(tmp_path, monkeypatch):
         term,
         extra_tools=[ApprovalTool()],
     )
-    app._read_answer = _plain_read
+    app._read_answer = plain_read
     monkeypatch.setattr(sys, "stdin", io.StringIO("a\n"))
     asyncio.run(app.run())
     assert tool_results(app.session) == ["denied by user"]

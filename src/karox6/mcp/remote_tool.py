@@ -18,7 +18,7 @@ import httpx
 from karox6.context.spill import limit_output
 from karox6.mcp.connection import CALL_TIMEOUT_S, Connection, McpClientError
 from karox6.mcp.http_connection import CONNECT_TIMEOUT_S
-from karox6.mcp.launch import _initialize, _open
+from karox6.mcp.launch import initialize, open_connection
 from karox6.mcp.schema import portable
 from karox6.mcp.stdio_connection import StdioConnection
 from karox6.tools.base import ToolContext, ToolResult
@@ -58,12 +58,12 @@ class McpServerHandle:
                 raise connection.gone(f"server exited and was restarted {MAX_RESTARTS} times")
             self.restarts += 1
             await connection.close()
-            fresh = await _open(self.spec)
+            fresh = await open_connection(self.spec)
             if not isinstance(fresh, StdioConnection):  # the spec of a stdio server
                 await fresh.close()
                 raise McpClientError("cannot restart: the server is no longer a local command")
             try:
-                await _initialize(fresh)
+                await initialize(fresh)
             except BaseException as exc:
                 await fresh.close()
                 self.connection = fresh  # dead as well; its stderr tells the next caller why

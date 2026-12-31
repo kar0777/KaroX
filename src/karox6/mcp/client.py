@@ -32,16 +32,16 @@ from typing import Any
 
 from karox6.mcp.connection import call_timeout
 from karox6.mcp.http_connection import CONNECT_TIMEOUT_S
-from karox6.mcp.launch import _initialize, _open, _words
+from karox6.mcp.launch import expand_words, initialize, open_connection
 from karox6.mcp.remote_tool import McpServerHandle, McpTool
 
 MAX_TOOL_PAGES = 1000
 
 
 async def connect(name: str, spec: dict[str, Any], home: Path | None = None) -> McpServerHandle:
-    connection = await _open(spec, home)
+    connection = await open_connection(spec, home)
     try:
-        info = await _initialize(connection)
+        info = await initialize(connection)
         capabilities = info.get("capabilities")
         tools: list[dict[str, Any]] = []
         # A server that declares its capabilities without "tools" (resources or prompts
@@ -86,7 +86,7 @@ def describe_server(spec: dict[str, Any]) -> tuple[str, str]:
     if spec.get("url"):
         return "http", str(spec["url"])
     try:
-        return "stdio", " ".join(word for word in _words(spec) if word)
+        return "stdio", " ".join(word for word in expand_words(spec) if word)
     except ValueError:  # a quote that is never closed
         return "stdio", f"{spec.get('command')} {spec.get('args')}"
 

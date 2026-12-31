@@ -18,7 +18,7 @@ from karox6.tools.base import ToolContext, ToolResult
 from karox6.tools.files import heavy_folders, leaving_out, repo_root
 
 WALK_TIMEOUT_S = 15
-_SKIP_DIRS = {
+SKIP_DIRS = {
     ".git",
     ".hg",
     ".svn",
@@ -37,7 +37,7 @@ _SKIP_DIRS = {
 GLOB_MAX = 100
 
 
-def _plain_glob(pattern: str, root: Path) -> str:
+def plain_glob(pattern: str, root: Path) -> str:
     """The pattern relative to ``root``: ``./src/*.py`` and ``C:\\repo\\src\\*.py`` mean
     ``src/*.py``. A backslash stays before a bracket or brace (it takes it literally)."""
     pat = re.sub(r"\\(?![\[\]{}])", "/", pattern.strip())
@@ -116,7 +116,7 @@ def _alternatives(pat: str, start: int) -> tuple[int, list[str]]:
     return -1, []
 
 
-def _list_files(root: Path) -> list[str]:
+def list_files(root: Path) -> list[str]:
     """Paths relative to ``root`` (forward slashes), without what git ignores."""
     listed = _git_ls_files(root)
     return _walk(root) if listed is None else listed
@@ -128,7 +128,7 @@ def _walk(root: Path) -> list[str]:
     top = len(str(root)) + (not str(root).endswith(os.sep))
     until = time.monotonic() + WALK_TIMEOUT_S
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS]
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
         folder = dirpath[top:].replace(os.sep, "/")
         out += [f"{folder}/{name}" for name in filenames] if folder else filenames
         if time.monotonic() > until:  # a disk of data below: what was found has to do
@@ -136,7 +136,7 @@ def _walk(root: Path) -> list[str]:
     return out
 
 
-def _skipped(root: Path) -> list[str]:
+def heavy_below(root: Path) -> list[str]:
     """The repository's huge untracked folders below ``root``, relative to it."""
     repo = repo_root(root)
     below = [repo / f for f in heavy_folders(repo) if (repo / f).is_relative_to(root)]
@@ -147,7 +147,7 @@ def _git_ls_files(root: Path) -> list[str] | None:
     listing = ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
     try:
         proc = subprocess.run(
-            [*listing, *leaving_out(_skipped(root))],
+            [*listing, *leaving_out(heavy_below(root))],
             cwd=root,
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -161,12 +161,12 @@ def _git_ls_files(root: Path) -> list[str] | None:
     return [p for p in proc.stdout.decode("utf-8", "replace").split("\0") if p]
 
 
-def _resolve_root(args: dict[str, Any], ctx: ToolContext) -> Path:
+def resolve_root(args: dict[str, Any], ctx: ToolContext) -> Path:
     raw = args.get("path")
     return ctx.resolve(str(raw)) if raw else ctx.workspace
 
 
-def _shown(path: Path, ctx: ToolContext) -> str:
+def shown_path(path: Path, ctx: ToolContext) -> str:
     try:
         rel = path.relative_to(ctx.workspace).as_posix()
         return rel or "."
@@ -193,14 +193,14 @@ class GlobTool:
     read_only = True
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolResult:
-        root = _resolve_root(args, ctx)
+        root = resolve_root(args, ctx)
         if not root.is_dir():
-            return ToolResult(f"Error: {_shown(root, ctx)} is not a directory.", is_error=True)
+            return ToolResult(f"Error: {shown_path(root, ctx)} is not a directory.", is_error=True)
         pattern = str(args["pattern"])
         matches = await asyncio.to_thread(_glob, root, pattern)
         if not matches:
             return ToolResult("No files found.")
-        prefix = _prefix(root, ctx)
+        prefix = rel_prefix(root, ctx)
         paths = [prefix + m for m in matches]
         if len(paths) <= GLOB_MAX:
             return ToolResult("\n".join(paths))
@@ -213,7 +213,7 @@ class GlobTool:
 
 
 def _glob(root: Path, pattern: str) -> list[str]:
-    pattern = _plain_glob(pattern, root)
+    pattern = plain_glob(pattern, root)
     regex = glob_regex(pattern)
     stamped = _stamped(root, regex, _git_ls_files(root) or [])
     if not stamped:  # among the ignored files, or no repository
@@ -235,6 +235,6 @@ def _stamped(root: Path, regex: re.Pattern[str], files: list[str]) -> list[tuple
     return out
 
 
-def _prefix(base: Path, ctx: ToolContext) -> str:
-    shown = _shown(base, ctx)
+def rel_prefix(base: Path, ctx: ToolContext) -> str:
+    shown = shown_path(base, ctx)
     return "" if shown == "." else shown.rstrip("/") + "/"
