@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from karox6 import cli_session, update_version
+from karox6 import cli_session
 from karox6.cli_interrupts import Interrupts, run_async
 
 
@@ -113,7 +113,7 @@ def start_update_check(args: argparse.Namespace, home: Path, app: Any) -> None:
     import asyncio
     import threading
 
-    from karox6 import update
+    from karox6 import update, update_version
 
     # /update installs from this source even when the background check below is off.
     settings = {k: getattr(args, k, None) for k in ("update_repo", "update_branch")}

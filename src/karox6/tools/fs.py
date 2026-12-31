@@ -286,6 +286,3 @@ def outside_note(ctx: ToolContext, path: Path) -> str:
     except ValueError:
         return " (outside the workspace)"
     return ""
-
-
-# --- matching -----------------------------------------------------------------

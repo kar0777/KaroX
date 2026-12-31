@@ -1,4 +1,4 @@
-"""What an OpenAI-compatible server's error means."""
+"""What a model server's error means, whatever the protocol."""
 
 from __future__ import annotations
 

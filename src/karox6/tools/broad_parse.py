@@ -39,7 +39,22 @@ _NOT_A_RUN = {
     "--setup-plan",
 }
 # what may stand beside the tests: commands that change no file, whatever their arguments
-READERS = {"echo", "true", "pwd", "sleep", "ls", "cat", "head", "tail", "grep"}
+READERS = {
+    "echo",
+    "true",
+    "pwd",
+    "sleep",
+    "ls",
+    "cat",
+    "head",
+    "tail",
+    "grep",
+    "wc",
+    "diff",
+    "comm",
+    "cut",
+    "tr",
+}
 
 
 @dataclass(slots=True)

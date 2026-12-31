@@ -12,9 +12,8 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
-from karox6 import cli_output, cli_session, update_process
+from karox6 import cli_output, cli_session
 from karox6.cli_args import build_parser
 from karox6.cli_chat import chat
 from karox6.cli_interrupts import run_async
@@ -166,7 +165,7 @@ def _uninstall(args: argparse.Namespace) -> int:
 
 
 def _update(args: argparse.Namespace, settings: dict[str, Any]) -> int:
-    from karox6 import update
+    from karox6 import update, update_process
     from karox6.tui_text import plain_text
 
     source = update.Source.from_settings(settings, args.repo, args.branch)
@@ -252,9 +251,3 @@ async def _run_async(args: argparse.Namespace, task: str) -> int:
         await provider.aclose()
         await cli_session.close_mcp(mcp_handles)
     return EXIT_CODES.get(status, 1)
-
-
-def local_url(url: str | None) -> bool:
-    """A model server on this machine (Ollama, LM Studio, ...) usually needs no key."""
-    host = urlsplit(url or "").hostname or ""
-    return host in ("localhost", "127.0.0.1", "::1")

@@ -31,8 +31,32 @@ _BEFORE_A_RUNNER = {
 # pytest options. Reports: final_check has its own. Flags and values are passed on.
 _REPORT = {"--tb", "--durations", "--color", "--maxfail"}
 _FLAGS = {"--no-cov", "--forked", "--strict-markers", "--runslow", "--run-slow"}
-REPORT_FLAGS = {"--no-header", "--no-summary", "--verbose", "--quiet", "--exitfirst"}
-VALUES = {"-p", "-c", "-o", "-n", "-W", "-m", "--ignore", "--ignore-glob", "--deselect"}
+REPORT_FLAGS = {
+    "--no-header",
+    "--no-summary",
+    "--verbose",
+    "--quiet",
+    "--exitfirst",
+    "--showlocals",
+    "--disable-warnings",
+    "--continue-on-collection-errors",
+}
+VALUES = {
+    "-p",
+    "-c",
+    "-o",
+    "-n",
+    "-W",
+    "-m",
+    "--ignore",
+    "--ignore-glob",
+    "--deselect",
+    "--timeout",
+    "--import-mode",
+    "--rootdir",
+    "--confcutdir",
+    "--dist",
+}
 
 
 def statements(command: str) -> list[tuple[int, int, str]]:

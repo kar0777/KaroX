@@ -27,10 +27,8 @@ from karox6.tools.globs import (
 )
 from karox6.tools.grep_python import MATCH_LINE_CHARS, grep_py
 from karox6.tools.ripgrep import (
-    GREP_LINE_MAX,
     GREP_TIMEOUT_S,
     RG_FLAGS,
-    RG_LINES,
     Hit,
     cut_line,
     parse_counts,
@@ -42,10 +40,6 @@ from karox6.tools.ripgrep import (
 
 GREP_MAX = 250
 GREP_CONTEXT_MAX = 10
-RG_LINES.append(f"--max-columns={4 * GREP_LINE_MAX}")  # in bytes, so never a shorter line
-
-
-# --- glob pattern matching (gitignore-like: no slash = match the basename anywhere) -------
 
 
 class GrepTool:

@@ -1,7 +1,7 @@
 """Full-screen terminal UI built with prompt_toolkit's Application.
 
 Keeps ChatApp's logic untouched by implementing its injected I/O callables
-(``write``, ``read_line``, ``read_answer``, ``read_secret``) and ``display_factory``
+(``write``, ``read_line``, the questions of ``dialogs``) and ``display_factory``
 over one persistent alternate-screen ``Application``.
 """
 

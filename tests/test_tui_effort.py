@@ -8,6 +8,8 @@ from tests.scripted import ScriptedProvider, Turn
 from tests.tui_kit import FakeTerm, make_app
 
 from karox6 import chat_input, cli, cli_session
+from karox6.core.config import SessionConfig
+from karox6.tui import ChatApp
 
 
 def run_chat_with_effort(tmp_path, monkeypatch, lines, *extra_args):
@@ -231,3 +233,20 @@ def test_the_default_effort_follows_the_model_but_a_choice_stays(tmp_path):
         app.config.effort_chosen = False
         asyncio.run(app.run())
         assert [r.reasoning_effort for r in provider.requests] == expected
+
+
+def test_before_the_first_message_the_effort_is_checked_for_the_address_given(tmp_path):
+    term = FakeTerm(["/effort banana", "/effort none"])
+    config = SessionConfig(
+        model="meta-llama/llama-4", workspace=tmp_path, provider_name="openai-chat"
+    )
+    app = ChatApp(
+        config=config,
+        provider=None,
+        read_line=term.read_line,
+        write=term.write,
+        effort_base_url="https://openrouter.ai/api/v1",
+    )
+    assert asyncio.run(app.run()) == 0
+    assert "'banana' is not supported" in term.text
+    assert app.config.reasoning_effort == "none"

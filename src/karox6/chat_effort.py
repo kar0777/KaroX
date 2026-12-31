@@ -36,9 +36,7 @@ class EffortChoice:
         self._show()
 
     def url(self) -> str | None:
-        return getattr(self.chat.provider, "base_url", None) or getattr(
-            self, "effort_base_url", None
-        )
+        return getattr(self.chat.provider, "base_url", None) or self.chat.effort_base_url
 
     def _show(self) -> None:
         chat = self.chat

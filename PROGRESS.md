@@ -3034,3 +3034,5 @@ Asked for: a leap that costs nothing. Looked at first: what KaroX loses in long 
 - Tests split by topic with shared kits (`tests/*_kit.py`); three provider protocols share nine tests. No test was dropped: 1,454 test functions before, 1,436 after (27 became 9 with three cases each).
 - Looking for the slowest tests showed a fault of KaroX itself: SIGINT ignored by the commands of a KaroX started in the background (see CHANGELOG).
 - Whole suite: 140 files in about 140 s on a 4-core cloud machine; on GitHub, one after another, 9 to 13 minutes.
+- Breaking the safety code on purpose: tests caught 126 of 150 breaks; the gaps that mattered (expiry of tokens, long `rm` flags, hooks after a refusal) have tests now.
+- An independent review of the division found one fault: before the first message `/effort` had lost the address given on the command line, so OpenRouter's levels were not applied. Lists filled by another module at import time are whole where they are defined again. Random input and the 71 situations give the same results as 6.0.0b11 on Linux, Windows and macOS.

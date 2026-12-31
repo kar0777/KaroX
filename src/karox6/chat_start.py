@@ -13,8 +13,9 @@ import shutil
 import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
-from karox6 import chat_input, cli, cli_chat, cli_session, tui
+from karox6 import chat_input, cli_chat, cli_session, tui
 from karox6.chat_features import McpState
 from karox6.core.config import SessionConfig
 from karox6.core.store import resume_kwargs
@@ -268,7 +269,7 @@ class ChatStart:
         if (
             self.asks_for_model
             or getattr(app.provider, "api_key", None)
-            or cli.local_url(getattr(app.provider, "base_url", self.args.base_url))
+            or _local_url(getattr(app.provider, "base_url", self.args.base_url))
             or not (sys.stdin.isatty() and sys.stdout.isatty())
         ):
             return
@@ -302,3 +303,9 @@ class ChatStart:
                 self.app.config.reasoning_effort, _note = self._effort()
             except ValueError:
                 self.app.config.reasoning_effort = None
+
+
+def _local_url(url: str | None) -> bool:
+    """A model server on this machine (Ollama, LM Studio, ...) usually needs no key."""
+    host = urlsplit(url or "").hostname or ""
+    return host in ("localhost", "127.0.0.1", "::1")

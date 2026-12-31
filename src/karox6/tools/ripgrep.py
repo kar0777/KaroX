@@ -19,7 +19,13 @@ GREP_TIMEOUT_S = 60
 GREP_OUTPUT_BYTES = 8_000_000  # a word in every line of a large log: stop there
 GREP_LINE_MAX = 500
 Hit = tuple[str, int, str]  # file, line number, line (cut to GREP_LINE_MAX)
-RG_LINES = ["--no-heading", "--line-number", "--column", "--max-columns-preview"]
+RG_LINES = [
+    "--no-heading",
+    "--line-number",
+    "--column",
+    "--max-columns-preview",
+    f"--max-columns={4 * GREP_LINE_MAX}",  # in bytes, so never a shorter line
+]
 RG_FLAGS = {"content": RG_LINES, "files": ["--files-with-matches"], "count": ["--count"]}
 
 

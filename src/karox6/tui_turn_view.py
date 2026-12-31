@@ -11,8 +11,6 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from karox6.tui_app import FullScreenTui
 
-    pass
-
 
 class FullScreenTurnView:
     """Lightweight TurnView binding ChatApp turns to the persistent FullScreenTui."""
