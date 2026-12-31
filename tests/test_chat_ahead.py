@@ -1,0 +1,105 @@
+"""A local model gets ready while the first message is typed."""
+
+import asyncio
+
+import pytest
+from tests.scripted import ScriptedProvider, Turn
+from tests.tui_kit import FakeTerm, make_app
+
+from karox6.core.config import SessionConfig
+from karox6.providers.base import ProviderError
+
+LOCAL = "http://127.0.0.1:11434/v1"
+
+
+class LocalModel(ScriptedProvider):
+    def __init__(self, turns, reads=0.0, picky=False):
+        super().__init__(turns)
+        self.picky = picky
+        self.reads, self.log, self.expected = reads, [], True
+        self.last = "." if picky else "read"
+
+    async def load(self, model):
+        self.log.append(f"load {model}")
+        await asyncio.sleep(0)
+
+    async def complete(self, request, on_delta=None):
+        text = request.messages[-1].content if request.messages else "read"
+        self.log.append(text)
+        if text == "read" and self.picky:
+            raise ProviderError("invalid_request", "No user query found in messages.")
+        if text in ("read", "."):
+            try:
+                await asyncio.sleep(self.reads)
+            except asyncio.CancelledError:
+                self.log.append("stopped")
+                raise
+            self.ahead = request
+            return None
+        return await ScriptedProvider.complete(self, request, on_delta)
+
+
+class SlowTyper(FakeTerm):
+    """Types the first line once the model has something to read."""
+
+    async def read_line(self, prompt):
+        for _ in range(500 if self.model.expected else 5):
+            if self.model.log[-1:] == [self.model.last]:
+                break
+            await asyncio.sleep(0.02)
+        return await super().read_line(prompt)
+
+
+def chat(tmp_path, provider, url=LOCAL, lines=("hello", "/quit")):
+    opened = []
+
+    async def initialize(app):
+        opened.append(1)
+        await asyncio.sleep(0)
+        return {}
+
+    provider.expected = url == LOCAL
+    term = SlowTyper(lines)
+    term.model = provider
+    app, _ = make_app(tmp_path, [], term, initialize=initialize, effort_base_url=url)
+    app.provider = provider
+    assert isinstance(app.config, SessionConfig)
+    asyncio.run(app.run())
+    return app, opened
+
+
+def test_the_instructions_are_read_before_the_first_message(tmp_path):
+    model = LocalModel([Turn(text="hi")])
+    app, opened = chat(tmp_path, model)
+    assert model.log == ["load test", "read", "hello"]
+    first = model.requests[0]
+    assert (model.ahead.system, model.ahead.tools) == (first.system, first.tools)
+    assert model.ahead.max_output_tokens == 1
+    assert [m.content for m in app.session.messages] == ["hello", "hi"]  # no trace of it
+    assert opened == [1]
+
+
+def test_the_first_message_does_not_wait_for_it(tmp_path):
+    model = LocalModel([Turn(text="hi")], reads=60)
+    app, _ = chat(tmp_path, model)
+    assert model.log == ["load test", "read", "stopped", "hello"]
+    assert app.session.messages[-1].content == "hi"
+
+
+@pytest.mark.parametrize("url", [None, "https://api.openai.com/v1"])
+def test_a_paid_model_is_asked_nothing_early(tmp_path, url):
+    model = LocalModel([Turn(text="hi")])
+    chat(tmp_path, model, url)
+    assert model.log == ["hello"]
+
+
+def test_leaving_the_chat_ends_it(tmp_path):
+    model = LocalModel([], reads=60)
+    chat(tmp_path, model, lines=("/quit",))
+    assert model.log == ["load test", "read", "stopped"]
+
+
+def test_a_server_that_insists_on_a_user_message_gets_one(tmp_path):
+    model = LocalModel([Turn(text="hi")], picky=True)
+    chat(tmp_path, model)
+    assert model.log == ["load test", "read", ".", "hello"]

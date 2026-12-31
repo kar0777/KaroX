@@ -5,6 +5,7 @@ the server itself. Without that it took a 4,096 token window for one of 400,000.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from dataclasses import dataclass, field
 from typing import Any
@@ -33,6 +34,7 @@ class LocalProvider(OpenAIChatProvider):
     window: int | None = None  # what the server gives the model
     tip: str = ""  # for the user, said once
     _asked: str | None = None
+    _loading: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     _ollama: ollama.OllamaModel | None = field(default=None, repr=False)
 
     def _proxied(self) -> bool:
@@ -43,12 +45,7 @@ class LocalProvider(OpenAIChatProvider):
     ) -> ModelResponse:
         import httpx
 
-        if self._asked != request.model:
-            try:
-                await self._ask(request.model)
-            except httpx.TransportError as exc:
-                raise network_error(exc) from exc
-            self._asked = request.model
+        await self.load(request.model)
         if self._ollama is None:
             return await OpenAIChatProvider._attempt(self, request, on_delta)
         try:
@@ -57,6 +54,19 @@ class LocalProvider(OpenAIChatProvider):
             raise network_error(exc) from exc
         except json.JSONDecodeError as exc:
             raise ProviderError("server", f"invalid JSON from server: {exc}") from exc
+
+    async def load(self, model: str) -> None:
+        """Have the server get ``model`` ready, once (chat_ahead does it early)."""
+        import httpx
+
+        async with self._loading:
+            if self._asked == model:
+                return
+            try:
+                await self._ask(model)
+            except httpx.TransportError as exc:
+                raise network_error(exc) from exc
+            self._asked = model
 
     async def _ask(self, model: str) -> None:
         """Which server this is and how large a window it gives ``model``."""

@@ -107,6 +107,7 @@ def _download(
         size = f" ({size_gb} GB)"
         write("Ollama is running and has no model yet.\n")
     if ask(f"Download {model}{size}, free, from ollama.com? [Y/n] ").strip().lower() in ("n", "no"):
+        write(f"There is no model to work with. Later: ollama pull {model}\n")
         return None
     try:
         pull(server, model, write)

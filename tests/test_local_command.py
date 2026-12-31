@@ -56,7 +56,9 @@ def test_an_empty_ollama_offers_a_model_that_fits(monkeypatch):
     said, ask, write = talk("")
     assert choose(None, ask, write) == (ollama, "qwen3.5:9b")
     assert "6.6 GB" in "".join(said)
-    assert choose(None, *talk("n")[1:]) is None
+    said, ask, write = talk("n")
+    assert choose(None, ask, write) is None
+    assert "ollama pull qwen3.5:9b" in said[-1]
     assert pulled == ["qwen3.5:9b"]
 
 
