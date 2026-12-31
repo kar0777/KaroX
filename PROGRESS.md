@@ -3026,3 +3026,11 @@ Asked for: a leap that costs nothing. Looked at first: what KaroX loses in long 
 - `AnthropicProvider.build_body`, `Chrome._on_event`, `digest.outcome` split. Old against new on random input: 20,000 requests and 48,000 browser events the same; 60,000 one-line results the same except 33 directory listings of a form `read` never gives.
 - Three independent reviews of everything since b11 (Codex, read only) found nine faults, all of the clean-up or the new code, none seen by the tests; repaired with a test each (eab6481), the start under SIGTERM without one.
 - No unused function is left that a word count finds; what it still lists is called by a library (key bindings, pytest hooks, prompt_toolkit).
+
+## 2026-12-31, later: no file over 400 lines, no function over 20 branches
+- 27 source files and 28 test files were longer than 400 lines (longest 2,359); now none. `scripts/code_size.py` fails CI for a longer file or a function with more than 20 branches; no exceptions. 16 to 20 branches are allowed: splitting those would move code around without making it easier to read.
+- Moved first, simplified after. Names other modules use have no underscore. The effort tables of 43 models are one rule with exceptions, equal to the tables.
+- 53 functions split by three Codex helpers, each compared with its old version on random input, and read line by line afterwards.
+- Tests split by topic with shared kits (`tests/*_kit.py`); three provider protocols share nine tests. No test was dropped: 1,454 test functions before, 1,436 after (27 became 9 with three cases each).
+- Looking for the slowest tests showed a fault of KaroX itself: SIGINT ignored by the commands of a KaroX started in the background (see CHANGELOG).
+- Whole suite: 140 files in about 140 s on a 4-core cloud machine; on GitHub, one after another, 9 to 13 minutes.

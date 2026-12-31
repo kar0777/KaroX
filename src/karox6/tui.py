@@ -1,10 +1,8 @@
-"""Interactive terminal UI: an inline chat on the shared core (M3).
+"""The chat: one conversation at a prompt, inline or behind the full screen.
 
-The chat streams into the terminal's normal scrollback (no full-screen takeover), so
-output stays searchable and copyable after the session ends. Line editing and history
-come from prompt_toolkit (a dependency); if it cannot be imported the chat falls
-back to plain ``input()``. All I/O goes through two injected callables, so the app is
-tested without a terminal.
+Inline it streams into the terminal's normal scrollback. Line editing and history come from
+prompt_toolkit; if that cannot be imported, from plain ``input()``. All input and output goes
+through injected callables, so the chat is tested without a terminal.
 """
 
 from __future__ import annotations

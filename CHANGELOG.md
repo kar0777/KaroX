@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- KaroX started in the background of a script (`karox run ... &` on Linux or macOS): a test run that reached its time limit was killed 15 seconds later without its report, because the commands of such a program ignore the interrupt. They stop at once now.
+- A patch with `*** Add File:` and no path says that the path is missing.
+- Gemini: a tool whose schema has a `required` that is no list ended the request with an internal error.
+
 ## [6.0.0b11] - 2026-12-30
 
 ### Added
