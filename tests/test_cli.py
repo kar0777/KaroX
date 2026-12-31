@@ -412,7 +412,7 @@ async def no_mcp(args, home):
 
 cli_session.provider = lambda args: Provider([Turn(calls=[("bash", {"command": "echo hi"})])])
 cli_session.mcp_tools = no_mcp
-cli_output._TextRenderer = Broken
+cli_output.TextRenderer = Broken
 args = cli_args.build_parser().parse_args(["run", "--model", "m", "--home", sys.argv[1], "--cwd", sys.argv[1], "x"])
 try:
     asyncio.run(cli._run_async(args, "x"))
