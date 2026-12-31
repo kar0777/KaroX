@@ -9,8 +9,8 @@ import contextlib
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
+from karox6.addresses import is_local
 from karox6.core.messages import Message
-from karox6.providers import is_local
 from karox6.providers.base import ProviderError
 
 if TYPE_CHECKING:

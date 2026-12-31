@@ -7,10 +7,11 @@ from dataclasses import replace
 import httpx
 import pytest
 
+from karox6.addresses import is_local
 from karox6.core.config import SessionConfig
 from karox6.core.messages import Message, ToolCall
 from karox6.effort import parse_effort
-from karox6.providers import is_local, make_provider
+from karox6.providers import make_provider
 from karox6.providers.base import ModelRequest, ProviderError, ToolSpec
 from karox6.providers.local import LocalProvider
 from karox6.tools.fs import ReadTool

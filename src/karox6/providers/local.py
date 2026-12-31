@@ -10,7 +10,8 @@ import json
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from karox6.providers import is_local, ollama
+from karox6.addresses import is_local
+from karox6.providers import ollama
 from karox6.providers.base import (
     DeltaCallback,
     ModelRequest,
@@ -60,10 +61,11 @@ class LocalProvider(OpenAIChatProvider):
 
     async def load(self, model: str) -> None:
         """Have the server get ``model`` ready, once (chat_ahead does it early)."""
-        import httpx
-
         async with self._loading:
-            http = self._http()
+            # The import and the certificates take a tenth of a second: not while someone types.
+            http = await asyncio.to_thread(self._http)
+            import httpx
+
             http.headers.update(self.headers)
             if self.api_key:  # a server behind a gateway, or llama.cpp with --api-key
                 http.headers["Authorization"] = f"Bearer {self.api_key}"

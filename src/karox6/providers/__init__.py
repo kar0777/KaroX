@@ -4,27 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
+from karox6.addresses import is_local
 from karox6.providers.base import Provider
 
 OLLAMA_PORT = 11434
 KINDS = ("openai-chat", "openai-responses", "anthropic", "gemini")
-
-
-def is_local(base_url: str | None) -> bool:
-    """A model server on this computer or in the same network: no proxy stands before it, and
-    what KaroX asks early costs nothing."""
-    import ipaddress
-    from urllib.parse import urlsplit
-
-    try:
-        parts = urlsplit(base_url or "")
-        host, _port = (parts.hostname or "").lower(), parts.port
-    except ValueError:
-        return False
-    try:
-        return ipaddress.ip_address(host).is_private
-    except ValueError:
-        return bool(host) and ("." not in host or host.endswith((".local", ".docker.internal")))
 
 
 def _maybe_ollama(base_url: str | None) -> bool:

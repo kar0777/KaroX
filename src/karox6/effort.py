@@ -14,8 +14,8 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 from urllib.parse import urlsplit
 
+from karox6.addresses import is_local
 from karox6.effort_families import FAMILIES, UNIVERSAL_EFFORTS, EffortFamily, base_name
-from karox6.providers import is_local
 
 OFF_VALUES = frozenset({"off", "default", "none"})
 

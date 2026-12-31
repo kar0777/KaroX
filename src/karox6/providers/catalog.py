@@ -15,7 +15,7 @@ from typing import Any
 
 import httpx
 
-from karox6.providers import is_local
+from karox6.addresses import is_local
 
 TIMEOUT_S = 20.0
 MAX_PAGES = 20
