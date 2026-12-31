@@ -743,7 +743,7 @@ def test_pasted_lines_are_one_message(launch: Launcher) -> None:
 
 def test_a_picture_named_in_the_message_reaches_the_model(launch: Launcher) -> None:
     sys.path.insert(0, str(SRC))
-    from karox6.tools.screen import encode_png
+    from karox6.tools.png import encode_png
 
     (launch.ws / "shot.png").write_bytes(encode_png(4, 3, bytes([10, 200, 30]) * 12))
     chat = launch.start([Reply(text="a green rectangle")])
@@ -773,7 +773,7 @@ def test_a_long_paste_is_a_placeholder_and_one_message(launch: Launcher) -> None
 
 def test_ctrl_v_pastes_clipboard_text_and_attaches_pictures(launch: Launcher) -> None:
     sys.path.insert(0, str(SRC))
-    from karox6.tools.screen import encode_png
+    from karox6.tools.png import encode_png
 
     clip = launch.tmp / "clip"
     clip.mkdir()
@@ -813,8 +813,7 @@ def test_drag_selecting_the_answer_copies_plain_text(launch: Launcher) -> None:
     clip = launch.tmp / "clip"
     clip.mkdir()
     chat = launch.start(
-        [Reply(text="the quick brown fox jumped")],
-        env=launch.env(KAROX_FAKE_CLIPBOARD=str(clip)),
+        [Reply(text="the quick brown fox jumped")], env=launch.env(KAROX_FAKE_CLIPBOARD=str(clip))
     )
     t = chat.term
     chat.turn("a sentence please")

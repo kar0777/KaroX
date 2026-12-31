@@ -13,7 +13,8 @@ from tests.scripted import ScriptedProvider, Turn
 
 from karox6 import hooks as hooks_mod
 from karox6.core import events as ev
-from karox6.core.session import Session, SessionConfig
+from karox6.core.config import SessionConfig
+from karox6.core.session import Session
 from karox6.tools.shell import ShellInfo
 
 PY = Path(sys.executable).as_posix()
@@ -70,8 +71,7 @@ def test_a_pre_tool_hook_blocks_a_call_with_exit_2(tmp_path):
     )
     _hooks_file(tmp_path / "home", {"PreToolUse": _one(command, matcher="Bash")})
     session, provider = _session(
-        tmp_path,
-        [Turn(calls=[("bash", {"command": "rm -rf build"})]), Turn(text="ok, I will not")],
+        tmp_path, [Turn(calls=[("bash", {"command": "rm -rf build"})]), Turn(text="ok, I will not")]
     )
     events = _run(session, "clean up")
     results = _tool_results(provider)
@@ -120,11 +120,7 @@ def test_post_tool_and_prompt_hooks_add_context(tmp_path):
     start = _script(tmp_path / "s", "start.py", "print('started from ' + event['source'])\n")
     _hooks_file(
         tmp_path / "home",
-        {
-            "PostToolUse": _one(post),
-            "UserPromptSubmit": _one(prompt),
-            "SessionStart": _one(start),
-        },
+        {"PostToolUse": _one(post), "UserPromptSubmit": _one(prompt), "SessionStart": _one(start)},
     )
     session, provider = _session(
         tmp_path, [Turn(calls=[("bash", {"command": "echo hi"})]), Turn(text="ok"), Turn(text="2")]
@@ -159,9 +155,7 @@ def test_a_prompt_hook_can_refuse_the_prompt(tmp_path):
 
 def test_a_stop_hook_sends_the_model_back_at_most_three_times(tmp_path):
     command = _script(
-        tmp_path / "s",
-        "stop.py",
-        "print('tests are not run yet', file=sys.stderr); sys.exit(2)\n",
+        tmp_path / "s", "stop.py", "print('tests are not run yet', file=sys.stderr); sys.exit(2)\n"
     )
     _hooks_file(tmp_path / "home", {"Stop": _one(command)})
     session, provider = _session(tmp_path, [Turn(text=f"done {i}") for i in range(6)])
@@ -176,10 +170,7 @@ def test_a_stop_hook_sends_the_model_back_at_most_three_times(tmp_path):
 def test_a_failing_or_slow_hook_only_warns(tmp_path):
     broken = _script(tmp_path / "s", "broken.py", "sys.exit(3)\n")
     slow = _script(tmp_path / "s", "slow.py", "import time; time.sleep(30)\n")
-    _hooks_file(
-        tmp_path / "home",
-        {"PreToolUse": _one(broken) + _one(slow, timeout=1)},
-    )
+    _hooks_file(tmp_path / "home", {"PreToolUse": _one(broken) + _one(slow, timeout=1)})
     session, provider = _session(
         tmp_path, [Turn(calls=[("bash", {"command": "echo hi"})]), Turn(text="ok")]
     )
@@ -299,11 +290,7 @@ def test_continue_false_ends_the_run(tmp_path):
 def test_session_start_matches_its_source_and_survives_a_blocked_prompt(tmp_path):
     resume = _script(tmp_path / "s", "resume.py", "print('resumed context')\n")
     start = _script(tmp_path / "s", "start.py", "print('startup context')\n")
-    gate = _script(
-        tmp_path / "s",
-        "gate.py",
-        "if 'no' in event['prompt']:\n    sys.exit(2)\n",
-    )
+    gate = _script(tmp_path / "s", "gate.py", "if 'no' in event['prompt']:\n    sys.exit(2)\n")
     _hooks_file(
         tmp_path / "home",
         {

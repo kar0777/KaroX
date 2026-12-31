@@ -8,18 +8,10 @@ from typing import cast
 from prompt_toolkit.formatted_text import ANSI, StyleAndTextTuples
 from prompt_toolkit.utils import get_cwidth
 
-from karox6.tui_text import (
-    DECO_END,
-    DECO_START,
-    cell_width,
-)
+from karox6.tui_pieces import continuation_fits, extend
+from karox6.tui_text import DECO_END, DECO_START, cell_width
 from karox6.tui_theme import xterm_hex
-from karox6.tui_wrap import (
-    continuation_fits,
-    continuation_indent,
-    extend,
-    wrap_runs_detailed,
-)
+from karox6.tui_wrap import continuation_indent, wrap_runs_detailed
 
 _TAB = 4
 Run = tuple[str, str]  # (prompt_toolkit style, text without control characters)

@@ -17,10 +17,10 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 
+from karox6.tui_pieces import _BREAK_AFTER, Run
 from karox6.tui_text import Palette, cell_width
-from karox6.tui_wrap import _BREAK_AFTER, Run, wrap_plain, wrap_runs
+from karox6.tui_wrap import wrap_plain, wrap_runs
 
-# ```x``` on one line is inline code: a backtick fence has no backtick after its marks
 _FENCE = re.compile(r"^\s*(`{3,}(?!.*`)|~{3,})\s*(\S*)")
 _HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
 _BULLET = re.compile(r"^(\s*)([-*+])\s+(\[[ xX]\]\s+)?(.*)$")
@@ -40,10 +40,7 @@ _INLINE = re.compile(
 
 class Markdown:
     def __init__(
-        self,
-        paint: Palette,
-        glyph: dict[str, str],
-        columns: Callable[[], int] | None = None,
+        self, paint: Palette, glyph: dict[str, str], columns: Callable[[], int] | None = None
     ) -> None:
         self.paint = paint
         self.glyph = glyph

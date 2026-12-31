@@ -6,7 +6,7 @@ import io
 import sys
 from typing import Any
 
-from karox6.cli import _TextRenderer
+from karox6.cli_output import _TextRenderer
 from karox6.core.events import AssistantMessage, TextDelta, ToolStarted
 
 

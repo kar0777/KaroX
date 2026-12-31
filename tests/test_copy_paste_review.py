@@ -20,19 +20,14 @@ from prompt_toolkit.mouse_events import MouseButton, MouseEventType
 from tests.scripted import Turn
 
 from clip_tools import FakeWin32, restore, snapshot
-from karox6 import clipboard, tui_input
+from karox6 import clipboard, clipboard_windows, tui_input
 from karox6.tui_app import FullScreenTui
 from karox6.tui_paste import PasteChunks
+from karox6.tui_selection import mark_selection
 from karox6.tui_text import Palette
-from karox6.tui_transcript import _mark_selection, _TranscriptControl
+from karox6.tui_transcript import TranscriptControl
 from test_chat_features import chat
-from test_tui_fullscreen import (
-    ScreenOutput,
-    _mouse,
-    eventually,
-    make_full_app,
-    run_timed,
-)
+from test_tui_fullscreen import ScreenOutput, _mouse, eventually, make_full_app, run_timed
 
 # -- Win32: an owner window, typed calls, clean failure paths, text up to the NUL ----------
 
@@ -40,13 +35,13 @@ from test_tui_fullscreen import (
 @pytest.fixture
 def win32(monkeypatch: pytest.MonkeyPatch) -> FakeWin32:
     fake = FakeWin32()
-    monkeypatch.setattr(clipboard, "_win32", lambda: fake)
-    monkeypatch.setattr(clipboard, "_OPEN_PAUSE", 0)
+    monkeypatch.setattr(clipboard_windows, "_win32", lambda: fake)
+    monkeypatch.setattr(clipboard_windows, "_OPEN_PAUSE", 0)
     return fake
 
 
 def test_windows_write_opens_the_clipboard_with_an_owner_window(win32: FakeWin32) -> None:
-    clipboard._windows_text_set("Привет")
+    clipboard_windows._windows_text_set("Привет")
     assert win32.formats[13].decode("utf-16-le") == "Привет\x00"
     assert "OpenClipboard(hwnd)" in win32.log
     assert "OpenClipboard(NULL)" not in win32.log
@@ -60,7 +55,7 @@ def test_windows_write_opens_the_clipboard_with_an_owner_window(win32: FakeWin32
 def test_windows_write_cleans_up_whichever_call_fails(win32: FakeWin32, fault: str) -> None:
     win32.fail.add(fault)
     with pytest.raises(clipboard.ClipboardError):
-        clipboard._windows_text_set("x")
+        clipboard_windows._windows_text_set("x")
     assert not win32.is_open
     assert win32.leaked() == set()
 
@@ -69,17 +64,17 @@ def test_windows_open_is_retried_while_another_program_holds_the_clipboard(
     win32: FakeWin32,
 ) -> None:
     win32.open_failures = 3
-    clipboard._windows_text_set("late")
+    clipboard_windows._windows_text_set("late")
     assert win32.formats[13].decode("utf-16-le") == "late\x00"
 
 
 def test_windows_read_ends_at_the_first_nul_and_closes_the_clipboard(win32: FakeWin32) -> None:
     win32.formats[13] = "Привет\0XYZ\0".encode("utf-16-le")
-    assert clipboard._windows_text_get() == "Привет"
+    assert clipboard_windows._windows_text_get() == "Привет"
     win32.formats[13] = b"\0\0\0\0"
-    assert clipboard._windows_text_get() == ""
+    assert clipboard_windows._windows_text_get() == ""
     win32.formats.clear()  # an image-only clipboard has no text
-    assert clipboard._windows_text_get() is None
+    assert clipboard_windows._windows_text_get() is None
     assert not win32.is_open
 
 
@@ -88,15 +83,15 @@ def test_windows_picture_read_closes_the_clipboard_even_for_a_damaged_bitmap(
 ) -> None:
     win32.formats[8] = b"damaged"
     with pytest.raises(clipboard.ClipboardError, match="damaged"):
-        clipboard._windows_png()
+        clipboard_windows._windows_png()
     assert not win32.is_open
     win32.formats[win32.user32.RegisterClipboardFormatW("PNG")] = b"\x89PNG data"
-    assert clipboard._windows_png() == b"\x89PNG data"
+    assert clipboard_windows._windows_png() == b"\x89PNG data"
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Win32 prototypes")
 def test_win32_calls_are_typed_for_64_bit_handles_and_not_set_on_the_shared_dll() -> None:
-    api = clipboard._win32()
+    api = clipboard_windows._win32()
     voidp = ctypes.c_void_p
     for fn in (
         api.user32.OpenClipboard,
@@ -121,10 +116,10 @@ def test_win32_calls_are_typed_for_64_bit_handles_and_not_set_on_the_shared_dll(
 def test_snapshot_and_restore_give_back_text_and_picture(win32: FakeWin32) -> None:
     """The tools the opt-in real-clipboard test relies on, proven on the fake: whatever
     the test writes in between, the clipboard ends as it was, formats and all."""
-    clipboard._windows_text_set("my own text")
+    clipboard_windows._windows_text_set("my own text")
     png = win32.user32.RegisterClipboardFormatW("PNG")
-    owner, ours = clipboard._owner_window(win32)
-    clipboard._open_clipboard(win32.user32, owner)
+    owner, ours = clipboard_windows._owner_window(win32)
+    clipboard_windows._open_clipboard(win32.user32, owner)
     handle = win32.kernel32.GlobalAlloc(0x42, 6)
     ctypes.memmove(win32.kernel32.GlobalLock(handle), b"\x89PNGxx", 6)
     win32.user32.SetClipboardData(png, handle)
@@ -134,7 +129,7 @@ def test_snapshot_and_restore_give_back_text_and_picture(win32: FakeWin32) -> No
     before = dict(win32.formats)
     saved = snapshot(win32)
     assert {fmt for fmt, _ in saved} == {13, png}
-    clipboard._windows_text_set("karox6 test text")  # what the real test writes in between
+    clipboard_windows._windows_text_set("karox6 test text")  # what the real test writes in between
     assert win32.formats != before
     restore(win32, saved)
     assert win32.formats == before
@@ -590,9 +585,9 @@ def test_osc52_goes_out_from_the_event_loop_and_no_copy_loses_its_sequence(
         with create_pipe_input() as keys:
             ui = _ui(tmp_path, keys, out)
             async with ui:
-                ui._copy_selection("slow")
+                ui.copying.selection("slow")
                 await asyncio.sleep(0.05)
-                ui._copy_selection("fast")
+                ui.copying.selection("fast")
                 await eventually(lambda: clipboard.osc52("fast") in out.text)
                 gate.set()
                 await eventually(lambda: clipboard.osc52("slow") in out.text)
@@ -608,7 +603,7 @@ def test_osc52_goes_out_from_the_event_loop_and_no_copy_loses_its_sequence(
 
 
 def _drag(
-    t: _TranscriptControl, start: tuple[int, int], end: tuple[int, int], width: int = 40
+    t: TranscriptControl, start: tuple[int, int], end: tuple[int, int], width: int = 40
 ) -> list[str]:
     """Press at (row, character), drag, release: what the pane copies. The mouse names
     the character it is over, a spot past the end of a row names the last one."""
@@ -622,7 +617,7 @@ def _drag(
 
 
 def test_a_drag_to_the_end_of_a_row_takes_the_last_character_wide_or_not() -> None:
-    t = _TranscriptControl()
+    t = TranscriptControl()
     t.append("A界\nplain row\n")
     assert _drag(t, (0, 0), (0, 1)) == ["A界"]  # 界 fills two cells, one character
     assert _drag(t, (1, 0), (1, 11)) == ["plain row"]
@@ -630,30 +625,30 @@ def test_a_drag_to_the_end_of_a_row_takes_the_last_character_wide_or_not() -> No
 
 
 def test_a_selection_keeps_real_spaces_and_box_characters() -> None:
-    t = _TranscriptControl()
+    t = TranscriptControl()
     t.append("a │ b ─ c  \nnext\n")
     assert _drag(t, (0, 0), (1, 2)) == ["a │ b ─ c  \nne"]
-    t = _TranscriptControl()
+    t = TranscriptControl()
     t.append("x  \n\n  y\n")
     assert _drag(t, (0, 0), (2, 2)) == ["x  \n\n  y"]
 
 
 def test_copying_wrapped_rows_restores_the_whitespace_at_their_breaks() -> None:
-    t = _TranscriptControl()
+    t = TranscriptControl()
     t.append("hello brave world\n")
     assert _drag(t, (0, 0), (2, 99), width=10) == ["hello brave world"]
 
-    t = _TranscriptControl()
+    t = TranscriptControl()
     t.append("- alpha beta\n")
     assert _drag(t, (0, 0), (1, 99), width=10) == ["- alpha beta"]
 
-    t = _TranscriptControl()
+    t = TranscriptControl()
     t.append("alpha  beta gamma\n")
     assert _drag(t, (0, 0), (2, 99), width=8) == ["alpha  beta gamma"]
 
 
 def test_copying_a_wrapped_long_word_adds_no_invented_separator() -> None:
-    t = _TranscriptControl()
+    t = TranscriptControl()
     t.append("/alpha/beta/gamma\n")
     assert _drag(t, (0, 0), (2, 99), width=8) == ["/alpha/beta/gamma"]
 
@@ -661,7 +656,7 @@ def test_copying_a_wrapped_long_word_adds_no_invented_separator() -> None:
 def test_only_what_the_chat_marked_as_decoration_is_left_out_of_a_copy() -> None:
     paint = Palette(True)
     paint.mark_frames = True
-    t = _TranscriptControl()
+    t = TranscriptControl()
     t.append(paint.frame("│ ") + "quoted │ text\n" + paint.frame("─" * 5) + "\nbox │ ─ kept\n")
     assert "\ue001" not in t.plain_text  # the marks are consumed, never shown
     assert _drag(t, (0, 0), (2, 11)) == ["quoted │ text\n\nbox │ ─ kept"]
@@ -672,24 +667,24 @@ def test_only_what_the_chat_marked_as_decoration_is_left_out_of_a_copy() -> None
 def test_the_highlight_of_a_row_made_of_several_fragments_is_bounded() -> None:
     sel = (0, 0, 0, 1)  # the first character only
     line = [("red", "ab"), ("blue", "cdef")]
-    marked = _mark_selection(line, 0, sel)
+    marked = mark_selection(line, 0, sel)
     assert "".join(text for _, text in marked) == "abcdef"
     assert [(s, t) for s, t in marked if "selected" in s] == [("red class:selected", "a")]
-    far = _mark_selection(line, 0, (0, 5, 0, 6))  # the last character only
+    far = mark_selection(line, 0, (0, 5, 0, 6))  # the last character only
     assert [t for s, t in far if "selected" in s] == ["f"]
     assert "".join(text for _, text in far) == "abcdef"
 
 
 def test_a_selection_is_copied_as_it_was_when_the_drag_began_not_as_it_streams() -> None:
-    t = _TranscriptControl()
+    t = TranscriptControl()
     t.create_content(40, 10)
-    t.set_live("**foo")  # the streaming line, before its closing marks arrive
+    t.text.set_live("**foo")  # the streaming line, before its closing marks arrive
     t.create_content(40, 10)
-    row = len(t._visual_lines)
+    row = len(t.text.rows)
     got: list[str] = []
     t.on_copy = got.append
     t.mouse_handler(_mouse(2, row, MouseEventType.MOUSE_DOWN, MouseButton.LEFT))
-    t.set_live("\x1b[1mfoo\x1b[0m")  # the line re-formats under the mouse: "**" is gone
+    t.text.set_live("\x1b[1mfoo\x1b[0m")  # the line re-formats under the mouse: "**" is gone
     t.create_content(40, 10)
     t.mouse_handler(_mouse(4, row, MouseEventType.MOUSE_MOVE, MouseButton.LEFT))
     t.mouse_handler(_mouse(4, row, MouseEventType.MOUSE_UP, MouseButton.LEFT))
@@ -697,14 +692,14 @@ def test_a_selection_is_copied_as_it_was_when_the_drag_began_not_as_it_streams()
 
 
 def test_a_new_wrap_width_drops_a_selection_whose_rows_changed_meaning() -> None:
-    t = _TranscriptControl()
+    t = TranscriptControl()
     t.append("some text here\n")
     t.create_content(40, 10)
     t.mouse_handler(_mouse(0, 0, MouseEventType.MOUSE_DOWN, MouseButton.LEFT))
     t.mouse_handler(_mouse(5, 0, MouseEventType.MOUSE_MOVE, MouseButton.LEFT))
-    assert t.selection_text() == "some "
+    assert t.selection.plain() == "some "
     t.create_content(10, 10)
-    assert t.selection_text() == ""
+    assert t.selection.plain() == ""
 
 
 def test_a_real_mouse_drag_to_the_blank_right_of_a_wide_row_copies_all_of_it(

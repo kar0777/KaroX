@@ -6,9 +6,12 @@ import pytest
 
 from karox6.cli import main
 from karox6.mcp.direct import DirectTools
-from karox6.mcp.protocol import TOOLS, McpServer
+from karox6.mcp.protocol import McpServer
 from karox6.mcp.redact import Redactor
+from karox6.mcp.tool_specs import TOOLS
 from karox6.tools import screen
+from karox6.tools import shot as shots
+from karox6.tools.png import ScreenError, encode_png
 from karox6.tools.registry import build_tools
 from karox6.tools.shell import detect_shell
 
@@ -323,14 +326,14 @@ def test_no_screenshot_flag_reaches_direct_mode(tmp_path, monkeypatch):
 
 def test_screenshot_reply_carries_the_image(tmp_path, monkeypatch):
     server, direct = make_server(tmp_path)
-    png = screen.encode_png(2, 1, bytes([255, 0, 0, 0, 0, 255]))
+    png = encode_png(2, 1, bytes([255, 0, 0, 0, 0, 255]))
     asked = []
 
     def fake_capture(window, max_width):
         asked.append((window, max_width))
         if window == "missing":
-            raise screen.ScreenError("no visible window title contains 'missing'")
-        return screen.Shot(png, 2, 1, "the whole desktop (1 monitor, 2x1 px)")
+            raise ScreenError("no visible window title contains 'missing'")
+        return shots.Shot(png, 2, 1, "the whole desktop (1 monitor, 2x1 px)")
 
     monkeypatch.setattr(screen, "capture", fake_capture)
 
@@ -349,7 +352,7 @@ def test_screenshot_reply_carries_the_image(tmp_path, monkeypatch):
         text, error = await call(server, "screenshot", window="missing")
         assert error
         assert text == "Error: no visible window title contains 'missing'"
-        assert asked == [(None, screen.MAX_WIDTH), ("missing", screen.DEFAULT_WIDTH)]
+        assert asked == [(None, shots.MAX_WIDTH), ("missing", shots.DEFAULT_WIDTH)]
         await direct.shutdown()
 
     asyncio.run(go())

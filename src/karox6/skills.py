@@ -231,11 +231,7 @@ def _roots(
 
 
 def discover(
-    workspace: Path,
-    home: Path | None,
-    *,
-    git_root: Path | None = None,
-    commands: bool = False,
+    workspace: Path, home: Path | None, *, git_root: Path | None = None, commands: bool = False
 ) -> list[Skill]:
     """Every skill KaroX can use here (with ``commands``: the slash commands too), the
     first of each name winning (skills before commands of the same name)."""

@@ -10,11 +10,12 @@ from types import SimpleNamespace
 import pytest
 from tests.scripted import ScriptedProvider, Turn
 
-from karox6 import chat_input, chat_render, cli
+from karox6 import chat_input, chat_render, cli, cli_session, update_process, update_version
 from karox6.chat_input import _plain_read
 from karox6.core import events as ev
+from karox6.core.config import SessionConfig
 from karox6.core.digest import brief
-from karox6.core.session import CANCELLED_RESULT, SessionConfig
+from karox6.core.store import CANCELLED_RESULT
 from karox6.tools.base import ApprovalRequest, ToolResult
 from karox6.tui import ChatApp
 from karox6.tui_text import Palette, _glyphs, short_path
@@ -352,14 +353,14 @@ def test_system_notice_is_shown_in_full_not_cut_at_200_chars(tmp_path):
 def test_progress_follows_parallel_calls_and_keeps_output_compact(tmp_path):
     term = FakeTerm()
     app, _ = make_app(tmp_path, [], term)
-    app._turn_started = 0
+    app.work.started = 0
     app.view.show(ev.ToolStarted("a", "grep", "{}"))
     app.view.show(ev.ToolStarted("b", "read", "{}"))
-    assert "Running grep, read" in app._progress()
+    assert "Running grep, read" in app.work._progress()
     app.view.show(ev.ToolFinished("a", "grep", False, "x" * 50_000 + "\nsecond line", 10))
-    assert "Running read" in app._progress()
+    assert "Running read" in app.work._progress()
     app.view.show(ev.ToolFinished("b", "read", False, "one\ntwo\n", 10))
-    assert "Model thinking" in app._progress()
+    assert "Model thinking" in app.work._progress()
     assert len(term.text) < 240
     assert "second line" not in term.text
     assert "2 lines" in term.text
@@ -444,8 +445,8 @@ def test_cli_reaches_prompt_without_runtime_setup(tmp_path, monkeypatch):
     monkeypatch.setattr(chat_input, "terminal_io", terminal_io)
     monkeypatch.setattr(chat_input, "stdout_write", captured.append)
     monkeypatch.setattr(chat_input, "secret_reader", unexpected)
-    monkeypatch.setattr(cli, "_provider", unexpected)
-    monkeypatch.setattr(cli, "_mcp_tools", unexpected)
+    monkeypatch.setattr(cli_session, "_provider", unexpected)
+    monkeypatch.setattr(cli_session, "_mcp_tools", unexpected)
     assert cli.main(["chat", "--home", str(tmp_path), "--cwd", str(tmp_path)]) == 0
     assert "configured" in captured[0]
     assert captured.count(_glyphs(sys.stdout.encoding)["prompt"]) == 3
@@ -478,9 +479,9 @@ def test_cli_initializes_after_input_and_reuses_runtime(tmp_path, monkeypatch, c
 
     monkeypatch.setenv("KAROX_CONFIG", str(tmp_path / "missing.toml"))
     monkeypatch.setattr(chat_input, "terminal_io", lambda history, **kwargs: (read, read))
-    monkeypatch.setattr(cli, "_provider", create_provider)
-    monkeypatch.setattr(cli, "_mcp_tools", connect)
-    monkeypatch.setattr(cli, "_close_mcp", close)
+    monkeypatch.setattr(cli_session, "_provider", create_provider)
+    monkeypatch.setattr(cli_session, "_mcp_tools", connect)
+    monkeypatch.setattr(cli_session, "_close_mcp", close)
     assert cli.main(["chat", "--model", "test", "--home", str(tmp_path)]) == 0
     assert timeline == ["first task", "provider", "mcp", "second task", "/quit", "closed"]
     capture = capsys.readouterr()
@@ -505,7 +506,7 @@ def run_chat_with_effort(tmp_path, monkeypatch, lines, *extra_args):
 
     monkeypatch.setenv("KAROX_CONFIG", str(tmp_path / "missing.toml"))
     monkeypatch.setattr(chat_input, "terminal_io", lambda history, **kwargs: (read, read))
-    monkeypatch.setattr(cli, "_provider", lambda args: provider)
+    monkeypatch.setattr(cli_session, "_provider", lambda args: provider)
     code = cli.main(
         [
             "chat",
@@ -605,10 +606,10 @@ def test_cancelled_initialization_keeps_one_session_factory(tmp_path, monkeypatc
 def test_piped_chat_decodes_cyrillic_and_emits_no_terminal_controls(tmp_path, encoding):
     code = r"""
 import sys
-from karox6 import cli
+from karox6 import cli, cli_session
 from tests.scripted import ScriptedProvider, Turn
 provider = ScriptedProvider([Turn(text="\x1b[31mОтвет\x1b[0m")])
-cli._provider = lambda args: provider
+cli_session._provider = lambda args: provider
 assert cli.main(["chat", "--model", "test", "--no-mcp", "--home", sys.argv[1]]) == 0
 assert provider.requests[0].messages[0].content == "Привет мир"
 """
@@ -667,7 +668,9 @@ def test_update_paints_no_terminal_controls(tmp_path, monkeypatch):
 
     def hostile(source, out, **_kwargs):
         out("fetching \x1b]8;;https://evil.test\x1b\\repo\x1b[2J")
-        raise update.UpdateError("git said:\n  \x1b[31mfatal\x1b[0m\n  \x1b]0;pwned\x07 boom")
+        raise update_process.UpdateError(
+            "git said:\n  \x1b[31mfatal\x1b[0m\n  \x1b]0;pwned\x07 boom"
+        )
 
     monkeypatch.setattr(update, "run_update", hostile)
     term = FakeTerm(["/update", "/quit"])
@@ -682,11 +685,10 @@ def test_update_paints_no_terminal_controls(tmp_path, monkeypatch):
 
 def test_quit_aborts_a_running_update(tmp_path, monkeypatch):
     """The updater's child processes (a 600s clone, a 900s pip) used to keep the process
-    hung after a quit: close() must call update.abort() while an update is in flight."""
-    from karox6 import update
+    hung after a quit: close() must call update_process.abort() while an update is in flight."""
 
     aborted = []
-    monkeypatch.setattr(update, "abort", lambda: aborted.append(True))
+    monkeypatch.setattr(update_process, "abort", lambda: aborted.append(True))
     term = FakeTerm()
     app, _ = make_app(tmp_path, [], term)
     app.updates.running = True  # /update is running in its executor thread
@@ -771,7 +773,7 @@ def test_effort_command_changes_the_next_request(tmp_path):
     assert "reasoning effort: high" in term.text
     assert "reasoning effort 'max' is not supported" in term.text
     assert "off uses the provider default" in term.text
-    assert app.status_snapshot().effort == ""
+    assert app.status.snapshot().effort == ""
 
 
 def test_effort_command_maps_deepseek_aliases_and_sends_none(tmp_path):
@@ -997,9 +999,9 @@ def test_only_the_agent_bridge_gets_the_models_key(tmp_path):
 
     async def both():
         await app.bridge.command("")  # direct: ChatGPT's model runs the tools
-        await asyncio.gather(*app._job_tasks)  # it starts beside the chat
+        await asyncio.gather(*app.work.tasks)  # it starts beside the chat
         await app.bridge.command("agent")
-        await asyncio.gather(*app._job_tasks)
+        await asyncio.gather(*app.work.tasks)
 
     asyncio.run(both())
     assert [(kw["mode"], kw["env"]) for kw in started] == [
@@ -1024,7 +1026,7 @@ def test_the_chat_answers_while_update_check_runs(tmp_path, monkeypatch):
         while not seen.get("answered") and _time.monotonic() < deadline:
             _time.sleep(0.02)  # until the chat has answered a message meanwhile
         seen["kwargs"] = kwargs
-        old = update.Installed("6.0.0b4", "a" * 40, "uv")
+        old = update_version.Installed("6.0.0b4", "a" * 40, "uv")
         return update.Result("current", old, "6.0.0b4", "a" * 40)
 
     monkeypatch.setattr(update, "run_update", slow_check)
@@ -1035,7 +1037,7 @@ def test_the_chat_answers_while_update_check_runs(tmp_path, monkeypatch):
     original = app._consume
 
     async def consume(text, label=None):
-        jobs_during_turn.append([what for what, _ in app.jobs()])
+        jobs_during_turn.append([what for what, _ in app.work.jobs()])
         result = await original(text, label)
         seen["answered"] = True
         return result
@@ -1055,11 +1057,11 @@ def test_a_slow_step_shows_on_the_activity_line(tmp_path):
     term = FakeTerm(["/quit"])
     app, _ = make_app(tmp_path, [], term)
     changes = []
-    app.on_jobs = lambda: changes.append([what for what, _ in app.jobs()])
-    with app.busy("asking the provider for its models") as job:
+    app.work.on_jobs = lambda: changes.append([what for what, _ in app.work.jobs()])
+    with app.work.busy("asking the provider for its models") as job:
         job.phase = "asking the provider for its models: 120 found"
-        assert app.jobs()[0][0] == "asking the provider for its models: 120 found"
-    assert app.jobs() == []
+        assert app.work.jobs()[0][0] == "asking the provider for its models: 120 found"
+    assert app.work.jobs() == []
     assert changes == [["asking the provider for its models"], []]
     assert "asking the provider for its models..." not in term.text  # the line shows it
 
@@ -1067,7 +1069,7 @@ def test_a_slow_step_shows_on_the_activity_line(tmp_path):
 def test_without_an_activity_line_a_slow_step_is_said_in_text(tmp_path):
     term = FakeTerm(["/quit"])
     app, _ = make_app(tmp_path, [], term)  # plain mode: no on_jobs
-    with app.busy("asking the provider for its models"):
+    with app.work.busy("asking the provider for its models"):
         pass
     assert "asking the provider for its models...\n" in term.text
 
@@ -1152,7 +1154,7 @@ def test_a_model_cannot_write_control_codes_through_a_job_or_a_server(tmp_path):
     app.session = SimpleNamespace(
         jobs=SimpleNamespace(running_note=lambda: "1 (sleep 9 # \x1b[2J\x1b]0;x\x07)")
     )
-    app._say_running()
+    app.work._say_running()
     assert "\x1b[2J" not in term.text
     assert "sleep 9" in term.text
 

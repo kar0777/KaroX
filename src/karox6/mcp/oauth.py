@@ -16,20 +16,19 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import html
-import ipaddress
 import json
 import os
 import re
 import secrets
-import socket
 import threading
 import time
-import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlencode, urlsplit
+
+from karox6.mcp.oauth_client import _fetch_client_metadata, _redirect_ok
+from karox6.mcp.oauth_pages import Response, _approval_page, _page
 
 ACCESS_TTL_S = 3600
 REFRESH_TTL_S = 90 * 24 * 3600
@@ -38,14 +37,10 @@ PENDING_TTL_S = 900
 PIN_TRIES = 5
 MAX_CLIENTS = 256
 MAX_GRANTS = 2048
-METADATA_MAX_BYTES = 8 * 1024
-METADATA_TIMEOUT_S = 5.0
 PIN_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
 SCOPE = "mcp"
 
 DISCOVERY = ("oauth-protected-resource", "oauth-authorization-server", "openid-configuration")
-
-Response = tuple[int, dict[str, str], bytes]
 
 
 def _hash(value: str) -> str:
@@ -378,98 +373,3 @@ class OAuth:
     def _log(self, line: str) -> None:
         if self.on_event is not None:
             self.on_event(line)
-
-
-def _redirect_ok(uri: object) -> bool:
-    # it goes into the Location header as it is, and urlsplit drops line breaks silently
-    if not isinstance(uri, str) or not re.fullmatch(r"[!-~]+", uri):
-        return False
-    try:
-        parts = urlsplit(uri)
-        _ = parts.port
-    except ValueError:
-        return False
-    if parts.scheme == "https" and parts.hostname:
-        return not parts.fragment
-    return parts.scheme == "http" and parts.hostname in ("localhost", "127.0.0.1")
-
-
-class _Refuse(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
-        return None  # a redirect could lead to an address _public_https refused
-
-
-_NO_REDIRECTS = urllib.request.build_opener(_Refuse)
-
-
-def _public_https(url: str) -> bool:
-    """An https URL whose host resolves only to public addresses: the server never fetches
-    from this machine, the LAN or cloud metadata endpoints on a client's behalf."""
-    try:
-        parts = urlsplit(url)
-        if parts.scheme != "https" or not parts.hostname:
-            return False
-        infos = socket.getaddrinfo(parts.hostname, parts.port or 443, type=socket.SOCK_STREAM)
-    except (OSError, ValueError):  # ValueError: a malformed address or port
-        return False
-    addresses = {info[4][0] for info in infos}
-    return bool(addresses) and all(ipaddress.ip_address(a).is_global for a in addresses)
-
-
-def _fetch_client_metadata(url: str) -> dict[str, Any] | None:
-    """A client ID metadata document: the client_id is an https URL serving its metadata."""
-    if not _public_https(url):
-        return None
-    try:
-        with _NO_REDIRECTS.open(url, timeout=METADATA_TIMEOUT_S) as resp:
-            raw = resp.read(METADATA_MAX_BYTES + 1)
-        if len(raw) > METADATA_MAX_BYTES:
-            return None
-        meta = json.loads(raw)
-    except Exception:
-        return None
-    if not isinstance(meta, dict) or meta.get("client_id") != url:
-        return None
-    uris = meta.get("redirect_uris")
-    if not isinstance(uris, list) or not all(map(_redirect_ok, uris)):
-        return None
-    return {"redirect_uris": uris, "name": str(meta.get("client_name") or urlsplit(url).hostname)}
-
-
-_STYLE = (
-    "body{font-family:system-ui,sans-serif;background:#0f1115;color:#e6e6e6;display:flex;"
-    "justify-content:center;padding-top:12vh;margin:0}main{background:#181b22;padding:32px 36px;"
-    "border-radius:14px;max-width:420px;width:90%;box-shadow:0 8px 30px #0008}"
-    "h1{font-size:20px;margin:0 0 8px}p{color:#aab;line-height:1.5}"
-    "input{font:600 22px ui-monospace,monospace;letter-spacing:4px;width:100%;"
-    "box-sizing:border-box;"
-    "padding:10px 12px;border-radius:8px;border:1px solid #333a48;background:#0f1115;color:#fff;"
-    "text-transform:uppercase}button{margin-top:16px;width:100%;padding:12px;border:0;"
-    "border-radius:8px;background:#4f7cff;color:#fff;font-size:16px;cursor:pointer}"
-    ".err{color:#ff7b7b}"
-)
-
-
-def _page(status: int, title: str, text: str) -> Response:
-    body = (
-        f"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
-        f"<title>KaroX</title><style>{_STYLE}</style><main><h1>{html.escape(title)}</h1>"
-        f"<p>{html.escape(text)}</p></main>"
-    )
-    return status, {"Content-Type": "text/html; charset=utf-8"}, body.encode()
-
-
-def _approval_page(request_id: str, client: str, error: str) -> Response:
-    err = f"<p class=err>{html.escape(error)}</p>" if error else ""
-    body = (
-        "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
-        f"<title>Connect to KaroX</title><style>{_STYLE}</style><main>"
-        f"<h1>Connect {html.escape(client)} to KaroX</h1>"
-        "<p>It will be able to read, edit and run commands in your project on this computer. "
-        "Type the approval code shown in your KaroX terminal.</p>"
-        f"{err}<form method=post action=authorize>"
-        f"<input type=hidden name=request_id value='{html.escape(request_id, quote=True)}'>"
-        "<input name=code autocomplete=off autofocus placeholder='ABCD-EFGH' maxlength=12>"
-        "<button type=submit>Approve</button></form></main>"
-    )
-    return 200, {"Content-Type": "text/html; charset=utf-8"}, body.encode()

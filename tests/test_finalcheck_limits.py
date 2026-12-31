@@ -9,8 +9,8 @@ import time
 import pytest
 from tests.finalcheck_kit import FIXED, PY, TESTS, check, fix
 
-from karox6.tools import finalcheck, memuse
-from karox6.tools.finalcheck import FinalCheckTool
+from karox6.tools import memuse
+from karox6.tools.finalcheck import FinalCheckTool, original, outcome, report, runner
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -25,9 +25,9 @@ def test_the_time_limit_stops_the_run(ctx, repo, monkeypatch):
 
 
 def test_too_much_memory_side_by_side_runs_in_turn(ctx, repo, monkeypatch):
-    monkeypatch.setattr(finalcheck, "_room", lambda: True)
-    monkeypatch.setattr(finalcheck, "SAMPLE_S", 0.05)
-    monkeypatch.setattr(finalcheck, "tree_rss_mb", lambda _pid: 1000)
+    monkeypatch.setattr("karox6.tools.finalcheck.check.room", lambda: True)
+    monkeypatch.setattr(runner, "SAMPLE_S", 0.05)
+    monkeypatch.setattr(runner, "tree_rss_mb", lambda _pid: 1000)
     fix(repo)
     out = check(ctx, new_tests=["tests/test_lib.py::test_sub"], related_tests=["tests"])
     assert "1 fail there, so they show the change" in out.content
@@ -35,13 +35,13 @@ def test_too_much_memory_side_by_side_runs_in_turn(ctx, repo, monkeypatch):
 
 
 def test_room_needs_cores_and_free_memory(monkeypatch):
-    monkeypatch.setattr(finalcheck.os, "cpu_count", lambda: 4)
+    monkeypatch.setattr(runner.os, "cpu_count", lambda: 4)
     for free, room in ((8000, True), (1000, False), (None, False)):
-        monkeypatch.setattr(finalcheck, "available_mb", lambda free=free: free)
-        assert finalcheck._room() is room
-    monkeypatch.setattr(finalcheck.os, "cpu_count", lambda: 2)
-    monkeypatch.setattr(finalcheck, "available_mb", lambda: 8000)
-    assert not finalcheck._room()
+        monkeypatch.setattr(runner, "available_mb", lambda free=free: free)
+        assert runner.room() is room
+    monkeypatch.setattr(runner.os, "cpu_count", lambda: 2)
+    monkeypatch.setattr(runner, "available_mb", lambda: 8000)
+    assert not runner.room()
 
 
 @pytest.mark.skipif(sys.platform not in ("linux", "win32"), reason="measured there only")
@@ -63,14 +63,14 @@ def test_memory_of_a_process_tree():
 
 def test_a_cancel_while_the_tests_are_laid_restores_the_snapshot(ctx, repo, monkeypatch):
     fix(repo)
-    lay = finalcheck._Check._lay_tests
+    lay = original.OriginalCode.lay_tests
 
     def slow(self, *args):
         lay(self, *args)
 
         time.sleep(0.6)
 
-    monkeypatch.setattr(finalcheck._Check, "_lay_tests", slow)
+    monkeypatch.setattr(original.OriginalCode, "lay_tests", slow)
 
     async def go():
         task = asyncio.ensure_future(
@@ -93,10 +93,10 @@ def test_a_cancel_while_the_tests_are_laid_restores_the_snapshot(ctx, repo, monk
 
 
 def test_a_run_going_on_alone_is_not_stopped_for_memory(ctx, repo, monkeypatch):
-    monkeypatch.setattr(finalcheck, "_room", lambda: True)
-    monkeypatch.setattr(finalcheck, "SAMPLE_S", 0.05)
-    monkeypatch.setattr(finalcheck, "tree_rss_mb", lambda _pid: 1000)
-    monkeypatch.setattr(finalcheck.ProcessRun, "active", property(lambda self: False))
+    monkeypatch.setattr("karox6.tools.finalcheck.check.room", lambda: True)
+    monkeypatch.setattr(runner, "SAMPLE_S", 0.05)
+    monkeypatch.setattr(runner, "tree_rss_mb", lambda _pid: 1000)
+    monkeypatch.setattr(runner.ProcessRun, "active", property(lambda self: False))
     fix(repo)
     out = check(ctx, new_tests=["tests/test_lib.py::test_sub"], related_tests=["tests"])
     assert "1 fail there" in out.content
@@ -156,18 +156,18 @@ def test_new_tests_cut_by_the_time_limit_are_said_to_be_cut(ctx, repo, monkeypat
         "import time\n\n\ndef test_fast():\n    from lib import sub\n\n"
         "    assert sub(3, 1) == 2\n\n\ndef test_slow():\n    time.sleep(60)\n"
     )
-    monkeypatch.setattr(finalcheck, "GRACE_S", 3)
+    monkeypatch.setattr(runner, "GRACE_S", 3)
     text = check(
         ctx, new_tests=["tests/check_slow.py"], related_tests=["tests"], timeout=12
     ).content
     assert "[final_check: passed," not in text
     assert "time limit" in text
-    assert finalcheck.VERIFIED not in text
+    assert report.VERIFIED not in text
 
 
 def test_a_comparison_cut_short_keeps_what_it_learned(ctx, repo, monkeypatch):
     fix(repo, lib=FIXED.replace("a + b", "a + b + 1"))
-    real = finalcheck._Check._on_original
+    real = original.OriginalCode.run
 
     async def cut(self, *a, **k):
         out = await real(self, *a, **k)
@@ -175,7 +175,7 @@ def test_a_comparison_cut_short_keeps_what_it_learned(ctx, repo, monkeypatch):
         out.cases.pop("tests/test_lib.py::test_old_bug")
         return out
 
-    monkeypatch.setattr(finalcheck._Check, "_on_original", cut)
+    monkeypatch.setattr(original.OriginalCode, "run", cut)
     text = check(ctx, related_tests=["tests"]).content
     assert "your change probably broke them: tests/test_lib.py::test_add" in text
     assert "original result unknown: tests/test_lib.py::test_old_bug" in text
@@ -185,17 +185,17 @@ def test_a_comparison_cut_short_keeps_what_it_learned(ctx, repo, monkeypatch):
 
 def test_no_time_to_run_a_failure_again_is_no_proof(ctx, repo, monkeypatch):
     fix(repo, lib=FIXED.replace("a + b", "a + b + 1"))
-    real = finalcheck._Check._pytest
+    real = runner.Runner.pytest
     runs = []
 
     async def cut(self, targets, cwd, *a, **k):
         runs.append(1)
         if len(runs) == 3:  # change, original, change again
             assert cwd == repo
-            return finalcheck.Outcome()
+            return outcome.Outcome()
         return await real(self, targets, cwd, *a, **k)
 
-    monkeypatch.setattr(finalcheck._Check, "_pytest", cut)
+    monkeypatch.setattr(runner.Runner, "pytest", cut)
     text = check(ctx, related_tests=["tests"]).content
     assert len(runs) == 3
     assert "probably broke them" not in text
@@ -208,7 +208,7 @@ def test_new_tests_cut_in_the_common_run_are_said_to_be_cut(ctx, repo, monkeypat
     (repo / "tests" / "test_slow.py").write_text(
         "import time\n\n\ndef test_fast():\n    pass\n\n\ndef test_slow():\n    time.sleep(60)\n"
     )
-    monkeypatch.setattr(finalcheck, "GRACE_S", 3)
+    monkeypatch.setattr(runner, "GRACE_S", 3)
     text = check(ctx, new_tests=["tests/test_slow.py"], timeout=12).content
     row = next(r for r in text.splitlines() if r.startswith("New tests on your change"))
     assert "time limit" in row
@@ -217,7 +217,7 @@ def test_new_tests_cut_in_the_common_run_are_said_to_be_cut(ctx, repo, monkeypat
 def test_a_file_cut_when_run_again_did_not_pass(ctx, repo, monkeypatch):
     """The common run could not load it, alone it was stopped after its first test."""
     fix(repo)
-    real = finalcheck._Check._pytest
+    real = runner.Runner.pytest
     runs = []
 
     async def played(self, targets, cwd, *a, **k):
@@ -231,7 +231,7 @@ def test_a_file_cut_when_run_again_did_not_pass(ctx, repo, monkeypatch):
             out.code = None
         return out
 
-    monkeypatch.setattr(finalcheck._Check, "_pytest", played)
+    monkeypatch.setattr(runner.Runner, "pytest", played)
     text = check(ctx, related_tests=["tests"]).content
     assert len(runs) == 3
     assert "no time to run them again" in text

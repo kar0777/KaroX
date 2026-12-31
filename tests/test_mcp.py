@@ -6,10 +6,13 @@ import httpx
 import pytest
 from tests.scripted import ScriptedProvider, Turn
 
-from karox6.core.session import SessionConfig
-from karox6.mcp.protocol import LATEST, TOOLS, McpServer, fit_reply
+from karox6 import cli_args, cli_mcp, cli_session
+from karox6.core.config import SessionConfig
+from karox6.mcp.protocol import LATEST, McpServer, fit_reply
 from karox6.mcp.runs import REPLY_CAP, RunManager, reply_text
-from karox6.mcp.transport import HttpMcp, serve_lines
+from karox6.mcp.stdio import serve_lines
+from karox6.mcp.tool_specs import TOOLS
+from karox6.mcp.transport import HttpMcp
 from karox6.tools.base import ApprovalRequest, ToolResult
 
 TOKEN = "t" * 24
@@ -331,7 +334,7 @@ def test_a_cancelled_karox_cancel_gets_no_answer(tmp_path):
 
 
 def test_stdio_without_stdin_fails_clearly(tmp_path, monkeypatch):
-    from karox6.mcp.transport import serve_stdio
+    from karox6.mcp.stdio import serve_stdio
 
     manager, _ = make_manager(tmp_path, [])
     monkeypatch.setattr("sys.stdin", None)
@@ -704,27 +707,25 @@ def test_http_token_is_kept_across_restarts(tmp_path, monkeypatch):
     import os
     import stat
 
-    from karox6 import cli
-
     monkeypatch.delenv("KAROX_MCP_TOKEN", raising=False)
-    args = cli._parser().parse_args(["mcp", "--model", "m", "--http", "0"])
-    renew = cli._parser().parse_args(["mcp", "--model", "m", "--http", "0", "--new-token"])
-    token, kept = cli._http_token(args, tmp_path)
+    args = cli_args._parser().parse_args(["mcp", "--model", "m", "--http", "0"])
+    renew = cli_args._parser().parse_args(["mcp", "--model", "m", "--http", "0", "--new-token"])
+    token, kept = cli_mcp._http_token(args, tmp_path)
     assert kept == tmp_path / "mcp" / "http-token"
-    assert cli._http_token(args, tmp_path) == (token, kept)  # the next start: same URL
+    assert cli_mcp._http_token(args, tmp_path) == (token, kept)  # the next start: same URL
     if os.name == "posix":
         assert stat.S_IMODE(kept.stat().st_mode) == 0o600
-    renewed, _ = cli._http_token(renew, tmp_path)
+    renewed, _ = cli_mcp._http_token(renew, tmp_path)
     assert renewed != token
-    assert cli._http_token(args, tmp_path)[0] == renewed
+    assert cli_mcp._http_token(args, tmp_path)[0] == renewed
     kept.write_text("short\n")  # a damaged file gets a new token
-    fresh, _ = cli._http_token(args, tmp_path)
+    fresh, _ = cli_mcp._http_token(args, tmp_path)
     assert len(fresh) >= 16
     assert fresh not in (token, renewed)
     assert sorted(p.name for p in kept.parent.iterdir()) == ["http-token"]
     # A token from the environment wins, leaves it, and is never saved.
     monkeypatch.setenv("KAROX_MCP_TOKEN", "e" * 32)
-    assert cli._http_token(renew, tmp_path) == ("e" * 32, None)
+    assert cli_mcp._http_token(renew, tmp_path) == ("e" * 32, None)
     assert "KAROX_MCP_TOKEN" not in os.environ
     assert kept.read_text().strip() == fresh
 
@@ -732,13 +733,11 @@ def test_http_token_is_kept_across_restarts(tmp_path, monkeypatch):
 def test_cli_drops_api_key_from_environment(monkeypatch):
     import os
 
-    from karox6 import cli
-
     monkeypatch.setenv("TEST_LLM_KEY", "test-secret-value")
-    args = cli._parser().parse_args(
+    args = cli_args._parser().parse_args(
         ["run", "--model", "m", "--api-key-env", "TEST_LLM_KEY", "--base-url", "http://x/v1", "t"]
     )
-    provider = cli._provider(args)
+    provider = cli_session._provider(args)
     assert "TEST_LLM_KEY" not in os.environ  # agent shell commands inherit os.environ
     asyncio.run(provider.aclose())
 

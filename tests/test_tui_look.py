@@ -12,7 +12,7 @@ from karox6.tui_markdown import Markdown
 from karox6.tui_runs import _runs
 from karox6.tui_text import _ANSI, Palette, _glyphs, cell_width, legacy_console, narrow
 from karox6.tui_theme import Theme, color_depth, theme_name, xterm256, xterm_hex
-from karox6.tui_transcript import _TranscriptControl
+from karox6.tui_transcript import TranscriptControl
 
 GLYPH = _glyphs("utf-8")
 
@@ -85,11 +85,7 @@ def test_xterm_palette_round_trip() -> None:
 
 def test_true_colour_and_256_colour_codes_become_runs() -> None:
     text = "\x1b[38;2;122;162;247mblue\x1b[0m \x1b[38;5;208;48;2;30;58;42mtint\x1b[0m"
-    assert _runs(text) == [
-        ("#7aa2f7", "blue"),
-        ("", " "),
-        ("#ff8700 bg:#1e3a2a", "tint"),
-    ]
+    assert _runs(text) == [("#7aa2f7", "blue"), ("", " "), ("#ff8700 bg:#1e3a2a", "tint")]
     assert _runs("\x1b[1;3;38;2;1;2;3mx\x1b[23my") == [
         ("#010203 bold italic", "x"),
         ("#010203 bold", "y"),
@@ -297,7 +293,7 @@ def test_code_colours_by_language() -> None:
 
 
 def test_blocks_fold_and_unfold_in_place() -> None:
-    pane = _TranscriptControl()
+    pane = TranscriptControl()
     pane.append("before\n")
     pane.append_block("tool  ✓\n  … 3 lines (ctrl+o to expand)\n", "tool  ✓\n  └ a\n    b\n    c\n")
     pane.append("middle\n")
@@ -317,9 +313,9 @@ def test_blocks_fold_and_unfold_in_place() -> None:
 
 
 def test_a_block_that_makes_the_transcript_drop_old_lines_still_unfolds(monkeypatch) -> None:
-    monkeypatch.setattr("karox6.tui_transcript.MAX_LOGICAL_LINES", 20)
-    monkeypatch.setattr("karox6.tui_transcript._TRIM_BATCH", 10)
-    pane = _TranscriptControl()
+    monkeypatch.setattr("karox6.tui_lines.MAX_LOGICAL_LINES", 20)
+    monkeypatch.setattr("karox6.tui_lines._TRIM_BATCH", 10)
+    pane = TranscriptControl()
     for n in range(18):
         pane.append(f"line {n}\n")
     pane.append_block("tool\n  folded\n", "tool\n  a\n  b\n")
@@ -342,13 +338,13 @@ def test_only_a_real_fence_opens_or_closes_code() -> None:
 
 
 def test_live_line_shows_after_the_text_until_replaced() -> None:
-    pane = _TranscriptControl()
+    pane = TranscriptControl()
     pane.append("done line\n")
-    pane.set_live("stream\x1b[1mbold")
+    pane.text.set_live("stream\x1b[1mbold")
     content = pane.create_content(40, 5)
     assert content.line_count == 2
     assert "".join(t for _s, t, *_ in content.get_line(1)) == "streambold"
-    pane.set_live("")
+    pane.text.set_live("")
     assert pane.create_content(40, 5).line_count == 1
 
 
@@ -375,7 +371,7 @@ def test_file_menu_matches_prefix_name_substring_then_letters_in_order() -> None
 def test_tinted_lines_run_to_the_edge_at_any_width() -> None:
     line = "\x1b[32;48;2;30;58;42m+ added\x1b[K\x1b[0m\n"
     assert _runs(line) == [("ansigreen bg:#1e3a2a class:fill", "+ added"), ("", "\n")]
-    pane = _TranscriptControl()
+    pane = TranscriptControl()
     pane.append("plain\n" + line)
     for width in (40, 12):
         content = pane.create_content(width, 5)
@@ -387,10 +383,10 @@ def test_tinted_lines_run_to_the_edge_at_any_width() -> None:
 
 def test_a_wrapped_tinted_line_keeps_its_background_on_the_continuation_indent() -> None:
     line = "\x1b[32;48;2;30;58;42m  +alpha beta gamma\x1b[K\x1b[0m\n"
-    pane = _TranscriptControl()
+    pane = TranscriptControl()
     pane.append(line)
     pane.create_content(10, 5)
-    continuation = pane._visual_lines[1]
+    continuation = pane.text.rows[1]
     assert continuation[0][1] == "  "
     assert "bg:#1e3a2a" in continuation[0][0]
     assert "class:deco" in continuation[0][0]
@@ -398,10 +394,10 @@ def test_a_wrapped_tinted_line_keeps_its_background_on_the_continuation_indent()
 
 def test_a_wrapped_tinted_list_styles_the_generated_continuation_indent() -> None:
     line = "\x1b[32;48;2;30;58;42m* alpha beta gamma\x1b[K\x1b[0m\n"
-    pane = _TranscriptControl()
+    pane = TranscriptControl()
     pane.append(line)
     pane.create_content(10, 5)
-    continuation = pane._visual_lines[1]
+    continuation = pane.text.rows[1]
     assert continuation[0][1] == "  "
     assert "bg:#1e3a2a" in continuation[0][0]
     assert "class:fill" in continuation[0][0]
@@ -411,20 +407,17 @@ def test_a_wrapped_tinted_list_styles_the_generated_continuation_indent() -> Non
 @pytest.mark.parametrize("erased", [True, False])
 @pytest.mark.parametrize(
     ("sign", "sgr", "background"),
-    [
-        ("+", "32;48;2;30;58;42", "#1e3a2a"),
-        ("-", "31;48;2;68;33;42", "#44212a"),
-    ],
+    [("+", "32;48;2;30;58;42", "#1e3a2a"), ("-", "31;48;2;68;33;42", "#44212a")],
 )
 def test_wrapped_diff_lines_are_not_indented_like_bullets(
     sign: str, sgr: str, background: str, erased: bool
 ) -> None:
     fill = "\x1b[K" if erased else ""
     line = f"\x1b[{sgr}m{sign} alpha beta gamma{fill}\x1b[0m\n"
-    pane = _TranscriptControl()
+    pane = TranscriptControl()
     pane.append(line)
     pane.create_content(10, 5)
-    rows = pane._visual_lines
+    rows = pane.text.rows
     texts = ["".join(fragment[1] for fragment in row) for row in rows]
     assert texts == [f"{sign} alpha", "beta gamma"]
     assert f"bg:{background}" in rows[1][0][0]

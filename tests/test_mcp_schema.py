@@ -9,8 +9,9 @@ import time
 import pytest
 from tests.scripted import ScriptedProvider, Turn
 
-from karox6.core.session import Session, SessionConfig
-from karox6.mcp.client import McpServerHandle, McpTool
+from karox6.core.config import SessionConfig
+from karox6.core.session import Session
+from karox6.mcp.remote_tool import McpServerHandle, McpTool
 from karox6.mcp.schema import portable
 from karox6.mcp.shelf import shelve
 from karox6.providers.base import ProviderError

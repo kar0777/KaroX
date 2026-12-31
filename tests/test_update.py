@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from karox6 import update
+from karox6 import update, update_install, update_process, update_version
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
 
@@ -155,12 +155,12 @@ def test_versions_sort_as_pep_440() -> None:
         "6.0.0",
     ]
     ordered += ["6.0.0.post1", "6.0.1", "6.1"]
-    keys = [update.version_key(v) for v in ordered]
+    keys = [update_version.version_key(v) for v in ordered]
     assert keys == sorted(keys)
-    assert update.newer("6.0.0.dev40", "6.0.0.dev34")
-    assert update.newer("6.0.0b1", "6.0.0.dev79")
-    assert not update.newer("6.0.0.dev34", "6.0.0.dev34")
-    assert update.version_key("6.0") == update.version_key("6.0.0")
+    assert update_version.newer("6.0.0.dev40", "6.0.0.dev34")
+    assert update_version.newer("6.0.0b1", "6.0.0.dev79")
+    assert not update_version.newer("6.0.0.dev34", "6.0.0.dev34")
+    assert update_version.version_key("6.0") == update_version.version_key("6.0.0")
 
 
 def test_update_installs_lists_changes_and_keeps_a_working_install_on_failure(
@@ -173,7 +173,7 @@ def test_update_installs_lists_changes_and_keeps_a_working_install_on_failure(
     # 1. Nothing installed yet: the first update builds and installs 1.0.dev1.
     first = update.run_update(source, lines.append, python=python, workdir=tmp_path)
     assert first.status == "updated"
-    now = update.installed(python, ask=True)
+    now = update_version.installed(python, ask=True)
     assert now.version == "1.0.dev1"
     assert now.commit == first.new_commit
     assert now.branch == "karox6/main"
@@ -193,13 +193,15 @@ def test_update_installs_lists_changes_and_keeps_a_working_install_on_failure(
     check = update.run_update(source, lines.append, python=python, check_only=True)
     assert check.status == "available"
     assert [c.split(" ", 1)[1] for c in check.changes] == ["chore: 1.0.dev2", "feat: a thing"]
-    assert update.installed(python, ask=True).version == "1.0.dev1"  # a check changes nothing
+    assert (
+        update_version.installed(python, ask=True).version == "1.0.dev1"
+    )  # a check changes nothing
     done = update.run_update(source, lines.append, python=python, workdir=tmp_path)
     assert done.status == "updated"
     text = "\n".join(update.describe(done))
     assert f"updated: 1.0.dev1 ({first.new_commit[:7]}) -> 1.0.dev2 ({head[:7]})" in text
     assert "feat: a thing" in text
-    assert update.installed(python, ask=True).version == "1.0.dev2"
+    assert update_version.installed(python, ask=True).version == "1.0.dev2"
     suffix = ".exe" if sys.platform == "win32" else ""
     scripts = Path(python).parent
     assert (scripts / f"karox{suffix}").is_file()
@@ -207,13 +209,13 @@ def test_update_installs_lists_changes_and_keeps_a_working_install_on_failure(
 
     # 4. A build that does not start is refused before the installation is touched.
     _commit(repo, "broken", version="1.0.dev3", cli="def main(:\n")
-    with pytest.raises(update.UpdateError, match="does not start"):
+    with pytest.raises(update_process.UpdateError, match="does not start"):
         update.run_update(source, lines.append, python=python, workdir=tmp_path)
-    assert update.installed(python, ask=True).version == "1.0.dev2"
+    assert update_version.installed(python, ask=True).version == "1.0.dev2"
     _commit(repo, "fixed", version="1.0.dev4")
 
     # 5. A missing branch is a sentence, not a traceback.
-    with pytest.raises(update.UpdateError, match="cannot fetch nope"):
+    with pytest.raises(update_process.UpdateError, match="cannot fetch nope"):
         update.run_update(update.Source(str(repo), "nope"), lines.append, python=python)
     assert not list(tmp_path.glob("karox6-update-*"))  # temporary clones are removed
 
@@ -244,21 +246,23 @@ def test_update_replaces_a_running_launcher_on_windows(
         _commit(repo, "while running", version=version)
         result = update.run_update(source, lambda _l: None, python=python, workdir=tmp_path)
         assert result.status == "updated"
-        assert update.installed(python, ask=True).version == version
+        assert update_version.installed(python, ask=True).version == version
         out = subprocess.run([str(exe)], capture_output=True, text=True, check=True, env=env).stdout
         assert out.strip() == f"karox {version}"  # the new launcher works
         assert list(exe.parent.glob("karox.exe.*.old"))  # the running one, moved aside
     finally:
         running.kill()
         running.wait()
-    update._cleanup_old_launchers(python)  # a later start removes it
+    update_install._cleanup_old_launchers(python)  # a later start removes it
     assert not list(exe.parent.glob("karox.exe.*.old"))
 
 
 def test_background_check_asks_once_a_day_and_never_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(update, "installed", lambda *a, **k: update.Installed("6.0.0.dev40"))
+    monkeypatch.setattr(
+        update_version, "installed", lambda *a, **k: update_version.Installed("6.0.0.dev40")
+    )
     asked: list[str] = []
 
     def fetch(source: update.Source) -> tuple[str, str]:
@@ -284,8 +288,8 @@ def test_background_check_asks_once_a_day_and_never_fails(
 def test_same_version_new_commits_on_the_same_branch(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    mine = update.Installed("6.0.0.dev40", "c" * 40, "karox6/main")
-    monkeypatch.setattr(update, "installed", lambda *a, **k: mine)
+    mine = update_version.Installed("6.0.0.dev40", "c" * 40, "karox6/main")
+    monkeypatch.setattr(update_version, "installed", lambda *a, **k: mine)
     source = update.Source("https://example.test/r.git", "karox6/main")
     same = lambda _s: ("6.0.0.dev40", "d" * 40)  # noqa: E731
     found = update.check_cached(tmp_path, source, now=5.0, fetch=same)
@@ -298,12 +302,12 @@ def test_a_newer_build_asks_again_instead_of_offering_the_old_head(
     """The day-old answer named the head the old build saw; after updating past it the
     chat offered to "update" to that older commit."""
     source = update.Source("https://example.test/r.git", "karox6/main")
-    old = update.Installed("6.0.0.dev68", "c" * 40, "karox6/main")
-    monkeypatch.setattr(update, "installed", lambda *a, **k: old)
+    old = update_version.Installed("6.0.0.dev68", "c" * 40, "karox6/main")
+    monkeypatch.setattr(update_version, "installed", lambda *a, **k: old)
     first = lambda _s: ("6.0.0.dev68", "d" * 40)  # noqa: E731
     assert update.check_cached(tmp_path, source, now=5.0, fetch=first) == "6.0.0.dev68 (ddddddd)"
-    new = update.Installed("6.0.0.dev68", "e" * 40, "karox6/main")  # updated past d...
-    monkeypatch.setattr(update, "installed", lambda *a, **k: new)
+    new = update_version.Installed("6.0.0.dev68", "e" * 40, "karox6/main")  # updated past d...
+    monkeypatch.setattr(update_version, "installed", lambda *a, **k: new)
     asked: list[str] = []
 
     def head(_s: update.Source) -> tuple[str, str]:
@@ -328,7 +332,7 @@ def test_update_command_reports_errors_as_sentences(
 
 
 def test_the_check_stays_off_in_a_source_tree() -> None:
-    assert update.from_checkout()  # the tests run KaroX from src/
+    assert update_version.from_checkout()  # the tests run KaroX from src/
 
 
 def test_install_script_is_idempotent(project: tuple[Path, str], tmp_path: Path) -> None:
@@ -394,12 +398,13 @@ def test_check_cached_survives_a_corrupt_checked_timestamp(
 ) -> None:
     """ "checked": "x" raised ValueError outside the suppress: the check thread died
     before fetch/write and never ran again. Now it refetches and heals the file."""
-    monkeypatch.setattr(update, "installed", lambda *a, **k: update.Installed("6.0.0.dev40"))
+    monkeypatch.setattr(
+        update_version, "installed", lambda *a, **k: update_version.Installed("6.0.0.dev40")
+    )
     source = update.Source("https://example.test/r.git", "karox6/main")
     path = tmp_path / update.STATE_FILE
     path.write_text(
-        json.dumps({"repo": source.repo, "branch": source.branch, "checked": "x"}),
-        encoding="utf-8",
+        json.dumps({"repo": source.repo, "branch": source.branch, "checked": "x"}), encoding="utf-8"
     )
     asked = []
     fetch = lambda s: (asked.append(s.branch), ("6.0.0.dev41", "a" * 40))[1]  # noqa: E731
@@ -412,16 +417,15 @@ def test_check_cached_survives_a_corrupt_checked_timestamp(
 def test_move_launchers_includes_the_retired_command(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(update, "_scripts_dir", lambda _python: tmp_path)
+    monkeypatch.setattr(update_install, "_scripts_dir", lambda _python: tmp_path)
     retired = tmp_path / "karox6.exe"
     retired.write_bytes(b"old")
     wheel = tmp_path / "karox6-test.whl"
     with zipfile.ZipFile(wheel, "w") as archive:
         archive.writestr(
-            "karox6-test.dist-info/entry_points.txt",
-            "[console_scripts]\nkarox = karox6.cli:main\n",
+            "karox6-test.dist-info/entry_points.txt", "[console_scripts]\nkarox = karox6.cli:main\n"
         )
-    moved = update._move_launchers("python", wheel)
+    moved = update_install._move_launchers("python", wheel)
     assert retired in moved
     assert moved[retired].read_bytes() == b"old"
     assert not retired.exists()
@@ -434,36 +438,36 @@ def test_restore_launchers_replaces_a_partial_exe(tmp_path: Path) -> None:
     old = tmp_path / "karox.exe.123.old"
     exe.write_bytes(b"partial")
     old.write_bytes(b"good")
-    update._restore_launchers({exe: old})
+    update_install._restore_launchers({exe: old})
     assert exe.read_bytes() == b"good"
     assert not old.exists()
 
 
 def test_abort_kills_the_update_subprocess_and_unblocks_the_caller() -> None:
-    """update.abort() is what quitting the TUI calls: a _run stuck in communicate()
+    """update_process.abort() is what quitting the TUI calls: a _run stuck in communicate()
     (a 600s clone, a 900s pip) must return at once, and later _runs must refuse."""
     done = threading.Event()
 
     def stuck() -> None:
         try:
-            update._run([sys.executable, "-c", "import time; time.sleep(60)"], timeout=120)
+            update_process._run([sys.executable, "-c", "import time; time.sleep(60)"], timeout=120)
         finally:
             done.set()
 
     thread = threading.Thread(target=stuck, daemon=True)
     try:
-        update._ABORT.clear()
+        update_process._ABORT.clear()
         thread.start()
         deadline = time.monotonic() + 10
-        while not update._CHILDREN and time.monotonic() < deadline:
+        while not update_process._CHILDREN and time.monotonic() < deadline:
             time.sleep(0.02)
-        assert update._CHILDREN  # the child is registered and running
-        update.abort()
+        assert update_process._CHILDREN  # the child is registered and running
+        update_process.abort()
         assert done.wait(timeout=10)  # communicate() did not wait out the 120s timeout
-        with pytest.raises(update.UpdateError, match="stopped"):
-            update._run([sys.executable, "-c", "pass"])
+        with pytest.raises(update_process.UpdateError, match="stopped"):
+            update_process._run([sys.executable, "-c", "pass"])
     finally:
-        update._ABORT.clear()  # never poison the other tests
+        update_process._ABORT.clear()  # never poison the other tests
         thread.join(timeout=10)
 
 
@@ -472,7 +476,7 @@ def test_describe_and_tail_strip_terminal_controls() -> None:
     and _tail() must not let CSI/OSC reach the terminal."""
     result = update.Result(
         "updated",
-        update.Installed("1.0", "a" * 40, "karox6/main"),
+        update_version.Installed("1.0", "a" * 40, "karox6/main"),
         "1.1",
         "b" * 40,
         ["abc1234 feat: \x1b[31mred\x1b[0m", "def5678 \x1b]8;;https://evil\x1b\\link"],
@@ -481,7 +485,7 @@ def test_describe_and_tail_strip_terminal_controls() -> None:
     assert "\x1b" not in text
     assert "feat: red" in text
     proc = subprocess.CompletedProcess([], 1, "", "\x1b[2Jfatal: nope\x07")
-    tail = update._tail(proc)
+    tail = update_process._tail(proc)
     assert "\x1b" not in tail
     assert "\x07" not in tail
     assert "fatal: nope" in tail
@@ -552,20 +556,20 @@ def test_update_uses_uv_in_an_environment_without_pip(
     source = update.Source(repo=str(repo), branch="karox6/main")
     result = update.run_update(source, lambda _l: None, python=python, workdir=tmp_path)
     assert result.status == "updated"
-    assert update.installed(python, ask=True).version == result.new_version
+    assert update_version.installed(python, ask=True).version == result.new_version
 
 
 def test_an_abort_before_the_worker_starts_still_stops_it(tmp_path: Path) -> None:
     """/update then /quit at once: close() aborts before the worker thread has called
     run_update, which used to re-arm and run the whole clone and pip anyway."""
-    update.arm()  # what /update does when it schedules the run
-    update.abort()  # the quit, before the worker starts
+    update_process.arm()  # what /update does when it schedules the run
+    update_process.abort()  # the quit, before the worker starts
     source = update.Source(repo=str(tmp_path / "no-repo"), branch="karox6/main")
     lines: list[str] = []
-    with pytest.raises(update.UpdateError, match="stopped"):
+    with pytest.raises(update_process.UpdateError, match="stopped"):
         update.run_update(source, lines.append, armed=True, workdir=tmp_path)
-    update.arm()  # the next update runs again
-    with pytest.raises(update.UpdateError) as failed:
+    update_process.arm()  # the next update runs again
+    with pytest.raises(update_process.UpdateError) as failed:
         update.run_update(source, lines.append, armed=True, workdir=tmp_path)
     assert "stopped" not in str(failed.value)
 
@@ -575,15 +579,15 @@ def test_launchers_come_back_when_the_install_is_stopped(
 ) -> None:
     exe, old = tmp_path / "karox.exe", tmp_path / "karox.exe.1-2.old"
     old.write_bytes(b"good")
-    monkeypatch.setattr(update, "_installer", lambda _python: ([], ["pip"]))
-    monkeypatch.setattr(update, "_move_launchers", lambda *_: {exe: old})
+    monkeypatch.setattr(update_install, "_installer", lambda _python: ([], ["pip"]))
+    monkeypatch.setattr(update_install, "_move_launchers", lambda *_: {exe: old})
 
     def slow(*_args: object, **_kwargs: object) -> None:
-        raise update.UpdateError("took too long")
+        raise update_process.UpdateError("took too long")
 
-    monkeypatch.setattr(update, "_run", slow)
-    with pytest.raises(update.UpdateError):
-        update._install("python", tmp_path / "x.whl", [])
+    monkeypatch.setattr(update_install, "_run", slow)
+    with pytest.raises(update_process.UpdateError):
+        update_install._install("python", tmp_path / "x.whl", [])
     assert exe.read_bytes() == b"good"
 
 
@@ -591,10 +595,10 @@ def test_launchers_come_back_when_the_install_is_stopped(
 def test_cleaning_up_leaves_other_programs_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(update, "_scripts_dir", lambda _python: tmp_path)
+    monkeypatch.setattr(update_install, "_scripts_dir", lambda _python: tmp_path)
     for name in ("karox.exe.12-34.old", "karox6.exe.1-2.old", "other.exe.backup.old"):
         (tmp_path / name).touch()
-    update._cleanup_old_launchers("python")
+    update_install._cleanup_old_launchers("python")
     assert [p.name for p in tmp_path.iterdir()] == ["other.exe.backup.old"]
 
 
@@ -607,4 +611,4 @@ def test_a_login_in_the_repository_address_is_not_shown_or_kept(tmp_path):
     token = update.Source("https://git.example.com/k.git?access_token=s3cret#x")
     assert token.shown == "https://git.example.com/k.git"
     failed = subprocess.CompletedProcess([], 1, "", f"fatal: unable to access '{secret.repo}'")
-    assert "s3cret" not in update._tail(failed)
+    assert "s3cret" not in update_process._tail(failed)

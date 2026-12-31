@@ -13,7 +13,7 @@ import contextlib
 import sys
 import time
 from collections import deque
-from collections.abc import AsyncIterator, Callable
+from collections.abc import Callable
 from pathlib import Path
 from types import TracebackType
 from typing import TYPE_CHECKING
@@ -24,9 +24,7 @@ from prompt_toolkit.completion import Completer, ThreadedCompleter
 from prompt_toolkit.document import Document
 from prompt_toolkit.history import History
 from prompt_toolkit.input import Input
-from prompt_toolkit.layout import (
-    Layout,
-)
+from prompt_toolkit.layout import Layout
 from prompt_toolkit.output import ColorDepth, Output
 from prompt_toolkit.widgets import SearchToolbar
 
@@ -34,74 +32,20 @@ from karox6.chat_completer import build_completer
 from karox6.chat_input import build_history
 from karox6.tui import ChatApp
 from karox6.tui_completion import CompletionBuffer
+from karox6.tui_copy import Copying
 from karox6.tui_dialogs import Dialogs
 from karox6.tui_draft import Draft, _command_output
 from karox6.tui_input import coalescing_input
 from karox6.tui_keys import KeyMap
 from karox6.tui_layout import ScreenLayout, _build_style
-from karox6.tui_text import (
-    _git_branch,
-    _glyphs,
-)
+from karox6.tui_notice import Notice
+from karox6.tui_text import _git_branch, _glyphs
 from karox6.tui_theme import Theme
-from karox6.tui_transcript import _TranscriptControl
+from karox6.tui_transcript import TranscriptControl
+from karox6.tui_turn_view import _FullScreenTurnView
 
 if TYPE_CHECKING:
     from karox6.splash import Splash
-
-
-def _running_loop() -> asyncio.AbstractEventLoop | None:
-    try:
-        return asyncio.get_running_loop()
-    except RuntimeError:
-        return None
-
-
-class _FullScreenTurnView:
-    """Lightweight TurnView binding ChatApp turns to the persistent FullScreenTui."""
-
-    def __init__(
-        self,
-        ui: FullScreenTui,
-        status: Callable[[], str],
-        interrupt: Callable[[], None],
-    ) -> None:
-        self._ui = ui
-        self._status = status
-        self._interrupt = interrupt
-        self._ticker: asyncio.Task[None] | None = None
-
-    async def __aenter__(self) -> _FullScreenTurnView:
-        self._ui._begin_turn(self._status, self._interrupt)
-        self._ticker = asyncio.create_task(self._tick())
-        return self
-
-    async def _tick(self) -> None:
-        while True:
-            await asyncio.sleep(0.12)
-            self._ui.invalidate()
-
-    async def __aexit__(
-        self,
-        exc_type: type[BaseException] | None,
-        exc: BaseException | None,
-        tb: TracebackType | None,
-    ) -> None:
-        if self._ticker is not None:
-            self._ticker.cancel()
-        self._ui._end_turn()
-        if self._ticker is not None:
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._ticker
-            self._ticker = None
-
-    def write(self, text: str) -> None:
-        self._ui.write(text)
-
-    @contextlib.asynccontextmanager
-    async def pause(self) -> AsyncIterator[None]:
-        # Inline question/approval dialogs live inside the same Application.
-        yield
 
 
 class FullScreenTui:
@@ -159,15 +103,13 @@ class FullScreenTui:
         self._closed = False  # _stop ran: reads after it get EOF, never a dead future
         # Messages sent while a turn runs, each with the pictures attached to its draft.
         self._queued_inputs: deque[tuple[str, str, list[Path]] | BaseException] = deque()
-        self._copy_fn = copy_to_clipboard
+        self.copying = Copying(self, copy_to_clipboard)
         self.draft = Draft(self)
-        self._notice: tuple[str, float] | None = None  # (text, until) on the activity line
-        self._notice_timer: asyncio.TimerHandle | None = None
+        self.notice = Notice(self)
         self._loop: asyncio.AbstractEventLoop | None = None
-        self._copy_tasks: set[asyncio.Task[None]] = set()  # a selection copy in flight
 
-        self._transcript = _TranscriptControl()
-        self._transcript.on_copy = self._copy_selection
+        self._transcript = TranscriptControl()
+        self._transcript.on_copy = self.copying.selection
 
         resolved_home = home or (history.parent if isinstance(history, Path) else None)
         base_completer = completer or build_completer(
@@ -242,7 +184,7 @@ class FullScreenTui:
         return self._app
 
     @property
-    def transcript(self) -> _TranscriptControl:
+    def transcript(self) -> TranscriptControl:
         return self._transcript
 
     @property
@@ -256,19 +198,19 @@ class FullScreenTui:
     def attach_app(self, chat_app: ChatApp) -> None:
         self._chat_app = chat_app
         chat_app.paint.mark_frames = True  # the conversation pane copies without the frames
-        chat_app.on_jobs = self._jobs_changed
+        chat_app.work.on_jobs = self._jobs_changed
         self.invalidate()
 
     def _jobs_changed(self) -> None:
         """Background work started or ended: keep the activity line's spinner and time
         moving while any runs (a turn has its own ticker)."""
         self.invalidate()
-        if self._jobs_ticker is None and self._chat_app is not None and self._chat_app.jobs():
+        if self._jobs_ticker is None and self._chat_app is not None and self._chat_app.work.jobs():
             self._jobs_ticker = asyncio.ensure_future(self._tick_jobs())
 
     async def _tick_jobs(self) -> None:
         try:
-            while self._chat_app is not None and self._chat_app.jobs() and not self._closed:
+            while self._chat_app is not None and self._chat_app.work.jobs() and not self._closed:
                 await asyncio.sleep(0.12)
                 self.invalidate()
         finally:
@@ -286,28 +228,6 @@ class FullScreenTui:
             self._input_buffer.set_document(Document(text, len(text)), bypass_readonly=True)
             self.invalidate()
 
-    def copy_to_clipboard(self, text: str) -> str:
-        """How the selection and ``/copy`` copy: the injected writer, or the real
-        system clipboard. This runs in a worker thread; an OSC 52 sequence is written
-        to the terminal by the event loop, not from here."""
-        if self._copy_fn is not None:
-            return self._copy_fn(text)
-        from karox6.clipboard import copy_text
-
-        return copy_text(text, emit_osc52=self._emit_osc52)
-
-    def _emit_osc52(self, seq: str) -> None:
-        loop = self._loop
-        if loop is None or loop is _running_loop():
-            self._write_osc52(seq)
-        else:
-            with contextlib.suppress(RuntimeError):  # the loop closed: the app is gone
-                loop.call_soon_threadsafe(self._write_osc52, seq)
-
-    def _write_osc52(self, seq: str) -> None:
-        self._app.output.write_raw(seq)
-        self._app.output.flush()
-
     def invalidate(self) -> None:
         if self._app.is_running and not self._app.is_done:
             self._app.invalidate()
@@ -321,10 +241,7 @@ class FullScreenTui:
         self.invalidate()
 
     def turn_display(
-        self,
-        write: Callable[[str], None],
-        status: Callable[[], str],
-        interrupt: Callable[[], None],
+        self, write: Callable[[str], None], status: Callable[[], str], interrupt: Callable[[], None]
     ) -> _FullScreenTurnView:
         del write
         return _FullScreenTurnView(self, status, interrupt)
@@ -358,10 +275,10 @@ class FullScreenTui:
     async def _stop(self) -> None:
         self._closed = True  # a read arriving after this point gets EOF, not a dead future
         self.draft.enter_waiting = False
-        if self._notice_timer is not None:
-            self._notice_timer.cancel()
-            self._notice_timer = None
-        for pending in [*self.draft.paste_tasks, *self._copy_tasks, *self.draft.live_commands]:
+        if self.notice.timer is not None:
+            self.notice.timer.cancel()
+            self.notice.timer = None
+        for pending in [*self.draft.paste_tasks, *self.copying.tasks, *self.draft.live_commands]:
             pending.cancel()  # the clipboard thread (a daemon) is left to finish alone
         self._fail_pending(EOFError())
         try:
@@ -476,40 +393,5 @@ class FullScreenTui:
 
     def set_live(self, text: str) -> None:
         """The line of the answer still being streamed (replaced as it grows)."""
-        self._transcript.set_live(text)
+        self._transcript.text.set_live(text)
         self.invalidate()
-
-    def _set_notice(self, text: str, seconds: float = 3.0) -> None:
-        """A short message on the right of the activity line ("copied 42 chars")."""
-        if self._closed:
-            return
-        self._notice = (text, time.monotonic() + seconds)
-        if self._notice_timer is not None:
-            self._notice_timer.cancel()
-        with contextlib.suppress(RuntimeError):  # a loop might not be running in a test
-            self._notice_timer = asyncio.get_running_loop().call_later(
-                seconds + 0.05, self.invalidate
-            )
-        self.invalidate()
-
-    def _copy_selection(self, text: str) -> None:
-        """Drag released with text under it: put it on the clipboard off the event
-        loop (a Windows clipboard call can block on another app's window)."""
-        from karox6.clipboard import in_daemon_thread
-
-        async def go() -> None:
-            try:
-                how = await in_daemon_thread(self.copy_to_clipboard, text)
-            except Exception as exc:
-                self._set_notice(f"copy failed: {exc}", 4.0)
-            else:
-                via = " via OSC 52" if how == "osc52" else ""
-                self._set_notice(f"copied {len(text)} chars{via}")
-
-        task = asyncio.ensure_future(go())
-        self._copy_tasks.add(task)
-        task.add_done_callback(self._copy_tasks.discard)
-
-    # -- the draft and what is pasted into it -------------------------------------------
-
-    # -- key bindings ------------------------------------------------------------------

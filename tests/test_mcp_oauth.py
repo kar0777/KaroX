@@ -167,10 +167,7 @@ def test_chatgpt_style_sign_in_end_to_end(tmp_path):
         again = await client.post(
             "/oauth/token",
             content=urlencode(
-                {
-                    "grant_type": "refresh_token",
-                    "refresh_token": tok["refresh_token"],
-                }
+                {"grant_type": "refresh_token", "refresh_token": tok["refresh_token"]}
             ),
             headers=FORM,
         )
@@ -307,7 +304,7 @@ def test_parallel_registrations_are_all_kept(tmp_path):
 
 
 def test_client_metadata_is_never_fetched_from_private_addresses():
-    from karox6.mcp import oauth as mod
+    from karox6.mcp import oauth_client as mod
 
     for url in (
         "https://127.0.0.1/client.json",
@@ -347,7 +344,7 @@ def test_an_ipv6_loopback_host_is_http(tmp_path):
 
 
 def test_a_slow_client_address_does_not_hold_up_the_others(tmp_path, monkeypatch):
-    from karox6.mcp import oauth as mod
+    from karox6.mcp import oauth as oauth_mod
 
     asked, go = threading.Event(), threading.Event()
 
@@ -355,7 +352,7 @@ def test_a_slow_client_address_does_not_hold_up_the_others(tmp_path, monkeypatch
         asked.set()
         go.wait(20)
 
-    monkeypatch.setattr(mod, "_fetch_client_metadata", slow)
+    monkeypatch.setattr(oauth_mod, "_fetch_client_metadata", slow)
     oauth = OAuth(tmp_path / "oauth.json")
     host = {"host": "localhost"}
     target = "/oauth/authorize?client_id=https%3A%2F%2Fslow.example%2Fc.json"
@@ -372,7 +369,7 @@ def test_a_slow_client_address_does_not_hold_up_the_others(tmp_path, monkeypatch
 
 
 def test_a_long_command_to_be_approved_shows_its_end():
-    from karox6.mcp.runs import PendingApproval
+    from karox6.mcp.run_record import PendingApproval
     from karox6.tools.base import ApprovalRequest
 
     def shown(command):
@@ -387,10 +384,10 @@ def test_a_long_command_to_be_approved_shows_its_end():
 
 
 def test_a_withdrawn_client_description_is_forgotten(tmp_path, monkeypatch):
-    from karox6.mcp import oauth as mod
+    from karox6.mcp import oauth as oauth_mod
 
     said = [{"redirect_uris": [REDIRECT], "client_name": "c"}, None]
-    monkeypatch.setattr(mod, "_fetch_client_metadata", lambda _url: said.pop(0))
+    monkeypatch.setattr(oauth_mod, "_fetch_client_metadata", lambda _url: said.pop(0))
     oauth = OAuth(tmp_path / "oauth.json")
     query = urlencode({"client_id": "https://a.example/c.json", "redirect_uri": REDIRECT})
     for _ in range(2):

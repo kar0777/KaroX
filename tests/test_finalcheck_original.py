@@ -11,8 +11,8 @@ from pathlib import Path
 import pytest
 from tests.finalcheck_kit import FIXED, PY, TESTS, check, fix, git, snapshot
 
-from karox6.tools import finalcheck
 from karox6.tools.baseline import Baseline
+from karox6.tools.finalcheck import original, report, runner, targets
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -115,15 +115,15 @@ def test_the_snapshot_forgets_the_compiled_new_test(ctx, repo):
     cache.mkdir()
     old = cache / "test_lib.cpython-312-pytest-9.pyc"
     other = cache / "test_library.cpython-312.pyc"
-    one = finalcheck._Check(ctx, [PY], [], repo, 1e12)
+    one = original.OriginalCode(runner.Runner(ctx, [PY], [], repo, 1e12))
     undo = {}
     old.write_bytes(b"x")
     other.write_bytes(b"x")
     fix(repo)
-    one._lay_tests(base, tree, ["tests/test_lib.py"], undo)
+    one.lay_tests(tree, ["tests/test_lib.py"], undo)
     assert not old.exists()
     old.write_bytes(b"x")
-    finalcheck._put_back(undo)
+    original.put_back(undo)
     assert not old.exists()
     assert other.exists()
 
@@ -138,7 +138,7 @@ def test_an_original_run_that_never_started_shows_nothing(ctx, repo):
         related_tests=["tests"],
         pytest_args=["-c", "local.ini"],
     ).content
-    assert finalcheck.VERIFIED not in text
+    assert report.VERIFIED not in text
     assert "cannot be loaded" not in text
 
 
@@ -146,7 +146,7 @@ def test_an_absolute_path_outside_the_workspace_means_the_snapshot_too(ctx, repo
     (repo / "pkg").mkdir()
     ctx.workspace = repo / "pkg"
     target = f"{repo.as_posix()}/tests/test_lib.py::test_sub"
-    assert finalcheck._from_here(target, repo / "pkg", ctx) == "../tests/test_lib.py::test_sub"
+    assert targets.from_here(target, repo / "pkg", ctx) == "../tests/test_lib.py::test_sub"
 
 
 def test_a_snapshot_still_being_written_is_removed_too(ctx, repo, monkeypatch):
@@ -190,10 +190,10 @@ def test_a_test_that_skips_on_its_own_on_both_sides_is_not_broken(ctx, repo):
 
 
 def test_a_new_file_that_fails_without_a_snapshot_place(ctx, repo, monkeypatch):
-    async def nowhere(self, base):
+    async def nowhere(self):
         return None
 
-    monkeypatch.setattr(finalcheck._Check, "_snapshot_place", nowhere)
+    monkeypatch.setattr(original.OriginalCode, "place", nowhere)
     (repo / "tests" / "test_new.py").write_text("def test_new():\n    assert False\n")
     text = check(ctx, new_tests=["tests/test_new.py"], related_tests=["tests/test_lib.py"]).content
     assert "New tests on your change: 1 failed" in text

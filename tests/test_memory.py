@@ -5,7 +5,8 @@ import pytest
 from tests.scripted import ScriptedProvider, Turn
 
 from karox6.core import memory
-from karox6.core.session import Session, SessionConfig
+from karox6.core.config import SessionConfig
+from karox6.core.session import Session
 from karox6.core.store import SessionStore
 
 
@@ -79,7 +80,7 @@ def test_a_stop_while_the_memory_is_read_ends_the_run_as_any_other(tmp_path, wor
         raise asyncio.CancelledError
 
     session = new_session(tmp_path, work, Turn(text="never"))
-    monkeypatch.setattr(session, "_tell_memory", stopped)
+    monkeypatch.setattr(session.loop, "_tell_memory", stopped)
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(talk(session, "go"))
     last = json.loads(session.store.path.read_text(encoding="utf-8").splitlines()[-1])

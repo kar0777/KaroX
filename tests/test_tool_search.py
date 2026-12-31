@@ -5,7 +5,9 @@ import subprocess
 
 import pytest
 
-from karox6.tools.search import _RG_LINES, GlobTool, GrepTool, glob_regex, ripgrep
+from karox6.tools.globs import GlobTool, glob_regex
+from karox6.tools.ripgrep import _RG_LINES, ripgrep
+from karox6.tools.search import GrepTool
 
 
 @pytest.fixture(params=["python", "rg"])
@@ -13,7 +15,7 @@ def backend(request, monkeypatch):
     # The temporary workspace may sit inside the checkout; treat it as non-git
     # except in the test that explicitly initializes its own repository.
     if not request.node.name.startswith("test_glob_gitignore"):
-        monkeypatch.setattr("karox6.tools.search._git_ls_files", lambda root: None)
+        monkeypatch.setattr("karox6.tools.globs._git_ls_files", lambda root: None)
     if request.param == "python":
         monkeypatch.setenv("KAROX_NO_RG", "1")
     else:
@@ -77,7 +79,7 @@ def test_glob_cap(ctx, backend):
 
 
 def test_glob_skips_directories(ctx, backend, monkeypatch):
-    monkeypatch.setattr("karox6.tools.search._git_ls_files", lambda root: None)
+    monkeypatch.setattr("karox6.tools.globs._git_ls_files", lambda root: None)
     for name in (".git", "node_modules", ".venv"):
         directory = ctx.workspace / name
         directory.mkdir()
@@ -229,7 +231,7 @@ def test_a_match_far_into_a_long_line_tells_where(ctx, backend):
 
 @pytest.mark.skipif(ripgrep() is None, reason="ripgrep not installed")
 def test_a_word_in_every_line_of_a_large_log_stops_early(ctx, monkeypatch):
-    monkeypatch.setattr("karox6.tools.search.GREP_OUTPUT_BYTES", 100_000)
+    monkeypatch.setattr("karox6.tools.ripgrep.GREP_OUTPUT_BYTES", 100_000)
     (ctx.workspace / "app.log").write_text("error in line\n" * 50_000, encoding="utf-8")
     found = call(GrepTool(), ctx, pattern="error")
     assert "the search stopped early" in found.content
@@ -248,7 +250,7 @@ def test_grep_literal_with_spaces(ctx, backend):
 
 def test_a_huge_untracked_folder_does_not_slow_git_down(ctx, tmp_path, monkeypatch):
     from karox6.tools import files as files_mod
-    from karox6.tools.search import _glob
+    from karox6.tools.globs import _glob
 
     repo = tmp_path / "repo"
     (repo / "logs" / "day").mkdir(parents=True)
@@ -304,13 +306,13 @@ def test_a_large_file_is_searched_with_and_without_ripgrep(ctx, backend):
 
 def test_without_ripgrep_what_was_not_searched_is_said(ctx, monkeypatch):
     monkeypatch.setattr("karox6.tools.search.ripgrep", lambda: None)
-    monkeypatch.setattr("karox6.tools.search._git_ls_files", lambda root: None)
-    monkeypatch.setattr("karox6.tools.search._MAX_PY_HITS", 300)
+    monkeypatch.setattr("karox6.tools.globs._git_ls_files", lambda root: None)
+    monkeypatch.setattr("karox6.tools.grep_python._MAX_PY_HITS", 300)
     (ctx.workspace / "app.log").write_text("error in line\n" * 5_000, encoding="utf-8")
     assert "the search stopped early" in call(GrepTool(), ctx, pattern="error").content
     counted = call(GrepTool(), ctx, pattern="error", output="count").content
     assert counted == "app.log: 5000\n\n5000 matches in 1 files."
-    monkeypatch.setattr("karox6.tools.search.GREP_TIMEOUT_S", -1)
+    monkeypatch.setattr("karox6.tools.grep_python.GREP_TIMEOUT_S", -1)
     late = call(GrepTool(), ctx, pattern="error").content
     assert late.startswith("No matches found.")
     assert "Not searched to the end" in late

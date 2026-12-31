@@ -84,9 +84,7 @@ def install_plan(
         )
     if platform == "darwin" and which("brew"):
         return InstallPlan(
-            ["brew", "install", "--cask", "tailscale"],
-            "Homebrew",
-            "brew install --cask tailscale",
+            ["brew", "install", "--cask", "tailscale"], "Homebrew", "brew install --cask tailscale"
         )
     if platform.startswith("linux"):
         return InstallPlan(

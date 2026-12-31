@@ -6,9 +6,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
-from karox6.tui_text import (
-    Palette,
-)
+from karox6.tui_text import Palette
 
 if TYPE_CHECKING:
     pass

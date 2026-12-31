@@ -5,15 +5,9 @@ import httpx
 import pytest
 
 from karox6.core.messages import Message, ToolCall
-from karox6.providers.base import (
-    RETRYABLE,
-    ModelRequest,
-    ProviderError,
-    RetryPolicy,
-    ToolSpec,
-    complete_with_retry,
-)
+from karox6.providers.base import ModelRequest, ProviderError, ToolSpec
 from karox6.providers.openai_chat import OpenAIChatProvider
+from karox6.providers.retry import RETRYABLE, RetryPolicy, complete_with_retry
 
 
 def request():
@@ -422,7 +416,7 @@ def test_what_the_server_says_about_the_end_is_kept_for_diagnosis():
     assert result.finish_reason == "stop"
     # the stop token id comes with every normal end: not kept
     assert result.provider_notes == {
-        "response_error": {"format_error": None, "content_validation": ["valid_text_chunk"]},
+        "response_error": {"format_error": None, "content_validation": ["valid_text_chunk"]}
     }
     assert result.flagged == ""  # a good reply by the server's own check
     plain, _ = run_response(sse(chunk({"content": "hi"}, "stop")))

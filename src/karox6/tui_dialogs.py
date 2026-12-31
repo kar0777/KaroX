@@ -10,9 +10,7 @@ from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.formatted_text import StyleAndTextTuples
 
 from karox6.tui_picker import PickState
-from karox6.tui_text import (
-    _plain_text,
-)
+from karox6.tui_text import _plain_text
 
 if TYPE_CHECKING:
     from karox6.tui_app import FullScreenTui
@@ -32,21 +30,23 @@ class Dialogs:
 
     async def answer(self, prompt: str) -> str:
         # Someone is in the middle of a word: its last letters and Enter are no answer.
-        while self.ui._input_buffer.text and time.monotonic() - self.ui._typed_at < TYPING_PAUSE_S:
+        ui = self.ui
+        while ui._input_buffer.text and time.monotonic() - ui._typed_at < TYPING_PAUSE_S:
             await asyncio.sleep(0.05)
         self.question_prompt = prompt.lstrip() or "> "
-        return await self._read("question", self.ui._answer_buffer)
+        return await self._read("question", ui._answer_buffer)
 
     async def secret(self, prompt: str) -> str:
         self.secret_prompt = prompt.lstrip() or "Secret: "
         return await self._read("secret", self.ui._secret_buffer)
 
     async def _read(self, mode: str, buffer: Buffer) -> str:
-        if self.ui._closed or (self.ui._app_task is not None and self.ui._app_task.done()):
+        ui = self.ui
+        if ui._closed or (ui._app_task is not None and ui._app_task.done()):
             raise EOFError
         buffer.reset()
-        self.ui._transcript.scroll_to_bottom()
-        self.ui._set_mode(mode)
+        ui._transcript.scroll.to_bottom()
+        ui._set_mode(mode)
         fut: asyncio.Future[str] = asyncio.get_running_loop().create_future()
         self.question = fut
         try:
@@ -54,7 +54,7 @@ class Dialogs:
         finally:
             if self.question is fut:
                 self.question = None
-            self.ui._set_mode("running" if self.ui._turn_active else "prompt")
+            ui._set_mode("running" if ui._turn_active else "prompt")
 
     async def pick(
         self,
@@ -67,12 +67,13 @@ class Dialogs:
     ) -> str | None:
         """A choice from ``items`` (arrows, typing filters, Enter); None on Esc. With
         ``allow_typed``, Enter on a filter that matches nothing returns the typed text."""
-        if self.ui._closed or (self.ui._app_task is not None and self.ui._app_task.done()):
+        ui = self.ui
+        if ui._closed or (ui._app_task is not None and ui._app_task.done()):
             raise EOFError
         self.picking = PickState(title, list(items), current, allow_typed, notes=dict(notes or {}))
-        self.ui._pick_buffer.reset()
-        self.ui._transcript.scroll_to_bottom()
-        self.ui._set_mode("pick")
+        ui._pick_buffer.reset()
+        ui._transcript.scroll.to_bottom()
+        ui._set_mode("pick")
         loop = asyncio.get_running_loop()
         fut: asyncio.Future[str | None] = loop.create_future()
         self.pick_future = fut
@@ -82,7 +83,7 @@ class Dialogs:
             if self.pick_future is fut:
                 self.pick_future = None
             self.picking = None
-            self.ui._set_mode("running" if self.ui._turn_active else "prompt")
+            ui._set_mode("running" if ui._turn_active else "prompt")
 
     def filter_changed(self, buffer: Buffer) -> None:
         if self.picking is not None:

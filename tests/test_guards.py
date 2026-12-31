@@ -11,15 +11,14 @@ from typing import Any
 import pytest
 from tests.scripted import ScriptedProvider, Turn
 
-from karox6 import cli
+from karox6 import cli_args, cli_session
 from karox6.core import events as ev
-from karox6.core import loopguard
-from karox6.core.loopguard import (
-    NO_PROGRESS_NOTICE,
-    WorkspaceMonitor,
-)
+from karox6.core import loopguard, workspace_state
+from karox6.core.config import SessionConfig
+from karox6.core.loopguard import NO_PROGRESS_NOTICE
 from karox6.core.messages import Usage
-from karox6.core.session import Session, SessionConfig
+from karox6.core.session import Session
+from karox6.core.workspace_state import WorkspaceMonitor
 from karox6.settings import load_settings
 from karox6.tools.base import ToolResult
 from karox6.tools.files import FileTracker
@@ -71,7 +70,7 @@ def test_git_failure_keeps_previous_hash_and_timeout_disables_guard(
     ws = make_repo(tmp_path)
 
     # 1. Transient failure (returns None / rc=128) keeps previous hash and stays in git mode.
-    real_run_git = loopguard._run_git
+    real_run_git = workspace_state._run_git
     calls = 0
 
     def flaky_git(
@@ -85,7 +84,7 @@ def test_git_failure_keeps_previous_hash_and_timeout_disables_guard(
             return None
         return subprocess.CompletedProcess(["git", *args], 128, b"", b"transient error")
 
-    monkeypatch.setattr(loopguard, "_run_git", flaky_git)
+    monkeypatch.setattr(workspace_state, "_run_git", flaky_git)
     monitor = WorkspaceMonitor(ws)
     start_hash = monitor.initialize()
     assert monitor.in_git is True
@@ -108,7 +107,7 @@ def test_git_failure_keeps_previous_hash_and_timeout_disables_guard(
             return real_run_git(workspace, *args, timeout=timeout)
         raise subprocess.TimeoutExpired(["git", *args], timeout)
 
-    monkeypatch.setattr(loopguard, "_run_git", timeout_on_second)
+    monkeypatch.setattr(workspace_state, "_run_git", timeout_on_second)
     turns = [Turn(calls=[("glob", {"pattern": f"t{i}*"})]) for i in range(14)] + [Turn(text="done")]
     provider = ScriptedProvider(turns)
     cfg = SessionConfig(model="m", workspace=ws, home=tmp_path / "home_to")
@@ -305,9 +304,7 @@ def test_progress_guard_resets_stall_on_first_time_read_only(tmp_path: Path) -> 
 
 
 @needs_git
-def test_progress_guard_token_trigger_requires_step_12_and_resets_on_diff(
-    tmp_path: Path,
-) -> None:
+def test_progress_guard_token_trigger_requires_step_12_and_resets_on_diff(tmp_path: Path) -> None:
     ws = make_repo(tmp_path)
     big = Usage(input_tokens=1000, output_tokens=10_000, requests=1)
 
@@ -318,12 +315,7 @@ def test_progress_guard_token_trigger_requires_step_12_and_resets_on_diff(
         Turn(text="done"),
     ]
     p_early = ScriptedProvider(early_turns)
-    e_early = run(
-        Session(
-            SessionConfig(model="m", workspace=ws, home=tmp_path / "h1"),
-            p_early,
-        )
-    )
+    e_early = run(Session(SessionConfig(model="m", workspace=ws, home=tmp_path / "h1"), p_early))
     assert not [e for e in e_early if isinstance(e, ev.Notice) and e.kind == "progress_guard"]
 
     # 2. The same stall reaching step 12 (>60k tokens, >=8 no-progress/no-diff steps):
@@ -333,12 +325,7 @@ def test_progress_guard_token_trigger_requires_step_12_and_resets_on_diff(
         Turn(text="done"),
     ]
     p_step12 = ScriptedProvider(step12_turns)
-    e_step12 = run(
-        Session(
-            SessionConfig(model="m", workspace=ws, home=tmp_path / "h2"),
-            p_step12,
-        )
-    )
+    e_step12 = run(Session(SessionConfig(model="m", workspace=ws, home=tmp_path / "h2"), p_step12))
     notices = [e for e in e_step12 if isinstance(e, ev.Notice) and e.kind == "progress_guard"]
     assert len(notices) == 1
     assert all(
@@ -366,12 +353,7 @@ def test_progress_guard_token_trigger_requires_step_12_and_resets_on_diff(
         Turn(text="done"),
     ]
     p_reset = ScriptedProvider(reset_turns)
-    e_reset = run(
-        Session(
-            SessionConfig(model="m", workspace=ws, home=tmp_path / "h3"),
-            p_reset,
-        )
-    )
+    e_reset = run(Session(SessionConfig(model="m", workspace=ws, home=tmp_path / "h3"), p_reset))
     assert not [e for e in e_reset if isinstance(e, ev.Notice) and e.kind == "progress_guard"]
 
 
@@ -514,13 +496,15 @@ def test_flags_defaults_and_cli_config_switchable(
     default_cfg = SessionConfig(model="m")
     assert default_cfg.progress_guard is True
 
-    args = cli._parser().parse_args(["run", "--model", "m", "task"])
-    cfg = cli._session_config(args, tmp_path, tmp_path / "home", stream_deltas=False)
+    args = cli_args._parser().parse_args(["run", "--model", "m", "task"])
+    cfg = cli_session._session_config(args, tmp_path, tmp_path / "home", stream_deltas=False)
     assert cfg.progress_guard is True
 
     # a CLI flag turns it off
-    args_toggled = cli._parser().parse_args(["run", "--model", "m", "--no-progress-guard", "task"])
-    cfg_toggled = cli._session_config(
+    args_toggled = cli_args._parser().parse_args(
+        ["run", "--model", "m", "--no-progress-guard", "task"]
+    )
+    cfg_toggled = cli_session._session_config(
         args_toggled, tmp_path, tmp_path / "home", stream_deltas=False
     )
     assert cfg_toggled.progress_guard is False
@@ -531,9 +515,9 @@ def test_flags_defaults_and_cli_config_switchable(
     )
     settings = load_settings()
     assert settings == {"progress_guard": False}
-    args_cfg = cli._parser(settings).parse_args(["run", "--model", "m", "task"])
+    args_cfg = cli_args._parser(settings).parse_args(["run", "--model", "m", "task"])
     assert args_cfg.progress_guard is False
-    args_override = cli._parser(settings).parse_args(
+    args_override = cli_args._parser(settings).parse_args(
         ["run", "--model", "m", "--progress-guard", "task"]
     )
     assert args_override.progress_guard is True
@@ -572,11 +556,7 @@ def test_commit_tracking_edit_and_commit_stays_visible(tmp_path: Path) -> None:
 def test_commit_tracking_dirty_at_start_untouched_stays_excluded(tmp_path: Path) -> None:
     ws = make_repo(
         tmp_path,
-        files={
-            "app.py": "x = 1\n",
-            "dirty.py": "d = 1\n",
-            "tests/test_app.py": "assert True\n",
-        },
+        files={"app.py": "x = 1\n", "dirty.py": "d = 1\n", "tests/test_app.py": "assert True\n"},
     )
     # Pre-existing uncommitted edits before session start.
     (ws / "dirty.py").write_text("d = 2\n", encoding="utf-8")

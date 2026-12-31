@@ -192,10 +192,7 @@ class GeminiProvider(StreamProvider):
         if effort:
             if _THINKING_LEVEL_MODEL.search(request.model.lower()):
                 level = "low" if effort == "none" else effort
-                config["thinkingConfig"] = {
-                    "thinkingLevel": level,
-                    "includeThoughts": True,
-                }
+                config["thinkingConfig"] = {"thinkingLevel": level, "includeThoughts": True}
             else:
                 budget = _thinking_budget(request.model, effort)
                 if budget is not None:

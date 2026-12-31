@@ -16,19 +16,17 @@ import pytest
 
 from karox6.browser import ws
 from karox6.browser.cdp import CDP, BrowserError, CDPError
-from karox6.browser.chrome import (
-    Chrome,
-    Tab,
-    _jpeg_width,
-    key_events,
-    typed_events,
-)
+from karox6.browser.chrome import Chrome
+from karox6.browser.keys import key_events, typed_events
+from karox6.browser.picture import jpeg_width
+from karox6.browser.tab import Tab
 from karox6.tools.base import ApprovalRequest, ToolContext, ToolResult
 from karox6.tools.browser import MADE_EVENTS, find_browser
 from karox6.tools.files import FileTracker
 from karox6.tools.jobs import JobManager
 from karox6.tools.shell import detect_shell
-from karox6.tools.web import BrowserTool, _diff
+from karox6.tools.web import BrowserTool
+from karox6.tools.web_view import changed_lines
 
 
 def test_keys_become_cdp_key_events():
@@ -59,19 +57,19 @@ def test_keys_become_cdp_key_events():
 def test_a_small_change_is_one_line_and_the_rest_is_plus_and_minus():
     old = ['[e5] textbox "Name" [e6] button "Send"', "Hello", "Footer"]
     new = ['[e5] textbox "Name" value="Ann" [e6] button "Send"', "Footer", "Thanks, Ann!"]
-    assert _diff(old, new) == [
+    assert changed_lines(old, new) == [
         '~ [e5] textbox "Name" value="Ann" [e6] button "Send"',
         "- Hello",
         "+ Thanks, Ann!",
     ]
-    assert _diff(old, old) == []
+    assert changed_lines(old, old) == []
 
 
 def test_jpeg_width_is_read_from_its_header():
     sof = b"\xff\xc0" + struct.pack(">HBHH", 17, 8, 600, 1280) + b"\x00" * 13
     data = b"\xff\xd8" + b"\xff\xe0" + struct.pack(">H", 16) + b"\x00" * 14 + sof
-    assert _jpeg_width(data) == 1280
-    assert _jpeg_width(b"not a jpeg") == 0
+    assert jpeg_width(data) == 1280
+    assert jpeg_width(b"not a jpeg") == 0
 
 
 def test_the_websocket_client_talks_to_a_server():
@@ -700,11 +698,11 @@ def test_the_agent_gets_the_browser_when_one_is_installed(monkeypatch, tmp_path)
 
 
 def test_a_throwaway_profile_only_when_the_real_one_is_busy(tmp_path):
-    from karox6.browser.chrome import _profile_busy
+    from karox6.browser.launch import profile_busy
 
-    assert not _profile_busy(tmp_path)
+    assert not profile_busy(tmp_path)
     (tmp_path / "lockfile").write_text("")  # a stale lock left by a crash
-    assert not _profile_busy(tmp_path)
+    assert not profile_busy(tmp_path)
 
 
 def test_open_knows_an_address_with_a_port_and_keeps_the_query_of_a_file(monkeypatch, tmp_path):
@@ -837,7 +835,7 @@ def test_dialogs_errors_pictures_and_tabs_of_a_real_page(monkeypatch, tmp_path):
             tool.chrome.tabs.pop(other)
             await call(action="close_tab", index=2)
             asked.clear()
-            tool._js_allowed.clear()
+            tool.gates._js_allowed.clear()
             await call(action="js", code="1")
             assert "tall.html" in asked[0].summary
             closed = await call(action="close_tab", index=1)
@@ -1031,7 +1029,8 @@ def test_every_way_to_press_a_button_in_a_foreign_frame_asks_once(tmp_path):
         async def nothing(self, *_args: Any, **_kwargs: Any) -> None:
             return None
 
-        type_key = send = key = settle = nothing
+        send = settle = nothing
+        input = SimpleNamespace(type_key=nothing, key=nothing)
 
     ctx, asked = _context(tmp_path)
     tool = BrowserTool("chrome", tmp_path / "home")
@@ -1041,7 +1040,7 @@ def test_every_way_to_press_a_button_in_a_foreign_frame_asks_once(tmp_path):
     async def page(_tab: Any, said: str) -> ToolResult:
         return ToolResult(said)
 
-    tool._page = page  # type: ignore[method-assign]
+    tool.view.page = page  # type: ignore[method-assign]
     for given, times in (
         ({"text": " "}, 1),
         ({"text": "a b c"}, 1),
@@ -1049,7 +1048,7 @@ def test_every_way_to_press_a_button_in_a_foreign_frame_asks_once(tmp_path):
         ({"text": "John Smith\t\n"}, 2),  # the name, and then the button after it
     ):
         before = len(asked)
-        asyncio.run(tool._type(tab, given, ctx))  # type: ignore[arg-type]
+        asyncio.run(tool.fields.type(tab, given, ctx))  # type: ignore[arg-type]
         assert len(asked) == before + times, given
 
 
@@ -1057,5 +1056,7 @@ def test_a_list_with_an_unknown_first_step_loads_no_page(monkeypatch, tmp_path):
     tool = BrowserTool(tmp_path / "chrome", tmp_path / "home")
     monkeypatch.setattr(tool.chrome, "tab", lambda: pytest.fail("the browser was started"))
     steps = [{"action": "test", "url": "https://example.invalid/"}]
-    ready = asyncio.run(tool._ready({"action": "steps", "steps": steps}, _context(tmp_path)[0]))
+    ready = asyncio.run(
+        tool.files.ready({"action": "steps", "steps": steps}, _context(tmp_path)[0])
+    )
     assert ready == ""

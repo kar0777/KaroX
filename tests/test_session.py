@@ -12,24 +12,18 @@ from pathlib import Path
 import pytest
 from tests.scripted import ScriptedProvider, Turn
 
-from karox6.context.compaction import (
-    COMPACTION_INSTRUCTION,
-    checkpoint_message,
-    split_for_summary,
-)
+from karox6 import cli_args, cli_session
+from karox6.context.compaction import COMPACTION_INSTRUCTION, checkpoint_message, split_for_summary
+from karox6.core.config import SessionConfig
 from karox6.core.events import RunFinished
 from karox6.core.messages import Message, Price, ToolCall, Usage
-from karox6.core.session import Session, SessionConfig
-from karox6.core.store import (
-    UNKNOWN_RESULT,
-    SessionStore,
-    close_dangling_calls,
-    resume_kwargs,
-)
-from karox6.providers.base import ProviderError, RetryPolicy
+from karox6.core.session import Session
+from karox6.core.store import UNKNOWN_RESULT, SessionStore, close_dangling_calls, resume_kwargs
+from karox6.providers.base import ProviderError
+from karox6.providers.retry import RetryPolicy
 from karox6.tools import baseline
 from karox6.tools.base import ToolResult
-from karox6.tools.danger import DangerMatch
+from karox6.tools.danger_call import DangerMatch
 
 
 def config(tmp_path, **kwargs):
@@ -188,10 +182,7 @@ def test_truncation(tmp_path, count, status):
 
 def test_an_all_thinking_cut_eases_effort_in_the_models_native_levels(tmp_path):
     provider = ScriptedProvider(
-        [
-            Turn(text="", reasoning="still thinking", finish_reason="length"),
-            Turn(text="done"),
-        ]
+        [Turn(text="", reasoning="still thinking", finish_reason="length"), Turn(text="done")]
     )
     cfg = config(tmp_path, reasoning_effort="high")
     cfg.model = "deepseek-chat"
@@ -531,11 +522,10 @@ def test_snapshot_can_be_disabled(tmp_path):
 
 
 def test_step_limits_by_command(tmp_path):
-    from karox6 import cli
 
     def built(*argv):
-        args = cli._parser().parse_args([*argv, "--model", "m"])
-        return cli._session_config(args, tmp_path, tmp_path / "home", stream_deltas=False)
+        args = cli_args._parser().parse_args([*argv, "--model", "m"])
+        return cli_session._session_config(args, tmp_path, tmp_path / "home", stream_deltas=False)
 
     assert built("run", "t").max_steps is None
     assert built("mcp").max_steps is None
@@ -1063,7 +1053,7 @@ def test_a_turn_without_changes_leaves_no_snapshot_running(tmp_path):
     session = Session(config(ws, final_check=True), ScriptedProvider([Turn("hi")]))
     run(session)
     assert session.snapshotting is None
-    assert session._broad_runs is None  # the next turn records it
+    assert session.loop.broad_runs is None  # the next turn records it
 
 
 def test_in_a_chat_the_user_is_there(tmp_path):

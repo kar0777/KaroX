@@ -141,11 +141,7 @@ def test_real_keys_split_a_paste_run_but_stay_keys():
     from prompt_toolkit.key_binding.key_processor import KeyPress
     from prompt_toolkit.keys import Keys
 
-    keys = [
-        *_presses("one\ntwo\nthree"),
-        KeyPress(Keys.Escape, "\x1b"),
-        *_presses("four\n"),
-    ]
+    keys = [*_presses("one\ntwo\nthree"), KeyPress(Keys.Escape, "\x1b"), *_presses("four\n")]
     out, merged = merge_pasted_runs(keys, hot=False)
     assert merged
     kinds = [p.key for p in out]

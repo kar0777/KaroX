@@ -7,16 +7,9 @@ from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from karox6.core import events as ev
-from karox6.core.config import SessionConfig as SessionConfig  # noqa: PLC0414
 from karox6.core.tool_calls import with_hook_notes
 from karox6.core.turn import Turn
-from karox6.tools.base import (
-    ApprovalRequest,
-    Tool,
-    ToolArgsError,
-    ToolResult,
-    parse_arguments,
-)
+from karox6.tools.base import ApprovalRequest, Tool, ToolArgsError, ToolResult, parse_arguments
 
 if TYPE_CHECKING:
     from karox6.core.session import Session
@@ -34,13 +27,12 @@ class HookGate:
     async def prompt(self, prompt: str, emit: Callable[[ev.Event], None]) -> tuple[str | None, str]:
         """SessionStart (first message of the chat) and UserPromptSubmit: (why the prompt
         is blocked or None, the prompt with the hooks' context)."""
+        session = self.session
         if not self._started:
             self._started = True
-            if self.session.hooks.has("SessionStart"):
-                source = "resume" if self.session.resumed else "startup"
-                outcome = await self.session.hooks.run(
-                    "SessionStart", {"source": source}, match=source
-                )
+            if session.hooks.has("SessionStart"):
+                source = "resume" if session.resumed else "startup"
+                outcome = await session.hooks.run("SessionStart", {"source": source}, match=source)
                 self._warn(outcome, emit)
                 if outcome.halt:
                     self._started = False  # it is asked again with the next message
@@ -49,8 +41,8 @@ class HookGate:
                     return f"blocked by a hook: {reason}", prompt
                 self._start_context = list(outcome.context)
         context = list(self._start_context)  # kept until a prompt gets through
-        if self.session.hooks.has("UserPromptSubmit"):
-            outcome = await self.session.hooks.run("UserPromptSubmit", {"prompt": prompt})
+        if session.hooks.has("UserPromptSubmit"):
+            outcome = await session.hooks.run("UserPromptSubmit", {"prompt": prompt})
             self._warn(outcome, emit)
             if outcome.block or outcome.halt:
                 reason = outcome.reason or "(no reason given)"
@@ -67,9 +59,10 @@ class HookGate:
         self, tool: Tool, args: dict[str, Any], emit: Callable[[ev.Event], None]
     ) -> tuple[str | None, dict[str, Any], list[str]]:
         """(why the call is refused or None, the arguments to run it with, context notes)."""
-        if not (self.session.hooks and self.session.hooks.has("PreToolUse")):
+        session = self.session
+        if not (session.hooks and session.hooks.has("PreToolUse")):
             return None, args, []
-        outcome = await self.session.hooks.run("PreToolUse", {"tool_input": args}, tool=tool.name)
+        outcome = await session.hooks.run("PreToolUse", {"tool_input": args}, tool=tool.name)
         self._warn(outcome, emit)
         if outcome.halt:
             self.halt = outcome.reason or "(no reason given)"
@@ -88,7 +81,7 @@ class HookGate:
             request = ApprovalRequest(
                 tool=tool.name, summary=f"{tool.name} {call}", rule="hook", reason=outcome.ask
             )
-            if not await self.session.calls.approver(emit)(request):
+            if not await session.calls.approver(emit)(request):
                 why = f"it needs the user's yes, which was not given ({outcome.ask})"
                 return f"Error: a PreToolUse hook held this call: {why}", args, []
         return None, args, list(outcome.context)
@@ -96,10 +89,11 @@ class HookGate:
     async def after_tool(
         self, name: str, args: dict[str, Any], result: ToolResult, emit: Callable[[ev.Event], None]
     ) -> ToolResult:
-        if not (self.session.hooks and self.session.hooks.has("PostToolUse")):
+        session = self.session
+        if not (session.hooks and session.hooks.has("PostToolUse")):
             return result
         response = {"output": result.content[:20_000], "is_error": result.is_error}
-        outcome = await self.session.hooks.run(
+        outcome = await session.hooks.run(
             "PostToolUse", {"tool_input": args, "tool_response": response}, tool=name
         )
         self._warn(outcome, emit)

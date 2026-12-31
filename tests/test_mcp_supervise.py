@@ -29,7 +29,7 @@ sys.exit(int(code))
 POLITE = """
 import asyncio, sys
 from pathlib import Path
-from karox6.cli import run_async
+from karox6.cli_interrupts import run_async
 out = Path(sys.argv[1])
 async def main():
     out.write_text("ready")

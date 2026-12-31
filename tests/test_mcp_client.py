@@ -7,10 +7,12 @@ import httpx
 import pytest
 from tests.scripted import ScriptedProvider, Turn
 
-from karox6.core.session import Session, SessionConfig
-from karox6.mcp import client
-from karox6.mcp.client import close_all, load_mcp_tools, render_result, tool_name
+from karox6.core.config import SessionConfig
+from karox6.core.session import Session
+from karox6.mcp import client, http_connection, launch
+from karox6.mcp.client import close_all, load_mcp_tools
 from karox6.mcp.protocol import McpServer
+from karox6.mcp.remote_tool import render_result, tool_name
 from karox6.mcp.runs import RunManager
 from karox6.mcp.transport import HttpMcp
 from karox6.tools.base import ToolResult
@@ -190,7 +192,8 @@ def test_helpers():
 def test_http_event_stream_replies_and_errors(ctx):
     import httpx
 
-    from karox6.mcp.client import HttpConnection, McpServerHandle, McpTool
+    from karox6.mcp.http_connection import HttpConnection
+    from karox6.mcp.remote_tool import McpServerHandle, McpTool
 
     seen = []
 
@@ -241,7 +244,7 @@ def test_http_event_stream_replies_and_errors(ctx):
 
 
 def test_stdio_pings_cancels_and_restarts(tmp_path, ctx):
-    from karox6.mcp.client import McpTool
+    from karox6.mcp.remote_tool import McpTool
 
     config = write_config(
         tmp_path, {"fake": {"command": sys.executable, "args": [FAKE], "timeout": 0.5}}
@@ -296,7 +299,8 @@ def test_failed_server_warning_quotes_its_stderr(tmp_path, capsys):
 def test_http_starts_a_new_session_after_404(ctx):
     import httpx
 
-    from karox6.mcp.client import HttpConnection, McpServerHandle, McpTool
+    from karox6.mcp.http_connection import HttpConnection
+    from karox6.mcp.remote_tool import McpServerHandle, McpTool
 
     seen = []
     state = {"session": 0, "expire": False}
@@ -342,7 +346,8 @@ def test_http_starts_a_new_session_after_404(ctx):
 def test_http_concurrent_404s_renew_the_session_once(ctx):
     import httpx
 
-    from karox6.mcp.client import HttpConnection, McpServerHandle, McpTool
+    from karox6.mcp.http_connection import HttpConnection
+    from karox6.mcp.remote_tool import McpServerHandle, McpTool
 
     state = {"session": 0, "dead": set()}
 
@@ -440,20 +445,18 @@ def test_cancelled_load_closes_the_servers_already_connected(tmp_path, monkeypat
 
 
 def test_stdio_command_is_resolved_through_pathext_on_windows(monkeypatch):
-    from karox6.mcp import client
-
-    monkeypatch.setattr(client.sys, "platform", "win32")
+    monkeypatch.setattr(launch.sys, "platform", "win32")
     monkeypatch.setattr(
-        client.shutil, "which", lambda name, path=None: "C:/node/npx.CMD" if name == "npx" else None
+        launch.shutil, "which", lambda name, path=None: "C:/node/npx.CMD" if name == "npx" else None
     )
-    assert client._executable("npx") == "C:/node/npx.CMD"
-    assert client._executable("no-such-tool") == "no-such-tool"
-    monkeypatch.setattr(client.sys, "platform", "linux")
-    assert client._executable("npx") == "npx"
+    assert launch._executable("npx") == "C:/node/npx.CMD"
+    assert launch._executable("no-such-tool") == "no-such-tool"
+    monkeypatch.setattr(launch.sys, "platform", "linux")
+    assert launch._executable("npx") == "npx"
 
 
 def test_sse_message_with_a_line_separator_in_a_string_is_kept():
-    from karox6.mcp.client import _events
+    from karox6.mcp.http_connection import _events
 
     payload = {"jsonrpc": "2.0", "id": 1, "result": {"text": "x\N{LINE SEPARATOR}y"}}
     text = "event: message\r\ndata: " + json.dumps(payload, ensure_ascii=False) + "\r\n\r\n"
@@ -483,7 +486,7 @@ def test_a_resources_only_server_connects_with_no_tools(tmp_path):
 
 
 def test_an_image_result_is_saved_to_a_file_not_dropped(tmp_path, ctx):
-    from karox6.mcp.client import McpTool
+    from karox6.mcp.remote_tool import McpTool
 
     config = write_config(tmp_path, {"web": {"command": sys.executable, "args": [FAKE]}})
 
@@ -505,7 +508,8 @@ def test_an_image_result_is_saved_to_a_file_not_dropped(tmp_path, ctx):
 
 
 def test_config_variables_and_the_legacy_sse_type(tmp_path, monkeypatch):
-    from karox6.mcp.client import McpClientError, expand_vars
+    from karox6.mcp.connection import McpClientError
+    from karox6.mcp.launch import expand_vars
 
     monkeypatch.setenv("KX_TEST_TOKEN", "tok123")
     assert expand_vars("Bearer ${KX_TEST_TOKEN}") == "Bearer tok123"
@@ -555,19 +559,14 @@ def test_same_named_tools_get_a_suffix_instead_of_hiding_one(tmp_path):
         return sorted(t.name for t in tools)
 
     names = asyncio.run(go())
-    assert names == [
-        "mcp__a_b__add",
-        "mcp__a_b__add_2",
-        "mcp__a_b__echo",
-        "mcp__a_b__echo_2",
-    ]
+    assert names == ["mcp__a_b__add", "mcp__a_b__add_2", "mcp__a_b__echo", "mcp__a_b__echo_2"]
     assert len(warnings) == 2
 
 
 def test_http_header_carries_the_version_the_server_chose():
     import httpx
 
-    from karox6.mcp.client import HttpConnection
+    from karox6.mcp.http_connection import HttpConnection
 
     versions = []
 
@@ -636,20 +635,18 @@ def test_media_from_calls_in_the_same_second_never_overwrite(tmp_path):
 def test_closing_does_not_wait_for_a_server_that_hangs(monkeypatch):
     import httpx
 
-    from karox6.mcp import client as mcp_client
-
     async def hangs(request):
         await asyncio.sleep(30)
         return httpx.Response(200)
 
     async def go():
-        conn = mcp_client.HttpConnection(
+        conn = http_connection.HttpConnection(
             "http://mcp.test/mcp", transport=httpx.MockTransport(hangs)
         )
         conn.session_id = "s1"
         await asyncio.wait_for(conn.close(), 5)
 
-    monkeypatch.setattr(mcp_client, "CLOSE_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(http_connection, "CLOSE_TIMEOUT_S", 0.05)
     asyncio.run(go())
 
 
@@ -662,7 +659,7 @@ def test_closing_does_not_wait_for_a_server_that_hangs(monkeypatch):
     ],
 )
 def test_the_ways_configs_write_a_command(spec):
-    assert client._words(spec) == ["tool", "-y", "a b", "C:/x"]
+    assert launch._words(spec) == ["tool", "-y", "a b", "C:/x"]
     assert client.describe_server(spec) == ("stdio", "tool -y a b C:/x")
 
 

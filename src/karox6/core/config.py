@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from karox6.core.messages import Price
-from karox6.providers.base import RetryPolicy
+from karox6.providers.retry import RetryPolicy
 from karox6.settings import default_home
 
 # The user's decision (2026-11-17, again 2026-12-30). A conversation is shortened at 80% of it;

@@ -10,20 +10,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from karox6.core import events as ev
-from karox6.core.config import SessionConfig as SessionConfig  # noqa: PLC0414
-from karox6.core.loopguard import (
-    ProgressGuard,
-    WorkspaceMonitor,
-)
-from karox6.core.messages import (
-    Message,
-)
-from karox6.providers.base import (
-    ProviderError,
-)
-from karox6.tools.base import (
-    ToolContext,
-)
+from karox6.core.loopguard import ProgressGuard
+from karox6.core.messages import Message
+from karox6.core.workspace_state import WorkspaceMonitor
+from karox6.providers.base import ProviderError
+from karox6.tools.base import ToolContext
 
 TRUNCATION_NOTICE = (
     "Your previous response was cut off at the output token limit before it was complete. "

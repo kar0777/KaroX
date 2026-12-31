@@ -7,8 +7,8 @@ import pytest
 from tests.finalcheck_kit import FIXED, LIB, NEW, TESTS, check, fix, git
 
 from karox6.core.prompt import BASE_PROMPT, FINAL_CHECK_PROMPT
-from karox6.tools import finalcheck
 from karox6.tools.baseline import Baseline
+from karox6.tools.finalcheck import original, outcome, report, runner, targets
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -93,7 +93,7 @@ def test_the_prompt_names_the_tool_only_with_the_flag():
     ],
 )
 def test_what_belongs_to_the_tests(path, test, own):
-    assert finalcheck._belongs(Path(path), Path(test)) is own
+    assert targets.belongs(Path(path), Path(test)) is own
 
 
 def test_new_tests_that_load_there_and_new_tests_that_do_not(ctx, repo):
@@ -132,7 +132,7 @@ def test_a_failed_check_is_never_called_verified(ctx, repo):
     fix(repo, lib=FIXED + "\n\nadd = None\n")
     text = check(ctx, **new).content
     assert "[final_check: FAILED" in text
-    assert finalcheck.VERIFIED not in text
+    assert report.VERIFIED not in text
 
 
 def test_a_file_that_loads_only_alone_is_judged_by_its_tests(ctx, repo):
@@ -177,20 +177,20 @@ def test_many_tests_of_a_file_that_does_not_load_take_two_runs(ctx, repo, monkey
     ctx.original = Baseline.snapshot(repo, ctx.session_dir, ctx.shell)
     fix(repo, lib=FIXED + "\n\ndef twice(a):\n    return 2 * a\n")
     runs = []
-    real = finalcheck._Check._pytest
+    real = runner.Runner.pytest
 
     async def counted(self, targets, *a, **k):
         runs.append(len(targets))
         return await real(self, targets, *a, **k)
 
-    monkeypatch.setattr(finalcheck._Check, "_pytest", counted)
+    monkeypatch.setattr(runner.Runner, "pytest", counted)
     text = check(ctx, related_tests=["tests/test_twice.py"]).content
     assert "also failed on the original code" in text
     assert len(runs) <= 3
 
 
 def test_more_old_failures_than_can_be_named_are_compared_by_file(ctx, repo, monkeypatch):
-    monkeypatch.setattr(finalcheck, "MAX_IDS", 5)
+    monkeypatch.setattr(original, "MAX_IDS", 5)
     many = "".join(f"\n\ndef test_n{i}():\n    assert False\n" for i in range(9))
     (repo / "tests" / "test_many.py").write_text(many.lstrip())
     git(repo, "add", ".")
@@ -237,7 +237,7 @@ def test_same_names_in_two_classes_are_two_tests(ctx, repo):
 
 
 def test_files_not_asked_for_may_be_asked_again(ctx, repo, monkeypatch):
-    monkeypatch.setattr(finalcheck, "MAX_IDS", 2)
+    monkeypatch.setattr(original, "MAX_IDS", 2)
     for name in "abc":
         (repo / "tests" / f"test_{name}.py").write_text("def test_n():\n    assert False\n")
     git(repo, "add", ".")
@@ -251,7 +251,7 @@ def test_files_not_asked_for_may_be_asked_again(ctx, repo, monkeypatch):
 
 
 def test_files_compared_as_a_whole_tell_new_tests_and_broken_files(ctx, repo, monkeypatch):
-    monkeypatch.setattr(finalcheck, "MAX_IDS", 1)
+    monkeypatch.setattr(original, "MAX_IDS", 1)
     broken = "from lib import mul\n\n\ndef test_m():\n    assert mul(1, 2) == 3\n"
     (repo / "tests" / "test_m.py").write_text(broken)
     git(repo, "add", ".")
@@ -259,7 +259,7 @@ def test_files_compared_as_a_whole_tell_new_tests_and_broken_files(ctx, repo, mo
     ctx.original = Baseline.snapshot(repo, ctx.session_dir, ctx.shell)
     lib = FIXED + "\n\ndef mul(a, b):\n    return a * b\n"
     fix(repo, lib=lib, tests=TESTS + "\n\ndef test_late():\n    assert False\n")
-    monkeypatch.setattr(finalcheck, "MAX_IDS", 2)
+    monkeypatch.setattr(original, "MAX_IDS", 2)
     text = check(ctx, related_tests=["tests"]).content
     assert "unknown" not in text
     assert "fail now: tests/test_lib.py::test_late" in text
@@ -269,10 +269,10 @@ def test_files_compared_as_a_whole_tell_new_tests_and_broken_files(ctx, repo, mo
 
 
 def test_a_file_whose_tests_all_skip_did_not_pass():
-    run = finalcheck.Outcome(cases={"t.py::a": "skip", "u.py::a": "skip", "u.py::b": "bad"})
-    assert finalcheck._state(run, "t.py") == "skip"
-    assert finalcheck._state(run, "u.py") == "ok"  # it loads
-    assert finalcheck._state(run, "v.py") == "unknown"
+    run = outcome.Outcome(cases={"t.py::a": "skip", "u.py::a": "skip", "u.py::b": "bad"})
+    assert run.state("t.py") == "skip"
+    assert run.state("u.py") == "ok"  # it loads
+    assert run.state("v.py") == "unknown"
 
 
 @pytest.mark.parametrize(
@@ -293,7 +293,7 @@ def test_an_inherited_test_is_judged_by_its_own_source(ctx, repo, before, after,
 
 
 def test_deselected_failures_are_not_new_ones(ctx, repo, monkeypatch):
-    monkeypatch.setattr(finalcheck, "MAX_IDS", 2)
+    monkeypatch.setattr(original, "MAX_IDS", 2)
     slow = "".join(f"\n\n@pytest.mark.slow\ndef test_n{i}():\n    assert 0\n" for i in range(4))
     (repo / "tests" / "test_s.py").write_text(
         f"import pytest\n\n\ndef test_quick():\n    pass\n{slow}"
@@ -336,7 +336,7 @@ def test_a_new_test_that_was_deselected_is_not_verified(ctx, repo, related, whol
     text = check(
         ctx, new_tests=["tests/test_lib.py::test_sub", slow], related_tests=related
     ).content
-    assert finalcheck.VERIFIED not in text
+    assert report.VERIFIED not in text
     assert "[final_check: FAILED" in text
 
 

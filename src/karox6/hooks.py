@@ -186,11 +186,7 @@ class Hooks:
         return any(h.event == event for h in self.hooks)
 
     async def run(
-        self,
-        event: str,
-        payload: dict[str, Any],
-        tool: str | None = None,
-        match: str | None = None,
+        self, event: str, payload: dict[str, Any], tool: str | None = None, match: str | None = None
     ) -> Outcome:
         """Run every hook of ``event`` whose matcher fits ``tool`` (or ``match``, e.g.
         SessionStart's source) one after another."""

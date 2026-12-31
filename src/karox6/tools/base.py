@@ -38,6 +38,15 @@ class ToolResult:
     images: list[Path] = field(default_factory=list)
 
 
+def failure(text: str) -> ToolResult:
+    return ToolResult(f"Error: {text}", is_error=True)
+
+
+def int_arg(args: dict[str, Any], key: str, default: int) -> int:
+    value = args.get(key)
+    return value if isinstance(value, int) and not isinstance(value, bool) else default
+
+
 @dataclass(slots=True)
 class ApprovalRequest:
     tool: str

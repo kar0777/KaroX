@@ -18,19 +18,24 @@ import json
 import os
 import re
 import secrets
-import sys
-import threading
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from karox6.mcp.http_wire import (
+    MAX_BODY,
+    _BadRequest,
+    _declared_length,
+    _json,
+    _read_body,
+    _read_head,
+    _write_response,
+)
 from karox6.mcp.oauth import OAuth
 from karox6.mcp.protocol import McpServer, parse_error
 
-MAX_BODY = 4 * 1024 * 1024
 DRAIN_LIMIT = 64 * 1024  # a refused request's body is read (and dropped) only up to this
-MAX_HEADERS = 100
 MAX_CONNECTIONS = 64
 MAX_SESSIONS = 1000  # live sessions, and separately the ids of ended ones
 SESSION_ID = re.compile(r"[\x21-\x7e]{1,128}")  # visible ASCII (MCP spec), bounded
@@ -39,122 +44,6 @@ MAX_BATCH = 100
 HEAD_TIMEOUT_S = 30.0  # also how long an idle keep-alive connection stays open
 BODY_TIMEOUT_S = 60.0
 DEFAULT_ORIGINS = ("https://chatgpt.com", "https://chat.openai.com")
-STDIN_EOF_GRACE_S = 1.0  # clients kill a server ~2 s after closing its stdin
-
-
-# -- stdio ------------------------------------------------------------------------------
-
-
-async def serve_stdio(server: McpServer) -> None:
-    """Serve one client on stdin/stdout until stdin closes.
-
-    A closed stdin means the client is leaving (and will kill the server within a few
-    seconds), so requests still in flight, such as a long-poll, get only a short grace.
-    """
-    loop = asyncio.get_running_loop()
-    lock = asyncio.Lock()
-    try:
-        fd = sys.stdin.fileno()
-    except (AttributeError, OSError, ValueError) as exc:  # no stdin at all (pythonw, ...)
-        raise OSError(f"stdin is not readable: {exc}") from None
-    incoming: asyncio.Queue[bytes | None] = asyncio.Queue()
-    reader = threading.Thread(
-        target=_read_stdin, args=(loop, incoming, fd), name="karox-mcp-stdin", daemon=True
-    )
-    reader.start()
-
-    async def write(payload: Any) -> None:
-        data = (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
-        async with lock:
-            sys.stdout.buffer.write(data)
-            sys.stdout.buffer.flush()
-
-    async def lines() -> Any:
-        while (line := await incoming.get()) is not None:
-            yield line
-
-    await serve_lines(server, lines(), write, grace_s=STDIN_EOF_GRACE_S)
-
-
-def _read_stdin(
-    loop: asyncio.AbstractEventLoop, incoming: asyncio.Queue[bytes | None], fd: int
-) -> None:
-    """Raw reads of stdin in a daemon thread. A read blocked in an executor job would hold
-    up the exit after Ctrl+C or SIGTERM (asyncio.run waits for executor threads), and one
-    blocked inside sys.stdin.buffer holds its lock during interpreter shutdown. However
-    the thread ends, the stream ends with None: the server never waits for a dead reader."""
-
-    def put(item: bytes | None) -> bool:
-        try:
-            loop.call_soon_threadsafe(incoming.put_nowait, item)
-        except RuntimeError:  # the loop is closed: nobody is listening any more
-            return False
-        return True
-
-    pending = bytearray()
-    try:
-        while True:
-            try:
-                chunk = os.read(fd, 65536)
-            except OSError:
-                chunk = b""
-            if not chunk:
-                if pending:
-                    put(bytes(pending))
-                return
-            start = len(pending)
-            pending += chunk
-            while (end := pending.find(b"\n", start)) >= 0:
-                if not put(bytes(pending[:end])):
-                    return
-                del pending[: end + 1]
-                start = 0
-    finally:
-        put(None)
-
-
-async def serve_lines(
-    server: McpServer,
-    lines: Any,
-    write: Callable[[Any], Awaitable[None]],
-    *,
-    grace_s: float | None = None,
-) -> None:
-    """Handle each JSON-RPC line concurrently (a long-poll must not block other calls).
-
-    When the lines end, requests still running get ``grace_s`` (None: all the time they
-    need) and are then cancelled."""
-    tasks: set[asyncio.Task[None]] = set()
-
-    async def one(raw: bytes) -> None:
-        try:
-            message = json.loads(raw)
-        except ValueError as exc:
-            await write(parse_error(str(exc)))
-            return
-        if isinstance(message, list):
-            replies = [r for r in [await server.handle(m) for m in message] if r is not None]
-            if replies:
-                await write(replies)
-            return
-        reply = await server.handle(message)
-        if reply is not None:
-            await write(reply)
-
-    try:
-        async for raw in lines:
-            if not raw.strip():
-                continue
-            task = asyncio.create_task(one(raw))
-            tasks.add(task)
-            task.add_done_callback(tasks.discard)
-        if tasks:
-            await asyncio.wait(list(tasks), timeout=grace_s)
-    finally:  # also when the server itself is cancelled (SIGTERM)
-        late = list(tasks)
-        for task in late:
-            task.cancel()
-        await asyncio.gather(*late, return_exceptions=True)
 
 
 # -- Streamable HTTP ------------------------------------------------------------------------
@@ -422,134 +311,3 @@ def saved_token(path: Path, *, renew: bool = False) -> str:
         fh.write(token + "\n")
     os.replace(tmp, path)
     return token
-
-
-class _BadRequest(Exception):
-    pass
-
-
-_UNIQUE_HEADERS = frozenset({"content-length", "transfer-encoding", "authorization", "host"})
-
-
-async def _line(reader: asyncio.StreamReader) -> bytes:
-    """One complete line; a line over the stream limit or cut by EOF is a bad request."""
-    try:
-        line = await reader.readline()
-    except ValueError as exc:  # longer than the stream limit
-        raise _BadRequest("line too long") from exc
-    if not line.endswith(b"\n"):
-        raise _BadRequest("truncated request")
-    return line
-
-
-async def _read_head(reader: asyncio.StreamReader) -> tuple[str, str, dict[str, str]] | None:
-    """Request line and headers; None when the client closed the connection between requests."""
-    try:
-        first = await reader.readline()
-    except ValueError as exc:
-        raise _BadRequest("line too long") from exc
-    if not first:
-        return None
-    if not first.endswith(b"\n"):
-        raise _BadRequest("truncated request")
-    parts = first.decode("latin-1").strip().split()
-    if len(parts) != 3 or not parts[2].startswith("HTTP/1."):
-        raise _BadRequest(first[:80])
-    method, target = parts[0].upper(), parts[1]
-    headers: dict[str, str] = {}
-    for _ in range(MAX_HEADERS + 1):
-        raw = await _line(reader)
-        if raw in (b"\r\n", b"\n"):
-            break
-        text = raw.decode("latin-1").rstrip("\r\n")
-        name, sep, value = text.partition(":")
-        # No folded lines and no space before the colon (RFC 9112): both enable smuggling.
-        if not sep or not name or name != name.strip() or text[0] in " \t":
-            raise _BadRequest("malformed header")
-        name = name.lower()
-        if name in headers:
-            if name in _UNIQUE_HEADERS:
-                raise _BadRequest(f"repeated {name} header")
-            headers[name] += ", " + value.strip()
-        else:
-            headers[name] = value.strip()
-    else:
-        raise _BadRequest("too many headers")
-    if "transfer-encoding" in headers:
-        if headers["transfer-encoding"].lower() != "chunked" or "content-length" in headers:
-            raise _BadRequest("unsupported message framing")
-    elif not re.fullmatch(r"[0-9]{1,12}", headers.get("content-length", "0")):
-        raise _BadRequest("bad content-length")
-    return method, target, headers
-
-
-def _declared_length(headers: dict[str, str]) -> int:
-    if "transfer-encoding" in headers:
-        return MAX_BODY + 1  # unknown in advance
-    return int(headers.get("content-length") or 0)
-
-
-async def _read_body(reader: asyncio.StreamReader, headers: dict[str, str], limit: int) -> bytes:
-    if "transfer-encoding" not in headers:
-        length = int(headers.get("content-length") or 0)
-        if length > limit:
-            raise _BadRequest("body too large")
-        return await reader.readexactly(length) if length else b""
-    chunks: list[bytes] = []
-    total = 0
-    while True:
-        size_text = (await _line(reader)).split(b";")[0].strip()
-        if not re.fullmatch(rb"[0-9a-fA-F]{1,8}", size_text):
-            raise _BadRequest("bad chunk size")
-        size = int(size_text, 16)
-        if size == 0:
-            break
-        total += size
-        if total > limit:
-            raise _BadRequest("body too large")
-        chunks.append(await reader.readexactly(size))
-        if await _line(reader) not in (b"\r\n", b"\n"):
-            raise _BadRequest("bad chunk ending")
-    for _ in range(MAX_HEADERS + 1):  # trailer fields, up to the empty line
-        if await _line(reader) in (b"\r\n", b"\n"):
-            return b"".join(chunks)
-    raise _BadRequest("too many trailer fields")
-
-
-_REASONS = {
-    200: "OK",
-    202: "Accepted",
-    204: "No Content",
-    302: "Found",
-    400: "Bad Request",
-    401: "Unauthorized",
-    403: "Forbidden",
-    404: "Not Found",
-    405: "Method Not Allowed",
-}
-
-
-def _json(
-    status: int, payload: Any, headers: dict[str, str] | None = None
-) -> tuple[int, dict[str, str], bytes]:
-    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    return status, {**(headers or {}), "Content-Type": "application/json"}, body
-
-
-def _write_response(
-    writer: asyncio.StreamWriter,
-    status: int,
-    headers: dict[str, str],
-    body: bytes,
-    *,
-    keep_alive: bool,
-) -> None:
-    lines = [f"HTTP/1.1 {status} {_REASONS.get(status, 'OK')}"]
-    merged = {
-        **headers,
-        "Content-Length": str(len(body)),
-        "Cache-Control": "no-store",
-        "Connection": "keep-alive" if keep_alive else "close",
-    }
-    lines += [f"{k}: {v}" for k, v in merged.items()]
-    writer.write(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1") + body)

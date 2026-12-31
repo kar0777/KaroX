@@ -12,30 +12,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from karox6.core import events as ev
-from karox6.core.config import SessionConfig as SessionConfig  # noqa: PLC0414
-from karox6.core.messages import (
-    Message,
-)
+from karox6.core.messages import Message
 from karox6.core.pictures import _tool_pictures, _without_images
 from karox6.core.turn import CallTiming
-from karox6.effort import (
-    UNIVERSAL_EFFORTS,
-    EffortFamily,
-    configured_efforts,
-    default_effort,
-    family_for_model,
-)
-from karox6.providers.base import (
-    Delta,
-    ModelRequest,
-    ModelResponse,
-    ProviderError,
-    ToolSpec,
-    complete_with_retry,
-)
-from karox6.tools.base import (
-    Tool,
-)
+from karox6.effort import configured_efforts, default_effort, family_for_model
+from karox6.effort_families import UNIVERSAL_EFFORTS, EffortFamily
+from karox6.providers.base import Delta, ModelRequest, ModelResponse, ProviderError, ToolSpec
+from karox6.providers.retry import complete_with_retry
+from karox6.tools.base import Tool
 
 if TYPE_CHECKING:
     from karox6.core.session import Session
@@ -93,18 +77,16 @@ class Requests:
         self._stand_in: tuple[str, str] | None = None  # (configured model, the one asked instead)
 
     async def send(
-        self,
-        step: int,
-        started: float,
-        emit: Callable[[ev.Event], None],
+        self, step: int, started: float, emit: Callable[[ev.Event], None]
     ) -> ModelResponse | None:
+        session = self.session
         request = self.build()
         self._keep_warm(step, request, emit)
         timing = CallTiming()
 
         def on_delta(delta: Delta) -> None:
             timing.delta()
-            if self.session.config.stream_deltas:
+            if session.config.stream_deltas:
                 emit(
                     ev.TextDelta(delta.text)
                     if delta.kind == "text"
@@ -117,13 +99,13 @@ class Requests:
             emit(ev.Retry(attempt=attempt, delay_s=round(delay, 2), error=str(exc)))
 
         call = complete_with_retry(
-            self.session.provider, request, on_delta, self.session.config.retry, on_retry=on_retry
+            session.provider, request, on_delta, session.config.retry, on_retry=on_retry
         )
         try:
-            if self.session.config.max_seconds is None:
+            if session.config.max_seconds is None:
                 response = await call
             else:
-                remaining = self.session.config.max_seconds - (time.monotonic() - started)
+                remaining = session.config.max_seconds - (time.monotonic() - started)
                 response = await asyncio.wait_for(call, max(remaining, 1.0))
         except TimeoutError:
             return None
@@ -180,20 +162,21 @@ class Requests:
         measures_context: bool = True,
         timing: CallTiming | None = None,
     ) -> None:
+        session = self.session
         usage = response.usage
         times = timing.done() if timing is not None else {}
         usage.requests = max(usage.requests, 1)
-        self.session.usage.add(usage)
-        cost = self.session.config.price.cost(usage) if self.session.config.price else None
+        session.usage.add(usage)
+        cost = session.config.price.cost(usage) if session.config.price else None
         if cost is not None:
-            self.session.cost_usd += cost
+            session.cost_usd += cost
         if measures_context:
             # A summary call sends only part of the history: its input size is not the
             # conversation's. The reply itself is counted when it is appended.
-            self.session.context.input_tokens = usage.input_tokens
-            self.session.context.cached_tokens = usage.cached_tokens
-            self.session.context.chars_since = 0
-        self.session.store.append(
+            session.context.input_tokens = usage.input_tokens
+            session.context.cached_tokens = usage.cached_tokens
+            session.context.chars_since = 0
+        session.store.append(
             "usage",
             step=step,
             usage=usage.to_dict(),
@@ -206,11 +189,9 @@ class Requests:
             ev.UsageUpdate(
                 step=step,
                 usage=usage.to_dict(),
-                total=self.session.usage.to_dict(),
+                total=session.usage.to_dict(),
                 cost_usd=round(cost, 6) if cost is not None else None,
-                total_cost_usd=round(self.session.cost_usd, 6)
-                if self.session.config.price
-                else None,
+                total_cost_usd=round(session.cost_usd, 6) if session.config.price else None,
                 finish_reason=response.finish_reason or "",
                 flagged=response.flagged,
                 **times,
@@ -244,27 +225,28 @@ class Requests:
         return effort in family.native_levels or family.mapping.get(effort) == effort
 
     def build(self) -> ModelRequest:
-        messages = self.wire(self.session.messages)
-        effort = self.effort or self.session.config.reasoning_effort
+        session = self.session
+        messages = self.wire(session.messages)
+        effort = self.effort or session.config.reasoning_effort
         model = self._asked_model()
-        if model != self.session.config.model and not effort:
+        if model != session.config.model and not effort:
             # the stand-in's own default may be another one: keep what the user had
             usual = default_effort(
-                self.session.config.model, getattr(self.session.provider, "base_url", None)
+                session.config.model, getattr(session.provider, "base_url", None)
             )
             effort = usual if usual != "default" else None
         return ModelRequest(
             model=model,
-            system=self.session.system_prompt,
+            system=session.system_prompt,
             messages=messages,
-            tools=[self._tool_spec(t) for t in self.session.tools],
-            max_output_tokens=self.session.config.max_output_tokens,
-            temperature=self.session.config.temperature,
+            tools=[self._tool_spec(t) for t in session.tools],
+            max_output_tokens=session.config.max_output_tokens,
+            temperature=session.config.temperature,
             reasoning_effort=effort,
-            extra_body=dict(self.session.config.extra_body),
+            extra_body=dict(session.config.extra_body),
             effort_is_canonical=self._effort_is_canonical(effort) if effort else True,
-            pauses=self.session.config.chat,
-            cache_key=self.session.session_id,
+            pauses=session.config.chat,
+            cache_key=session.session_id,
         )
 
     def _tool_spec(self, tool: Tool) -> ToolSpec:
@@ -305,11 +287,10 @@ class Requests:
         """After a reply that spent the whole output limit on reasoning: ask for one step
         less effort until a reply comes through. Only when an effort is configured (the
         provider then accepts the field); a gateway that pins the effort ignores it."""
-        effort = self.effort or self.session.config.reasoning_effort or ""
+        session = self.session
+        effort = self.effort or session.config.reasoning_effort or ""
         family = self._effort_family()
-        configured = configured_efforts(
-            self.session.config.model_efforts, self.session.config.model
-        )
+        configured = configured_efforts(session.config.model_efforts, session.config.model)
         easier = None
         if configured is not None:
             if effort in configured:
@@ -328,12 +309,7 @@ class Requests:
                     easier = family.native_levels[index - 1]
         if easier is not None:
             self.effort = easier
-            emit(
-                ev.Notice(
-                    kind="effort",
-                    text=f"reasoning effort {easier} until a reply fits",
-                )
-            )
+            emit(ev.Notice(kind="effort", text=f"reasoning effort {easier} until a reply fits"))
 
     def _replay_view(self, messages: list[Message]) -> list[Message]:
         """Drop reasoning the provider should not see again (``replay_reasoning`` policy)."""
@@ -358,13 +334,14 @@ class Requests:
         """The provider refused the arguments' schema of an MCP tool. It would refuse every
         request with it, so that schema goes into the description instead: of the tools the
         error names, or of all when it names none (or did before)."""
-        mcp = [t.name for t in self.session.tools if t.name.startswith("mcp__")]
+        session = self.session
+        mcp = [t.name for t in session.tools if t.name.startswith("mcp__")]
         left = [name for name in mcp if name not in self._loose]
         said = str(exc.args[0])
         if exc.code != "bad_request" or not left or not _TOOL_REFUSED.search(said):
             return False
         numbers = [int(n) for n in _TOOL_NUMBER.findall(said)]
-        named = {self.session.tools[n].name for n in numbers if n < len(self.session.tools)}
+        named = {session.tools[n].name for n in numbers if n < len(session.tools)}
         named |= {name for name in left if re.search(rf"\b{re.escape(name)}\b", said)}
         chosen = [name for name in left if name in named] or left
         if self._loose:

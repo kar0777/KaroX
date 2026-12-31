@@ -267,10 +267,7 @@ class Baseline:
             word = msys_to_windows(python) if os.name == "nt" else python
             path = env.get("PATH") or os.environ.get("PATH")
             text, code = await self._start(  # no shell: PowerShell would only print a quoted path
-                [shutil.which(word, path=path) or word, str(script)],
-                self.workspace,
-                env,
-                deadline,
+                [shutil.which(word, path=path) or word, str(script)], self.workspace, env, deadline
             )
             if text is None or code != 0:
                 return None

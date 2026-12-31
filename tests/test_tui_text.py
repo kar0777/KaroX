@@ -12,10 +12,10 @@ import pytest
 
 from karox6 import splash
 from karox6.core.digest import error_detail, explain_error
+from karox6.tui_status import StatusSnapshot, status_bar_fragments
 from karox6.tui_text import (
     _ANSI,
     Palette,
-    StatusSnapshot,
     _box,
     _glyphs,
     banner_text,
@@ -23,7 +23,6 @@ from karox6.tui_text import (
     clip_cells,
     narrow,
     open_fence,
-    status_bar_fragments,
 )
 
 

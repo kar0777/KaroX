@@ -6,8 +6,9 @@ import json
 import pytest
 from tests.scripted import ScriptedProvider, Turn
 
+from karox6.core.config import SessionConfig
 from karox6.core.messages import image_payload
-from karox6.core.session import Session, SessionConfig
+from karox6.core.session import Session
 from karox6.models import image_limit, model_info, rejects_images, remember
 from karox6.providers.base import ProviderError
 
@@ -163,7 +164,7 @@ def test_a_picture_limit_resends_fewer_and_learns_nothing(tmp_path):
 
 
 def _picture(tmp_path):
-    from karox6.tools.screen import encode_png
+    from karox6.tools.png import encode_png
 
     path = tmp_path / "shot.png"
     path.write_bytes(encode_png(2, 2, bytes([1, 2, 3]) * 4))

@@ -6,7 +6,7 @@ import pytest
 from tests.scripted import ScriptedProvider
 
 from karox6.bridge import Bridge, BridgeError
-from karox6.core.session import SessionConfig
+from karox6.core.config import SessionConfig
 from karox6.tui import ChatApp
 
 URL = "https://box.tailnet.ts.net:8443/mcp/tok123"
@@ -68,7 +68,7 @@ def test_chat_bridge_command_shows_the_card_and_stops_on_exit(tmp_path):
 
     async def read_line(_prompt):
         # The bridge starts beside the chat: a person reads its card before going on.
-        await asyncio.gather(*app._job_tasks)
+        await asyncio.gather(*app.work.tasks)
         return next(lines)
 
     app = ChatApp(

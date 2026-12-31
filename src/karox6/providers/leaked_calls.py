@@ -29,8 +29,7 @@ _DSML_END = re.compile(rf"</{_BAR}DSML{_BAR}\s*invoke\s*>")
 _DSML_ANY = re.compile(rf"</?{_BAR}DSML{_BAR}")
 
 _DS_CALL = re.compile(
-    r"<[|｜]tool[▁_ ]call[▁_ ]begin[|｜]>(.*?)<[|｜]tool[▁_ ]call[▁_ ]end[|｜]>",
-    re.S,
+    r"<[|｜]tool[▁_ ]call[▁_ ]begin[|｜]>(.*?)<[|｜]tool[▁_ ]call[▁_ ]end[|｜]>", re.S
 )
 _DS_SEP = re.compile(r"<[|｜]tool[▁_ ]sep[|｜]>")
 _DS_START = re.compile(r"<[|｜]tool[▁_ ]calls?[▁_ ]begin[|｜]>")

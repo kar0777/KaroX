@@ -67,21 +67,22 @@ class TurnHistory:
     async def begin(self, prompt: str) -> TurnRecord:
         """Begin the snapshot before the turn. A slow one (a huge project, a busy computer)
         goes on beside the first request to the model; the first change waits for it."""
-        messages = self.chat.session.messages
+        chat = self.chat
+        messages = chat.session.messages
         record = TurnRecord(
             prompt=prompt,
             anchor=messages[-1] if messages else None,
             before=None,
             after=None,
-            session_id=self.chat.session.session_id,
+            session_id=chat.session.session_id,
         )
-        if self.chat.snapshots and not self.store().disabled:
+        if chat.snapshots and not self.store().disabled:
             last = self._turns[-1].after if self._turns else None
             record.before = asyncio.ensure_future(self.snapshot(last))
             if self.first_snapshot is None:
                 self.first_snapshot = record.before
             await asyncio.wait({record.before}, timeout=SNAPSHOT_WAIT_S)
-            self.chat.session.before_change = lambda: self._before_known(record)
+            chat.session.before_change = lambda: self._before_known(record)
         return record
 
     async def _before_known(self, record: TurnRecord) -> None:
@@ -126,12 +127,13 @@ class TurnHistory:
     def _rewind_to(self, record: TurnRecord) -> list[Message] | None:
         """Drop the turn's messages; None when its start is no longer in the history
         (compaction replaced it)."""
-        messages = self.chat.session.messages
+        chat = self.chat
+        messages = chat.session.messages
         if record.anchor is None:
-            return self.chat.session.rewind(0)
+            return chat.session.rewind(0)
         for index in range(len(messages) - 1, -1, -1):
             if messages[index] is record.anchor:
-                return self.chat.session.rewind(index + 1)
+                return chat.session.rewind(index + 1)
         return None
 
     async def _move_files(self, record: TurnRecord, *, back: bool) -> str:
@@ -166,46 +168,46 @@ class TurnHistory:
         return "; ".join(parts)
 
     async def undo(self) -> None:
+        chat = self.chat
         if not self._turns:
-            self.chat.write("nothing to undo (only turns of this chat can be taken back)\n")
+            chat.write("nothing to undo (only turns of this chat can be taken back)\n")
             return
         record = self._turns.pop()
         files = await self._move_files(record, back=True)
         dropped = self._rewind_to(record)
         title = clip(_plain_text(record.prompt), 70)
-        self.chat.write(f"undid: {self.chat.paint('bold', title)}\n")
-        self.chat.write(self.chat.paint("dim", f"  {files}") + "\n")
+        chat.write(f"undid: {chat.paint('bold', title)}\n")
+        chat.write(chat.paint("dim", f"  {files}") + "\n")
         if dropped is None:
             # The turn's start was summarised away: the model must still learn of it.
-            self.chat.session.note_for_model(
+            chat.session.note_for_model(
                 "undo",
                 "[The user undid the last turn: the files it changed are back to their state "
                 "before it. Do not assume those changes exist.]",
             )
-            self.chat.write(
-                self.chat.paint("dim", "  the conversation was compacted since: kept") + "\n"
-            )
+            chat.write(chat.paint("dim", "  the conversation was compacted since: kept") + "\n")
         self._undone.append((record, dropped or []))
-        if self.chat._prefill is not None and dropped is not None:
-            self.chat._prefill(record.prompt)
+        if chat._prefill is not None and dropped is not None:
+            chat._prefill(record.prompt)
             hint = "  your message is back in the input line; /redo puts the turn back"
         else:
             hint = "  /redo puts the turn back"
-        self.chat.write(self.chat.paint("dim", hint) + "\n")
+        chat.write(chat.paint("dim", hint) + "\n")
 
     async def redo(self) -> None:
+        chat = self.chat
         if not self._undone:
-            self.chat.write("nothing to redo\n")
+            chat.write("nothing to redo\n")
             return
         record, dropped = self._undone.pop()
         files = await self._move_files(record, back=False)
         if dropped:
-            self.chat.session.extend(dropped)
+            chat.session.extend(dropped)
         else:  # the undo left a note instead (undo): it no longer holds
-            self.chat.session.note_for_model(
+            chat.session.note_for_model(
                 "redo", "[The user put that turn back: the files hold its changes again.]"
             )
         self._turns.append(record)
         title = clip(_plain_text(record.prompt), 70)
-        self.chat.write(f"redid: {self.chat.paint('bold', title)}\n")
-        self.chat.write(self.chat.paint("dim", f"  {files}") + "\n")
+        chat.write(f"redid: {chat.paint('bold', title)}\n")
+        chat.write(chat.paint("dim", f"  {files}") + "\n")

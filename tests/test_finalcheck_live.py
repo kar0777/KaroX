@@ -9,8 +9,9 @@ from pathlib import Path
 import pytest
 from tests.finalcheck_kit import FIXED, NEW, PY, TESTS, check, fix, git
 
-from karox6.tools import baseline, finalcheck
+from karox6.tools import baseline
 from karox6.tools.baseline import Baseline
+from karox6.tools.finalcheck import original, outcome, report, runner
 from karox6.tools.proc import ProcessRun
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
@@ -26,7 +27,7 @@ def slow_file(ws, name, count, seconds):
 
 @pytest.mark.parametrize("room", [True, False])
 def test_a_good_change_passes_in_one_call(ctx, repo, monkeypatch, room):
-    monkeypatch.setattr(finalcheck, "_room", lambda: room)
+    monkeypatch.setattr("karox6.tools.finalcheck.check.room", lambda: room)
     fix(repo)
     out = check(ctx, new_tests=["tests/test_lib.py::test_sub"], related_tests=["tests"])
     text = out.content
@@ -53,13 +54,13 @@ def test_a_new_test_that_passes_without_the_change_is_named(ctx, repo):
 
 
 def test_all_tests_on_the_change_share_one_run(ctx, repo, monkeypatch):
-    real, seen = finalcheck._Check._pytest, []
+    real, seen = runner.Runner.pytest, []
 
     async def spy(self, targets, cwd, *args, **kwargs):
         seen.append((list(targets), cwd == self.cwd))
         return await real(self, targets, cwd, *args, **kwargs)
 
-    monkeypatch.setattr(finalcheck._Check, "_pytest", spy)
+    monkeypatch.setattr(runner.Runner, "pytest", spy)
     fix(repo, tests=TESTS.partition("\n\n\ndef test_old")[0] + NEW)
     out = check(ctx, new_tests=["tests/test_lib.py::test_sub"], related_tests=["tests"])
     assert "[final_check: passed" in out.content
@@ -120,7 +121,7 @@ def test_a_test_interrupted_midway_has_no_result(tmp_path):
         '<testsuites><testsuite><testcase classname="a" name="t" time="1"/>'
         '<testcase time="0.0"/></testsuite></testsuites>'
     )
-    assert finalcheck.read_cases(report) == {("a", "t"): "ok"}
+    assert outcome.read_cases(report) == {("a", "t"): "ok"}
 
 
 def test_a_changed_test_file_without_tests(ctx, repo):
@@ -153,12 +154,12 @@ def test_the_change_is_called_verified_only_when_it_is(ctx, repo, args, tests, s
     fix(repo, tests=TESTS + tests)
     text = check(ctx, **args).content
     assert "[final_check: passed" in text
-    assert (finalcheck.VERIFIED in text) is said
+    assert (report.VERIFIED in text) is said
 
 
 def test_without_room_a_slow_check_still_compares_the_new_test(ctx, repo, monkeypatch):
-    monkeypatch.setattr(finalcheck, "_room", lambda: False)
-    monkeypatch.setattr(finalcheck, "GRACE_S", 3)
+    monkeypatch.setattr("karox6.tools.finalcheck.check.room", lambda: False)
+    monkeypatch.setattr(runner, "GRACE_S", 3)
     fix(repo)
     (repo / "tests" / "test_zslow.py").write_text(
         "import time\n\n\ndef test_slow():\n    time.sleep(60)\n"
@@ -174,10 +175,10 @@ def test_without_room_a_slow_check_still_compares_the_new_test(ctx, repo, monkey
 
 
 def test_a_new_test_that_hangs_on_the_original_code_hangs_once(ctx, repo, monkeypatch):
-    monkeypatch.setattr(finalcheck, "_room", lambda: True)
-    monkeypatch.setattr(finalcheck, "GRACE_S", 3)
+    monkeypatch.setattr("karox6.tools.finalcheck.check.room", lambda: True)
+    monkeypatch.setattr(runner, "GRACE_S", 3)
     runs = []
-    real = finalcheck._Check._before
+    real = original.OriginalCode.with_tests
 
     async def counted(self, *a, **k):
         out = await real(self, *a, **k)
@@ -186,7 +187,7 @@ def test_a_new_test_that_hangs_on_the_original_code_hangs_once(ctx, repo, monkey
             runs.append(1)
         return out
 
-    monkeypatch.setattr(finalcheck._Check, "_before", counted)
+    monkeypatch.setattr(original.OriginalCode, "with_tests", counted)
     hang = "\n\ndef test_hang():\n    import time\n\n    time.sleep(60)\n"
     fix(repo, tests=TESTS + hang)
     check(ctx, new_tests=["tests/test_lib.py::test_hang"], related_tests=["tests"], timeout=12)
@@ -263,7 +264,7 @@ def test_a_test_the_change_hangs_fails_the_check(ctx, repo):
 
 
 def test_a_pytest_that_cannot_load_the_plugin_runs_without_it(ctx, repo, monkeypatch, tmp_path):
-    monkeypatch.setattr(finalcheck, "PLUGIN", tmp_path / "nowhere" / "karox_live_report.py")
+    monkeypatch.setattr(runner, "PLUGIN", tmp_path / "nowhere" / "karox_live_report.py")
     fix(repo)
     text = check(
         ctx, new_tests=["tests/test_lib.py::test_sub"], related_tests=["tests/test_lib.py"]
@@ -273,13 +274,16 @@ def test_a_pytest_that_cannot_load_the_plugin_runs_without_it(ctx, repo, monkeyp
 
 
 def test_every_run_that_goes_on_at_once_does_without_the_plugin(ctx, repo, monkeypatch, tmp_path):
-    monkeypatch.setattr(finalcheck, "PLUGIN", tmp_path / "nowhere" / "karox_live_report.py")
-    one = finalcheck._Check(ctx, [PY], [], repo, time.monotonic() + 300)
+    monkeypatch.setattr(runner, "PLUGIN", tmp_path / "nowhere" / "karox_live_report.py")
+    one = runner.Runner(ctx, [PY], [], repo, time.monotonic() + 300)
 
     async def at_once():
         runs: list[ProcessRun] = []
         return await asyncio.gather(
-            *(one._pytest(["tests/test_lib.py::test_add"], repo, together=runs) for _ in range(3))
+            *(
+                one.pytest(["tests/test_lib.py::test_add"], repo, runner.How(together=runs))
+                for _ in range(3)
+            )
         )
 
     outs = asyncio.run(at_once())
@@ -296,7 +300,7 @@ def test_live_rows_are_named_as_in_the_junit_report(tmp_path):
         '["bad", "tests/test_broken.py"]\n["start", "tests/test_z.py::t"]\n'
         '["start", "b"]\n["end", "b"]\n["ok'
     )
-    cases, running = finalcheck.read_live(tmp_path / "a.live")
+    cases, running = outcome.read_live(tmp_path / "a.live")
     assert cases == {
         ("tests.a.test_x.C", "test_y[p::q/1]"): "bad",
         ("", "tests.test_broken"): "bad",

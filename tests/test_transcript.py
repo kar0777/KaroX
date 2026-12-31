@@ -3,9 +3,10 @@
 import random
 import time
 
+from karox6.tui_lines import MAX_LOGICAL_LINES
 from karox6.tui_runs import _runs, _wrap_complete
 from karox6.tui_text import Palette, cell_width
-from karox6.tui_transcript import MAX_LOGICAL_LINES, _TranscriptControl
+from karox6.tui_transcript import TranscriptControl
 
 
 def frame(control, width=40, height=10):
@@ -31,7 +32,7 @@ def test_colour_codes_become_styled_runs_not_a_fragment_per_character():
 
 
 def test_a_style_holds_across_the_lines_of_one_write():
-    control = _TranscriptControl()
+    control = TranscriptControl()
     control.append(Palette(True)("dim", "first thought\nsecond thought") + "\n")
     lines = frame(control)
     assert lines[0] == [("dim", "first thought")]
@@ -56,11 +57,7 @@ def test_wrapping_breaks_at_whitespace_before_it_breaks_words():
         "просто",
         "разделяются",
     ]
-    assert text_of(_wrap_complete([("", "hello brave world")], 10)) == [
-        "hello",
-        "brave",
-        "world",
-    ]
+    assert text_of(_wrap_complete([("", "hello brave world")], 10)) == ["hello", "brave", "world"]
     wrapped = _wrap_complete([("", "あいうえお alpha")], 10)
     assert text_of(wrapped) == ["あいうえお", "alpha"]
     assert text_of(_wrap_complete([("", "🙂🙂 alpha")], 5)) == ["🙂🙂", "alpha"]
@@ -74,14 +71,8 @@ def test_wrapping_breaks_long_paths_after_slashes_and_hyphens():
 
 
 def test_wrapping_keeps_list_and_quote_indentation():
-    assert text_of(_wrap_complete([("", "- alpha beta cat")], 11)) == [
-        "- alpha",
-        "  beta cat",
-    ]
-    assert text_of(_wrap_complete([("", "1. alpha beta cat")], 11)) == [
-        "1. alpha",
-        "   beta cat",
-    ]
+    assert text_of(_wrap_complete([("", "- alpha beta cat")], 11)) == ["- alpha", "  beta cat"]
+    assert text_of(_wrap_complete([("", "1. alpha beta cat")], 11)) == ["1. alpha", "   beta cat"]
     assert text_of(_wrap_complete([("", "│ quoted words here")], 13)) == [
         "│ quoted",
         "│ words here",
@@ -93,10 +84,7 @@ def test_wrapping_keeps_list_and_quote_indentation():
 
 
 def test_a_long_word_after_a_list_or_quote_marker_starts_beside_the_marker():
-    assert text_of(_wrap_complete([("", "- abcdefghij")], 8)) == [
-        "- abcdef",
-        "  ghij",
-    ]
+    assert text_of(_wrap_complete([("", "- abcdefghij")], 8)) == ["- abcdef", "  ghij"]
 
     quoted = text_of(_wrap_complete([("", "│ https://very/long/url")], 20))
     assert quoted[0].startswith("│ ")
@@ -109,10 +97,7 @@ def test_a_long_word_after_a_task_or_numbered_marker_starts_beside_it():
     for marker in ("- [ ]", "- [x]", "* [ ]"):
         rows = text_of(_wrap_complete([("", f"{marker} abcdefghij")], 8))
         assert rows == [f"{marker} ab", *task_tail]
-    assert text_of(_wrap_complete([("", "1. abcdefghij")], 8)) == [
-        "1. abcde",
-        "   fghij",
-    ]
+    assert text_of(_wrap_complete([("", "1. abcdefghij")], 8)) == ["1. abcde", "   fghij"]
 
 
 def test_wide_characters_never_straddle_the_edge_beside_an_indent():
@@ -128,7 +113,7 @@ def test_wide_characters_never_straddle_the_edge_beside_an_indent():
 
 
 def test_tabs_expand_to_stops_of_four_across_writes():
-    control = _TranscriptControl()
+    control = TranscriptControl()
     control.append("a\tb")
     control.append("\tc\n")
     control.append("\tindented\n")
@@ -146,12 +131,12 @@ def test_streaming_into_a_line_equals_wrapping_it_at_once():
             piece = paint(rng.choice(["dim", "red", "green", "bold"]), piece)
         pieces.append(piece)
     for width in (7, 20, 53):
-        live = _TranscriptControl()
+        live = TranscriptControl()
         for piece in pieces:
             live.append(piece)
             if rng.random() < 0.5:
                 frame(live, width)  # a frame between writes, as while a reply streams
-        whole = _TranscriptControl()
+        whole = TranscriptControl()
         whole.append("".join(pieces))
         assert frame(live, width) == frame(whole, width)
         # and after a resize both re-wrap to the same lines
@@ -159,21 +144,21 @@ def test_streaming_into_a_line_equals_wrapping_it_at_once():
 
 
 def test_a_long_streamed_paragraph_costs_its_new_text_not_its_length():
-    control = _TranscriptControl()
+    control = TranscriptControl()
     paint = Palette(True)
     started = time.perf_counter()
     for _ in range(3000):  # 30,000 characters in one unbroken line, a frame per piece
         control.append(paint("dim", "word word "))
         control.create_content(100, 30)
     elapsed = time.perf_counter() - started
-    assert control.total_visual_lines == 300
+    assert control.scroll.total == 300
     assert elapsed < 2.0  # was ~30 s: every piece re-parsed and re-wrapped the whole line
 
 
 def test_a_resize_of_a_full_transcript_is_batched_and_cached(monkeypatch):
     import karox6.tui_wrap as wrap_module
 
-    control = _TranscriptControl()
+    control = TranscriptControl()
     for _ in range(MAX_LOGICAL_LINES):
         control.append("x" * 70 + "\n")
     control.create_content(80, 20)
@@ -188,7 +173,7 @@ def test_a_resize_of_a_full_transcript_is_batched_and_cached(monkeypatch):
 
     monkeypatch.setattr(wrap_module, "cell_width", counting_cell_width)
     control.create_content(30, 20)
-    assert control.total_visual_lines > MAX_LOGICAL_LINES  # the lines really re-wrap
+    assert control.scroll.total > MAX_LOGICAL_LINES  # the lines really re-wrap
     assert calls < MAX_LOGICAL_LINES * 10  # words, not every character, are measured
 
     calls = 0
@@ -197,11 +182,11 @@ def test_a_resize_of_a_full_transcript_is_batched_and_cached(monkeypatch):
 
 
 def test_the_live_line_is_wrapped_incrementally_as_it_grows(monkeypatch):
-    from karox6.tui_wrap import WordWrapper
+    from karox6.tui_word_wrapper import WordWrapper
 
     base = "word " * 500
-    control = _TranscriptControl()
-    control.set_live(base)
+    control = TranscriptControl()
+    control.text.set_live(base)
     control.create_content(100, 20)
 
     real_feed = WordWrapper.feed
@@ -214,21 +199,21 @@ def test_the_live_line_is_wrapped_incrementally_as_it_grows(monkeypatch):
 
     monkeypatch.setattr(WordWrapper, "feed", counting_feed)
     for n in range(100):
-        control.set_live(base + "x" * n)
+        control.text.set_live(base + "x" * n)
         control.create_content(100, 20)
     assert fed < 1000  # not 100 x the whole 2500-character line
 
 
 def test_the_live_line_rewraps_when_the_style_of_its_prefix_changes():
-    control = _TranscriptControl()
-    control.set_live("hello")
+    control = TranscriptControl()
+    control.text.set_live("hello")
     control.create_content(40, 20)
-    control.set_live("\x1b[1mhello\x1b[0m world")
+    control.text.set_live("\x1b[1mhello\x1b[0m world")
     assert control.create_content(40, 20).get_line(1) == [("bold", "hello"), ("", " world")]
 
 
 def test_old_lines_are_dropped_past_the_cap_and_the_view_stays_consistent():
-    control = _TranscriptControl()
+    control = TranscriptControl()
     for i in range(MAX_LOGICAL_LINES + 10):
         control.append(f"line {i}\n")
     lines = text_of(frame(control, 30, 5))
@@ -240,14 +225,14 @@ def test_old_lines_are_dropped_past_the_cap_and_the_view_stays_consistent():
 
 
 def test_a_resize_keeps_the_text_at_the_top_of_a_scrolled_up_view():
-    control = _TranscriptControl()
+    control = TranscriptControl()
     for n in range(200):
         control.append(f"line {n:03d} " + "word " * (n % 7 * 6) + "\n")
     frame(control, width=80, height=10)
-    control.scroll_by(-120)  # reading somewhere in the middle
-    top = text_of(frame(control, width=80, height=10))[control.scroll_top]
+    control.scroll.by(-120)  # reading somewhere in the middle
+    top = text_of(frame(control, width=80, height=10))[control.scroll.top]
     assert top.startswith("line ")
     for width in (40, 120, 23, 80):
         rows = text_of(frame(control, width=width, height=10))
-        assert rows[control.scroll_top].startswith(top[:8]), (width, top)
-    assert not control.follow
+        assert rows[control.scroll.top].startswith(top[:8]), (width, top)
+    assert not control.scroll.follow

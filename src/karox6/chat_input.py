@@ -14,10 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from karox6.chat_completer import build_completer
-from karox6.tui_text import (
-    _glyphs,
-    _plain_text,
-)
+from karox6.tui_text import _glyphs, _plain_text
 
 if TYPE_CHECKING:
     from prompt_toolkit import PromptSession
@@ -64,8 +61,7 @@ def build_key_bindings() -> KeyBindings:
     @keys.add("<sigint>", eager=True)
     def interrupt(event: KeyPressEvent) -> None:
         event.app.exit(
-            exception=PromptInterrupt(empty=not event.current_buffer.text),
-            style="class:aborting",
+            exception=PromptInterrupt(empty=not event.current_buffer.text), style="class:aborting"
         )
 
     @keys.add("escape", "enter", filter=~is_searching)

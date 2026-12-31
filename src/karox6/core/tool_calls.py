@@ -12,11 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 from karox6.context.spill import limit_output
 from karox6.core import events as ev
-from karox6.core.config import SessionConfig as SessionConfig  # noqa: PLC0414
-from karox6.core.messages import (
-    Message,
-    ToolCall,
-)
+from karox6.core.messages import Message, ToolCall
 from karox6.core.rules import nested_instructions, touched
 from karox6.tools.base import (
     Approver,
@@ -48,6 +44,7 @@ class ToolCalls:
         self, calls: list[ToolCall], ctx: ToolContext, emit: Callable[[ev.Event], None]
     ) -> str | None:
         """Execute one assistant message's calls; append results. Returns a stop reason or None."""
+        session = self.session
         asked = calls
         if self.shelved:
             from karox6.mcp.shelf import unwrap
@@ -55,7 +52,7 @@ class ToolCalls:
             calls = [self._known(unwrap(call), call) for call in asked]
         results: list[Message | None] = [None] * len(calls)
         index = 0
-        sem = asyncio.Semaphore(max(self.session.config.max_parallel, 1))
+        sem = asyncio.Semaphore(max(session.config.max_parallel, 1))
 
         async def one(i: int) -> None:
             async with sem:
@@ -94,17 +91,17 @@ class ToolCalls:
             for call, own, result in zip(asked, calls, results, strict=True):
                 ran = self._ran.pop(id(own), None)
                 if result is not None:
-                    self.session.append(result)
+                    session.append(result)
                 elif ran is not None:
-                    self.session.append(Message("tool", ran, tool_call_id=call.id, name=call.name))
+                    session.append(Message("tool", ran, tool_call_id=call.id, name=call.name))
             raise
 
         stop: str | None = None
-        if self.session.guard.observe_step([(call.name, call.arguments) for call in calls]):
+        if session.guard.observe_step([(call.name, call.arguments) for call in calls]):
             what = " + ".join(dict.fromkeys(call.name for call in calls))
-            times = self.session.config.loop_hard_stop
+            times = session.config.loop_hard_stop
             stop = f"the same {what} call was repeated {times} times in a row"
-        notes = self.session.jobs.drain_finished()
+        notes = session.jobs.drain_finished()
         last = results[-1]
         if notes and last is not None:
             results[-1] = replace(last, content=last.content + "\n\n" + "\n".join(notes))
@@ -113,9 +110,9 @@ class ToolCalls:
         finally:  # stopped here, the calls have run all the same
             for result in results:
                 assert result is not None
-                self.session.append(result)
-        for text in self.session.guard.take_reminders():
-            self.session.notice("loop_guard", text, emit)
+                session.append(result)
+        for text in session.guard.take_reminders():
+            session.notice("loop_guard", text, emit)
         return stop
 
     async def _add_rules(
@@ -127,7 +124,8 @@ class ToolCalls:
     ) -> None:
         """Show the instruction files of a folder with the first result about it. What was
         shown is read off the conversation, so after a compaction they come again."""
-        shown = {path for m in self.session.messages for path in m.meta.get("rules", ())}
+        session = self.session
+        shown = {path for m in session.messages for path in m.meta.get("rules", ())}
         paths: list[Path] = []
         for call in calls:
             try:
@@ -142,14 +140,14 @@ class ToolCalls:
         if not paths:
             return
         text, files = await asyncio.to_thread(
-            nested_instructions, paths, self.session.workspace, self.session.git_root, shown
+            nested_instructions, paths, session.workspace, session.git_root, shown
         )
         last = results[-1]
         if text and last is not None:
             results[-1] = replace(
                 last, content=f"{last.content}\n\n{text}", meta={**last.meta, "rules": files}
             )
-            root = self.session.git_root or self.session.workspace
+            root = session.git_root or session.workspace
             names = ", ".join(
                 Path(f).relative_to(root).as_posix() if Path(f).is_relative_to(root) else f
                 for f in files
@@ -172,13 +170,14 @@ class ToolCalls:
     async def _run_one(
         self, call: ToolCall, ctx: ToolContext, emit: Callable[[ev.Event], None]
     ) -> Message:
+        session = self.session
         emit(ev.ToolStarted(call_id=call.id, name=call.name, arguments=call.arguments))
         started = time.monotonic()
         tool = self.lookup(call.name)
         meta: dict[str, Any] = {}
         pictures: list[Path] = []
         if tool is None:
-            names = ", ".join(self.session.tool_map)
+            names = ", ".join(session.tool_map)
             content, is_error = (
                 f"Error: unknown tool {call.name!r}. Available tools: {names}.",
                 True,
@@ -194,7 +193,7 @@ class ToolCalls:
                 if tool.name in self.shelved:
                     schema = json.dumps(tool.parameters, ensure_ascii=False)
                     content += f" {tool.name} takes: {schema}"
-                elif tool.name in self.session.requests.brief:
+                elif tool.name in session.requests.brief:
                     from karox6.mcp.shelf import definition
 
                     if call.arguments.strip(" {}\n"):
@@ -203,29 +202,25 @@ class ToolCalls:
                         content, is_error = definition(tool), False
             else:
                 notes: list[str] = []
-                if self.session.gate.halt:  # by an earlier call of this step
+                if session.gate.halt:  # by an earlier call of this step
                     denied: str | None = (
-                        f"Error: not run: a hook ended the run: {self.session.gate.halt}"
+                        f"Error: not run: a hook ended the run: {session.gate.halt}"
                     )
                 else:
-                    denied, args, notes = await self.session.gate.before_tool(tool, args, emit)
+                    denied, args, notes = await session.gate.before_tool(tool, args, emit)
                 try:
                     if denied is not None:
                         result = ToolResult(denied, is_error=True, meta={"hook": "blocked"})
                     else:
-                        if self.session.snapshotting is not None and not tool.read_only:
-                            self.session.original = (
-                                ctx.original
-                            ) = await self.session.snapshotting.result()
-                            self.session.snapshotting = None
-                        if self.session.before_change is not None and not tool.read_only:
-                            await self.session.before_change()
-                            self.session.before_change = None
+                        if session.snapshotting is not None and not tool.read_only:
+                            session.original = ctx.original = await session.snapshotting.result()
+                            session.snapshotting = None
+                        if session.before_change is not None and not tool.read_only:
+                            await session.before_change()
+                            session.before_change = None
                         result = await tool.run(args, ctx)
                         try:
-                            result = await self.session.gate.after_tool(
-                                tool.name, args, result, emit
-                            )
+                            result = await session.gate.after_tool(tool.name, args, result, emit)
                         except asyncio.CancelledError:  # stopped in the hook: the tool has run
                             self._ran[id(call)] = result.content[:GENERIC_TOOL_CAP]
                             raise
@@ -265,7 +260,7 @@ class ToolCalls:
             tool_call_id=call.id,
             name=tool.name if tool is not None else call.name,
             is_error=is_error,
-            images=self.session.pictures.keep(pictures, meta),
+            images=session.pictures.keep(pictures, meta),
         )
 
     def approver(self, emit: Callable[[ev.Event], None]) -> Approver:

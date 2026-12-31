@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 from tests.scripted import ScriptedProvider, Turn
 
-from karox6 import chat_features, chat_undo, cli, clipboard
+from karox6 import chat_features, chat_undo, cli_args, clipboard, clipboard_windows
 from karox6.chat_features import (
     McpState,
     closest_command,
@@ -23,15 +23,15 @@ from karox6.chat_features import (
     mcp_report,
     picture_chip,
 )
+from karox6.core.config import SessionConfig
 from karox6.core.messages import Message
-from karox6.core.session import SessionConfig
 from karox6.core.store import SessionStore
 from karox6.providers.anthropic import AnthropicProvider
 from karox6.providers.base import ModelRequest
 from karox6.providers.gemini import GeminiProvider
 from karox6.providers.openai_chat import to_wire
 from karox6.providers.openai_responses import OpenAIResponsesProvider
-from karox6.tools.screen import encode_png
+from karox6.tools.png import encode_png
 from karox6.tui import ChatApp
 from karox6.tui_text import Palette, _glyphs
 
@@ -230,9 +230,9 @@ def test_fork_continues_in_a_copy_and_leaves_the_original(tmp_path):
 
 
 def test_cli_flags_continue_and_fork():
-    args = cli._parser({}).parse_args(["chat", "--model", "m", "--continue"])
+    args = cli_args._parser({}).parse_args(["chat", "--model", "m", "--continue"])
     assert args.resume == "last"
-    args = cli._parser({}).parse_args(["chat", "--model", "m", "--fork", "last", "--no-undo"])
+    args = cli_args._parser({}).parse_args(["chat", "--model", "m", "--fork", "last", "--no-undo"])
     assert (args.fork, args.resume, args.no_undo) == ("last", None, True)
 
 
@@ -358,16 +358,16 @@ def test_windows_clipboard_bitmaps_become_png():
     header = struct.pack("<IiiHHIIiiII", 40, 2, 2, 1, 24, 0, 0, 0, 0, 0, 0)
     blue, red = bytes([255, 0, 0]), bytes([0, 0, 255])  # stored as B, G, R
     bottom_up = header + blue * 2 + b"\0\0" + red * 2 + b"\0\0"  # rows padded to 4 bytes
-    out = clipboard.dib_to_png(bottom_up)
+    out = clipboard_windows.dib_to_png(bottom_up)
     assert out == encode_png(2, 2, bytes([255, 0, 0]) * 2 + bytes([0, 0, 255]) * 2)  # red on top
     top_down = struct.pack("<IiiHHIIiiII", 40, 1, -2, 1, 32, 0, 0, 0, 0, 0, 0)
-    out = clipboard.dib_to_png(top_down + bytes([1, 2, 3, 255]) + bytes([4, 5, 6, 255]))
+    out = clipboard_windows.dib_to_png(top_down + bytes([1, 2, 3, 255]) + bytes([4, 5, 6, 255]))
     assert out == encode_png(1, 2, bytes([3, 2, 1, 6, 5, 4]))
     eight_bit = struct.pack("<IiiHHIIiiII", 40, 1, 1, 1, 8, 0, 0, 0, 0, 0, 0) + b"\0" * 8
     with pytest.raises(clipboard.ClipboardError, match="8 bits per pixel"):
-        clipboard.dib_to_png(eight_bit)
+        clipboard_windows.dib_to_png(eight_bit)
     with pytest.raises(clipboard.ClipboardError, match="cut short"):
-        clipboard.dib_to_png(header + b"\0" * 3)
+        clipboard_windows.dib_to_png(header + b"\0" * 3)
 
 
 # -- the change preview ---------------------------------------------------------------
@@ -622,7 +622,7 @@ def test_the_real_clipboard_survives_copy_and_restore(tmp_path):
 
     sample = "karox6 clipboard test — привет"
     if sys.platform == "win32":
-        api = clipboard._win32()
+        api = clipboard_windows._win32()
         saved = snapshot(api)
         (tmp_path / "clipboard-backup.pickle").write_bytes(pickle.dumps(saved))  # if all else fails
         try:
@@ -730,10 +730,10 @@ def test_a_picture_never_replaces_an_earlier_one(tmp_path):
 def test_a_picture_pasted_while_the_answer_streams_is_told_after_it(tmp_path, monkeypatch):
     monkeypatch.setattr(clipboard, "grab_image", lambda target: png(target, 4, 4))
     app, _, term, _ = chat(tmp_path, [], ["/quit"])
-    app._turn_running, app.view.stream = True, "text"
+    app.work.turn_running, app.view.stream = True, "text"
     asyncio.run(app.images.paste())
     assert "goes with your" not in term.text
-    assert "goes with your" in "".join(app._held)
+    assert "goes with your" in "".join(app.work._held)
 
 
 @needs_git

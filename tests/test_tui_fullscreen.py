@@ -21,10 +21,10 @@ from prompt_toolkit.mouse_events import MouseButton, MouseEvent, MouseEventType
 from prompt_toolkit.output import DummyOutput
 from tests.scripted import ScriptedProvider, Turn
 
-from karox6 import cli, tui_app
+from karox6 import cli, cli_chat, cli_session, tui_app
 from karox6.core import events as ev
+from karox6.core.config import SessionConfig
 from karox6.core.messages import Usage
-from karox6.core.session import SessionConfig
 from karox6.tools.base import ApprovalRequest, ToolResult
 from karox6.tui import ChatApp
 from karox6.tui_app import FullScreenTui
@@ -290,22 +290,22 @@ def test_scroll_autoscroll_pageup_wheel_and_end_jump(tmp_path: Path) -> None:
                 for i in range(60):
                     ui.write(f"line-{i:02d}\n")
                 await eventually(lambda: any("line-59" in row for row in rendered_rows(ui)))
-                assert ui.transcript.follow is True
-                bottom_scroll = ui.transcript.scroll_top
+                assert ui.transcript.scroll.follow is True
+                bottom_scroll = ui.transcript.scroll.top
                 assert bottom_scroll > 0
 
                 # PageUp scrolls up and disables auto-scroll.
                 keys.send_bytes(b"\x1b[5~")
-                await eventually(lambda: not ui.transcript.follow)
-                scrolled_pos = ui.transcript.scroll_top
+                await eventually(lambda: not ui.transcript.scroll.follow)
+                scrolled_pos = ui.transcript.scroll.top
                 assert scrolled_pos < bottom_scroll
                 await eventually(lambda: "lines below (end)" in rendered_rows(ui)[-5])
 
                 # New streamed output arrives while scrolled up: viewport stays put!
                 ui.write("line-60\nline-61\nline-62\n")
                 await asyncio.sleep(0.05)
-                assert ui.transcript.follow is False
-                assert ui.transcript.scroll_top == scrolled_pos
+                assert ui.transcript.scroll.follow is False
+                assert ui.transcript.scroll.top == scrolled_pos
 
                 # Mouse wheel scrolls up further and down.
                 ui.transcript.mouse_handler(
@@ -316,8 +316,8 @@ def test_scroll_autoscroll_pageup_wheel_and_end_jump(tmp_path: Path) -> None:
                         modifiers=frozenset(),
                     )
                 )
-                assert ui.transcript.scroll_top == max(0, scrolled_pos - 3)
-                after_wheel_up = ui.transcript.scroll_top
+                assert ui.transcript.scroll.top == max(0, scrolled_pos - 3)
+                after_wheel_up = ui.transcript.scroll.top
                 ui.transcript.mouse_handler(
                     MouseEvent(
                         position=Point(0, 0),
@@ -326,18 +326,18 @@ def test_scroll_autoscroll_pageup_wheel_and_end_jump(tmp_path: Path) -> None:
                         modifiers=frozenset(),
                     )
                 )
-                assert ui.transcript.scroll_top == after_wheel_up + 3
+                assert ui.transcript.scroll.top == after_wheel_up + 3
 
                 # End jumps back to bottom and re-enables auto-scroll.
                 keys.send_bytes(b"\x1b[F")
-                await eventually(lambda: ui.transcript.follow)
+                await eventually(lambda: ui.transcript.scroll.follow)
                 await eventually(lambda: any("line-62" in row for row in rendered_rows(ui)))
 
                 # Scroll up again and test Ctrl+End jumping back to bottom.
                 keys.send_bytes(b"\x1b[5~")
-                await eventually(lambda: not ui.transcript.follow)
+                await eventually(lambda: not ui.transcript.scroll.follow)
                 keys.send_bytes(b"\x1b[1;5F")
-                await eventually(lambda: ui.transcript.follow)
+                await eventually(lambda: ui.transcript.scroll.follow)
 
                 # New output now auto-scrolls again.
                 ui.write("line-63\n")
@@ -366,8 +366,8 @@ def test_scrollbar_drag_track_click_and_wheel_scroll_transcript(tmp_path: Path) 
                     ui.write(f"line-{i:02d}\n")
                 last = f"line-{height * 10 - 1:02d}"
                 await eventually(lambda: any(last in row for row in rendered_rows(ui)))
-                assert ui.transcript.scroll_top == ui.transcript.max_scroll
-                assert ui.transcript.max_scroll > 0
+                assert ui.transcript.scroll.top == ui.transcript.scroll.max
+                assert ui.transcript.scroll.max > 0
 
                 info = ui.layout.transcript_window.render_info
                 assert info is not None
@@ -380,9 +380,7 @@ def test_scrollbar_drag_track_click_and_wheel_scroll_transcript(tmp_path: Path) 
                 assert thumb_height >= 1
 
                 def mouse(
-                    y: int,
-                    kind: MouseEventType,
-                    button: MouseButton = MouseButton.LEFT,
+                    y: int, kind: MouseEventType, button: MouseButton = MouseButton.LEFT
                 ) -> object:
                     handler = ui.app.renderer.mouse_handlers.mouse_handlers[y0 + y][x]
                     return handler(
@@ -398,41 +396,39 @@ def test_scrollbar_drag_track_click_and_wheel_scroll_transcript(tmp_path: Path) 
                 mouse(thumb_top, MouseEventType.MOUSE_DOWN)
                 mouse(thumb_top - 2, MouseEventType.MOUSE_MOVE)
                 expected = round((thumb_top - 2) * content / height)
-                assert ui.transcript.scroll_top == max(0, min(ui.transcript.max_scroll, expected))
+                assert ui.transcript.scroll.top == max(0, min(ui.transcript.scroll.max, expected))
                 mouse(thumb_top - 2, MouseEventType.MOUSE_UP)
 
                 # A click above the thumb pages up; a click below it pages down again.
                 page = max(1, height - 2)
-                before = ui.transcript.scroll_top
+                before = ui.transcript.scroll.top
                 mouse(0, MouseEventType.MOUSE_DOWN)
-                assert ui.transcript.scroll_top == max(0, before - page)
+                assert ui.transcript.scroll.top == max(0, before - page)
                 mouse(0, MouseEventType.MOUSE_UP)
-                thumb_top = int(height * ui.transcript.scroll_top / content)
+                thumb_top = int(height * ui.transcript.scroll.top / content)
                 assert thumb_top < height - 1
-                before = ui.transcript.scroll_top
+                before = ui.transcript.scroll.top
                 mouse(height - 1, MouseEventType.MOUSE_DOWN)
-                assert ui.transcript.scroll_top == min(ui.transcript.max_scroll, before + page)
+                assert ui.transcript.scroll.top == min(ui.transcript.scroll.max, before + page)
                 mouse(height - 1, MouseEventType.MOUSE_UP)
 
                 # The wheel works over the scrollbar column too.
-                before = ui.transcript.scroll_top
+                before = ui.transcript.scroll.top
                 mouse(0, MouseEventType.SCROLL_UP, MouseButton.NONE)
-                assert ui.transcript.scroll_top == max(0, before - 3)
+                assert ui.transcript.scroll.top == max(0, before - 3)
 
                 # Dragging to the track's last row reaches the end rather than stopping
                 # a few lines early because the one-cell thumb has less travel room.
-                thumb_top = int(height * ui.transcript.scroll_top / content)
+                thumb_top = int(height * ui.transcript.scroll.top / content)
                 mouse(thumb_top, MouseEventType.MOUSE_DOWN)
                 mouse(height - 1, MouseEventType.MOUSE_MOVE)
-                assert ui.transcript.scroll_top == ui.transcript.max_scroll
+                assert ui.transcript.scroll.top == ui.transcript.scroll.max
                 mouse(height - 1, MouseEventType.MOUSE_UP)
 
     run_timed(go())
 
 
-def test_scrollbar_drag_into_content_uses_the_frames_scroll_until_a_redraw(
-    tmp_path: Path,
-) -> None:
+def test_scrollbar_drag_into_content_uses_the_frames_scroll_until_a_redraw(tmp_path: Path) -> None:
     async def go() -> None:
         out = ScreenOutput(rows=15, columns=80)
         with create_pipe_input() as keys:
@@ -465,10 +461,7 @@ def test_scrollbar_drag_into_content_uses_the_frames_scroll_until_a_redraw(
                 y0 = info._y_offset
 
                 def mouse_at(
-                    x: int,
-                    y: int,
-                    kind: MouseEventType,
-                    button: MouseButton = MouseButton.LEFT,
+                    x: int, y: int, kind: MouseEventType, button: MouseButton = MouseButton.LEFT
                 ) -> object:
                     handler = ui.app.renderer.mouse_handlers.mouse_handlers[y0 + y][x]
                     return handler(
@@ -484,11 +477,11 @@ def test_scrollbar_drag_into_content_uses_the_frames_scroll_until_a_redraw(
                 # handlers of the frame at info.vertical_scroll before any redraw.
                 mouse_at(x_scrollbar, thumb_top, MouseEventType.MOUSE_DOWN)
                 mouse_at(x_content, thumb_top - 1, MouseEventType.MOUSE_MOVE)
-                first = round((thumb_top - 1) * ui.transcript.max_scroll / travel)
-                assert ui.transcript.scroll_top == first
+                first = round((thumb_top - 1) * ui.transcript.scroll.max / travel)
+                assert ui.transcript.scroll.top == first
                 mouse_at(x_content, thumb_top - 2, MouseEventType.MOUSE_MOVE)
-                second = round((thumb_top - 2) * ui.transcript.max_scroll / travel)
-                assert ui.transcript.scroll_top == second
+                second = round((thumb_top - 2) * ui.transcript.scroll.max / travel)
+                assert ui.transcript.scroll.top == second
                 mouse_at(x_content, thumb_top - 2, MouseEventType.MOUSE_UP)
 
     run_timed(go())
@@ -785,9 +778,7 @@ def test_multiline_paste_history_and_ctrl_r(tmp_path: Path) -> None:
                 complete_in_thread=False,
             )
             app, provider = make_full_app(
-                tmp_path,
-                [Turn(text="r1"), Turn(text="r2"), Turn(text="r3"), Turn(text="r4")],
-                ui,
+                tmp_path, [Turn(text="r1"), Turn(text="r2"), Turn(text="r3"), Turn(text="r4")], ui
             )
             async with ui:
                 running = asyncio.create_task(app.run())
@@ -1002,12 +993,12 @@ def test_resize_and_sanitization_of_model_control_sequences(tmp_path: Path) -> N
 
 
 def _install_cli_timeout(monkeypatch: pytest.MonkeyPatch, timeout: float = 15.0) -> None:
-    orig_run_async = cli.run_async
+    orig_run_async = cli_chat.run_async
 
     def timed_run_async[T](coro: Coroutine[object, object, T], *args: object) -> T:
         return orig_run_async(asyncio.wait_for(coro, timeout=timeout), *args)
 
-    monkeypatch.setattr(cli, "run_async", timed_run_async)
+    monkeypatch.setattr(cli_chat, "run_async", timed_run_async)
 
 
 def test_cli_fullscreen_default_prints_exit_summary_after_leaving_alt_screen(
@@ -1030,13 +1021,13 @@ def test_cli_fullscreen_default_prints_exit_summary_after_leaving_alt_screen(
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     monkeypatch.setattr(chat_input, "stdout_write", capture_stdout)
-    monkeypatch.setattr(cli, "_provider", lambda _args: provider)
+    monkeypatch.setattr(cli_session, "_provider", lambda _args: provider)
     _install_cli_timeout(monkeypatch)
 
     async def no_mcp(*_a: object, **_kw: object) -> tuple[list[object], list[object]]:
         return [], []
 
-    monkeypatch.setattr(cli, "_mcp_tools", no_mcp)
+    monkeypatch.setattr(cli_session, "_mcp_tools", no_mcp)
 
     driver_errors: list[BaseException] = []
     with create_pipe_input() as keys, create_app_session(input=keys, output=out):
@@ -1176,15 +1167,7 @@ def test_cli_non_tty_falls_back_to_inline_without_fullscreen(
     _install_cli_timeout(monkeypatch)
 
     rc = cli.main(
-        [
-            "chat",
-            "--model",
-            "test-model",
-            "--home",
-            str(tmp_path / "home"),
-            "--cwd",
-            str(ws),
-        ]
+        ["chat", "--model", "test-model", "--home", str(tmp_path / "home"), "--cwd", str(ws)]
     )
     assert rc == 0
     assert any("KaroX " in chunk for chunk in captured)
@@ -1241,9 +1224,7 @@ def test_drag_selects_text_highlights_and_release_copies_plain_text(tmp_path: Pa
     run_timed(go())
 
 
-def test_selection_stays_anchored_to_content_when_scrolled_or_streaming(
-    tmp_path: Path,
-) -> None:
+def test_selection_stays_anchored_to_content_when_scrolled_or_streaming(tmp_path: Path) -> None:
     async def go() -> None:
         copied: list[str] = []
         out = ScreenOutput(rows=10, columns=40)
@@ -1259,10 +1240,10 @@ def test_selection_stays_anchored_to_content_when_scrolled_or_streaming(
             async with ui:
                 for i in range(30):
                     ui.write(f"line-{i:02d} some words\n")
-                await eventually(lambda: ui.transcript.total_visual_lines > 10)
+                await eventually(lambda: ui.transcript.scroll.total > 10)
                 t = ui.transcript
-                t.scroll_page_up()  # a selection names content rows, scrolled or not
-                assert not t.follow
+                t.scroll.page_up()  # a selection names content rows, scrolled or not
+                assert not t.scroll.follow
                 t.mouse_handler(_mouse(0, 3, MouseEventType.MOUSE_DOWN, MouseButton.LEFT))
                 t.mouse_handler(_mouse(6, 4, MouseEventType.MOUSE_MOVE, MouseButton.LEFT))
                 t.mouse_handler(_mouse(6, 4, MouseEventType.MOUSE_UP, MouseButton.LEFT))
@@ -1381,9 +1362,7 @@ def test_ctrl_v_pastes_clipboard_text_and_an_image_only_clipboard_attaches(
     clip: dict[str, object] = {"text": "clipboard text here", "image": False}
     monkeypatch.setattr(clipboard, "grab_text", lambda: clip["text"])  # type: ignore[return-value]
     monkeypatch.setattr(
-        clipboard,
-        "grab_image",
-        lambda target: _png(target) if clip["image"] else _no_picture(),
+        clipboard, "grab_image", lambda target: _png(target) if clip["image"] else _no_picture()
     )
 
     async def go() -> None:
@@ -1437,7 +1416,7 @@ def _no_picture() -> Path:
 
 
 def _png(path: Path) -> Path:
-    from karox6.tools.screen import encode_png
+    from karox6.tools.png import encode_png
 
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(encode_png(4, 3, bytes([10, 200, 30]) * 12))

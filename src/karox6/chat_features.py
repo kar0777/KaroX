@@ -175,7 +175,7 @@ def picture_chip(path: Path, number: int) -> str:
     kind = path.suffix.lstrip(".").upper() or "PNG"
     dims = ""
     if path.suffix.lower() == ".png":
-        from karox6.tools.screen import ScreenError, png_size
+        from karox6.tools.png import ScreenError, png_size
 
         try:
             with path.open("rb") as stream:
@@ -216,7 +216,8 @@ def mcp_report(
     server: str = "",
 ) -> str:
     """The ``/mcp`` screen: every configured server with its state, or one server's tools."""
-    from karox6.mcp.client import configured_servers, describe_server, tool_name
+    from karox6.mcp.client import configured_servers, describe_server
+    from karox6.mcp.remote_tool import tool_name
 
     if state is None:
         return "MCP servers are loaded with the first message; send one, then /mcp\n"

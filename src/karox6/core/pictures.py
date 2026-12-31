@@ -11,16 +11,9 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from karox6.core import events as ev
-from karox6.core.config import SessionConfig as SessionConfig  # noqa: PLC0414
-from karox6.core.messages import (
-    IMAGE_TYPES,
-    Message,
-    image_note,
-)
+from karox6.core.messages import IMAGE_TYPES, Message, image_note
 from karox6.models import bad_picture, image_limit, rejects_images, remember
-from karox6.providers.base import (
-    ProviderError,
-)
+from karox6.providers.base import ProviderError
 
 if TYPE_CHECKING:
     from karox6.core.session import Session
@@ -162,7 +155,8 @@ class Pictures:
         """The provider refused the request for a picture in it (broken, too many pixels) or
         for its size with the pictures: go on without those that were not in a request it
         answered, or without all but the newest. They would fail every later request too."""
-        live = self.live(self.session.messages)
+        session = self.session
+        live = self.live(session.messages)
         if not live:
             return False
         if bad_picture(exc.code, str(exc.args[0])):
@@ -172,7 +166,7 @@ class Pictures:
         else:
             return False
         self._retired.update(dict.fromkeys(gone, REFUSED_PICTURE))
-        self.session.context.input_tokens = self.session.context.cached_tokens = 0
+        session.context.input_tokens = session.context.cached_tokens = 0
         names = ", ".join(sorted({Path(path).name for path in gone}))
         reason = str(exc.args[0]).strip()[:200]
         emit(ev.Notice(kind="no_images", text=f"left out {names}: {reason}"))
@@ -181,21 +175,22 @@ class Pictures:
     def unsupported(self, exc: ProviderError, emit: Callable[[ev.Event], None]) -> bool:
         """The provider said the model takes no pictures: remember it (for this model,
         in the KaroX home) and send without them. Once: a second refusal is an error."""
-        if self.session.model().vision is False or not rejects_images(exc.code, str(exc.args[0])):
+        session = self.session
+        if session.model().vision is False or not rejects_images(exc.code, str(exc.args[0])):
             return False
-        if not any(m.images for m in self.session.messages):
+        if not any(m.images for m in session.messages):
             return False
-        server = getattr(self.session.provider, "base_url", None)
+        server = getattr(session.provider, "base_url", None)
         server = server if isinstance(server, str) else None
-        remember(self.session.config.home, self.session.config.model, server, vision=False)
-        self.session.model_facts = (
-            self.session.config.model,
-            replace(self.session.model(), vision=False, source="learned"),
+        remember(session.config.home, session.config.model, server, vision=False)
+        session.model_facts = (
+            session.config.model,
+            replace(session.model(), vision=False, source="learned"),
         )
         emit(
             ev.Notice(
                 kind="no_images",
-                text=f"{self.session.config.model} does not take pictures: sent without them "
+                text=f"{session.config.model} does not take pictures: sent without them "
                 "(remembered; models.json in the KaroX home changes it)",
             )
         )

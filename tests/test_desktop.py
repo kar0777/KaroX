@@ -14,8 +14,10 @@ from types import SimpleNamespace
 import pytest
 
 import karox6
+from karox6.desktop import uia_ids
 from karox6.tools.base import ApprovalRequest, ToolContext
-from karox6.tools.desktop import DesktopTool, Target, _render, _text_lines
+from karox6.tools.desktop import DesktopTool
+from karox6.tools.desktop_view import Target, _render, _text_lines
 from karox6.tools.files import FileTracker
 from karox6.tools.jobs import JobManager
 from karox6.tools.shell import detect_shell
@@ -118,23 +120,23 @@ def test_controlling_a_window_is_asked_once(tmp_path):
     target = Target(7, "Mail", "mail.exe", 1)
 
     async def go() -> None:
-        blocked = await tool._permission(target, ctx)
+        blocked = await tool.consent.window(target, ctx)
         assert blocked is not None
         assert blocked.is_error
         assert blocked.meta["blocked_rule"] == "desktop-control"
         assert asked[-1].summary == 'control the window "Mail" (mail.exe)'
         answer[0] = True
-        assert await tool._permission(target, ctx) is None
-        assert await tool._permission(target, ctx) is None
+        assert await tool.consent.window(target, ctx) is None
+        assert await tool.consent.window(target, ctx) is None
         assert len(asked) == 2  # once allowed, not asked again for that window
-        pay = await tool._payment("Buy now", ctx)
+        pay = await tool.consent.payment("Buy now", ctx)
         assert pay is None
         assert asked[-1].rule == "desktop-payment"
         answer[0] = False
-        pay = await tool._payment("Оплатить заказ", ctx)
+        pay = await tool.consent.payment("Оплатить заказ", ctx)
         assert pay is not None
         assert pay.meta["blocked_rule"] == "desktop-payment"
-        assert await tool._payment("Open file", ctx) is None
+        assert await tool.consent.payment("Open file", ctx) is None
 
     asyncio.run(go())
 
@@ -157,13 +159,18 @@ def test_input_never_takes_the_users_keyboard_mouse_or_foreground():
 
 @windows_only
 def test_pattern_properties_count_only_with_the_pattern():
-    from karox6.desktop import uia
+    from karox6.desktop import uia_nodes
 
-    props = uia.clean(
-        {uia.HAS_TOGGLE: False, uia.TOGGLE_STATE: 2, uia.HAS_VALUE: True, uia.VALUE: "x"}
+    props = uia_nodes.clean(
+        {
+            uia_ids.HAS_TOGGLE: False,
+            uia_ids.TOGGLE_STATE: 2,
+            uia_ids.HAS_VALUE: True,
+            uia_ids.VALUE: "x",
+        }
     )
-    assert props[uia.TOGGLE_STATE] is None  # UIA's default "indeterminate", not a state
-    assert props[uia.VALUE] == "x"
+    assert props[uia_ids.TOGGLE_STATE] is None  # UIA's default "indeterminate", not a state
+    assert props[uia_ids.VALUE] == "x"
 
 
 @windows_only
@@ -388,7 +395,7 @@ def test_keys_and_positions_go_through_the_payment_check(tmp_path):
         shell=detect_shell(),
         approve=deny,
     )
-    from karox6.tools.desktop import _nodes_at
+    from karox6.tools.desktop_view import _nodes_at
 
     tool = DesktopTool()
     shop = Target(5, "Shop", "shop.exe", 10)
@@ -406,12 +413,12 @@ def test_keys_and_positions_go_through_the_payment_check(tmp_path):
     assert _nodes_at([window, buy, price], 120, 120) == [price, buy]
 
     async def go() -> None:
-        blocked = await tool._key_gate(shop, None, ctx)  # Enter may press the default button
+        blocked = await tool.consent.key(shop, None, ctx)  # Enter may press the default button
         assert blocked is not None
         assert asked[-1].summary == 'press "Buy now" in "Shop"'
-        tool._allowed.add((5, 10))
+        tool.consent.allowed.add((5, 10))
         other_app = Target(5, "Mail", "mail.exe", 11)  # the same handle, reused
-        assert await tool._permission(other_app, ctx) is not None
+        assert await tool.consent.window(other_app, ctx) is not None
 
     asyncio.run(go())
 
@@ -437,7 +444,7 @@ def test_the_browser_opens_only_web_pages_and_allowed_files(monkeypatch, tmp_pat
             await browser._open({"url": str(tmp_path / "secret.txt")}, direct.ctx)
         share = await browser._open({"url": "file://attacker.example/C:/x.html"}, direct.ctx)
         assert share.is_error  # a network share also gets the user's Windows login
-        from karox6.tools.web import _local_allowed
+        from karox6.tools.web_files import _local_allowed
 
         assert _local_allowed("https://example.com/", direct.ctx)
         assert _local_allowed((root / "page.html").as_uri(), direct.ctx)
@@ -459,15 +466,15 @@ def test_a_suspended_store_app_says_so_on_every_action(monkeypatch):
     async def read(target, *, full=False):
         return 'Window: "Calc"', ['[e1] button "Close"', hint]
 
-    monkeypatch.setattr(tool, "_read", read)
+    monkeypatch.setattr(tool.reader, "read", read)
     target.lines = ['[e1] button "Close"', hint]
     target.header = 'Window: "Calc"'
     target.frame_since = time.monotonic() - 60  # long past a start-up
-    said = asyncio.run(tool._show(target, "Pressed 7."))
+    said = asyncio.run(tool.reader.show(target, "Pressed 7."))
     assert "No change in the window." in said
     assert hint in said
     target.frame_since = None  # an app that works: no repeated hint
-    assert hint not in asyncio.run(tool._show(target, "Pressed 7."))
+    assert hint not in asyncio.run(tool.reader.show(target, "Pressed 7."))
 
 
 def test_actions_on_a_suspended_store_app_are_refused(monkeypatch, tmp_path):
@@ -483,8 +490,8 @@ def test_actions_on_a_suspended_store_app_are_refused(monkeypatch, tmp_path):
     async def find(window):
         return target
 
-    monkeypatch.setattr(tool, "_read", read)
-    monkeypatch.setattr(tool, "_target", find)
+    monkeypatch.setattr(tool.reader, "read", read)
+    monkeypatch.setattr(tool.windows, "target", find)
     result = asyncio.run(tool._run({"action": "press", "key": "7", "window": "w1"}, None))
     assert result.is_error
     assert "suspended" in result.content
@@ -517,11 +524,11 @@ def test_one_purchase_is_asked_about_once_per_action(tmp_path):
     buy = node("button", "Buy now", invoke=True)
     buy.props[30008] = True  # focused, a button, and the one that was named
     shop.nodes = [node("window", "Shop"), buy, node("text", "Buy now")]
-    tool._current, tool._targets[5] = 5, shop
+    tool.windows.current, tool.windows.targets[5] = 5, shop
 
     async def act(args, ctx):
-        assert await tool._key_gate(shop, buy, ctx) is None
-        assert await tool._payment("Buy now", ctx, "Shop") is None
+        assert await tool.consent.key(shop, buy, ctx) is None
+        assert await tool.consent.payment("Buy now", ctx, "Shop") is None
 
     tool._run = act
     asyncio.run(tool.run({"action": "press"}, ctx))
@@ -538,7 +545,7 @@ def test_the_time_limit_is_for_the_window_not_for_the_users_answer(monkeypatch, 
     tool = DesktopTool()
 
     async def act(args, ctx):
-        assert await tool._payment("Buy now", ctx) is None
+        assert await tool.consent.payment("Buy now", ctx) is None
         return "done"
 
     tool._run = act
@@ -554,7 +561,7 @@ def test_the_time_limit_is_for_the_window_not_for_the_users_answer(monkeypatch, 
 
 
 def test_a_click_in_a_row_hits_the_button_in_it():
-    from karox6.tools.desktop import _nodes_at
+    from karox6.tools.desktop_view import _nodes_at
 
     row = node("listitem", "Report")
     row.props[30036] = True
@@ -569,11 +576,11 @@ def test_a_click_in_a_row_hits_the_button_in_it():
 @windows_only
 def test_an_action_that_closes_the_window_is_no_error(monkeypatch):
     from karox6.desktop import win
-    from karox6.tools.desktop import DesktopError
+    from karox6.tools.desktop_view import DesktopError
 
     tool = DesktopTool()
     target = Target(9, "Save as", "app.exe", 1)
-    tool._targets[9], tool._current = target, 9
+    tool.windows.targets[9], tool.windows.current = target, 9
 
     async def on(work, *args):
         return work(*args)
@@ -582,15 +589,15 @@ def test_an_action_that_closes_the_window_is_no_error(monkeypatch):
         raise DesktopError("the window did not answer UI Automation (0x80040201)")
 
     monkeypatch.setattr(tool, "_on", on)
-    monkeypatch.setattr(tool, "_read", read)
+    monkeypatch.setattr(tool.reader, "read", read)
     monkeypatch.setattr(win, "alive", lambda hwnd: False)
-    said = asyncio.run(tool._show(target, "Clicked e1."))
+    said = asyncio.run(tool.reader.show(target, "Clicked e1."))
     assert said == 'Clicked e1.\nThe window "Save as" is closed.'
-    assert tool._targets == {}
-    assert tool._current is None
+    assert tool.windows.targets == {}
+    assert tool.windows.current is None
     monkeypatch.setattr(win, "alive", lambda hwnd: True)
     with pytest.raises(DesktopError):
-        asyncio.run(tool._show(target, "Clicked e1."))
+        asyncio.run(tool.reader.show(target, "Clicked e1."))
 
 
 @windows_only
@@ -647,8 +654,8 @@ def test_closing_does_not_wait_for_a_stuck_window(monkeypatch):
     auto = tool._auto = uia.Automation()
     free = threading.Event()
     auto._pool.submit(free.wait, 20)
-    tool._targets[1] = Target(1, "Stuck", "x.exe", 1)
-    tool._targets[1].nodes = [SimpleNamespace(element=SimpleNamespace(release=lambda: None))]
+    tool.windows.targets[1] = Target(1, "Stuck", "x.exe", 1)
+    tool.windows.targets[1].nodes = [SimpleNamespace(element=SimpleNamespace(release=lambda: None))]
     began = time.monotonic()
     threading.Timer(5, free.set).start()
     asyncio.run(tool.close())

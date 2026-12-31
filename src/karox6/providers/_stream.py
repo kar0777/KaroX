@@ -15,7 +15,7 @@ from karox6.providers.base import (
     network_error,
     stream_lines,
 )
-from karox6.providers.openai_chat import _http_error, _sse_error_status
+from karox6.providers.openai_errors import _http_error, _sse_error_status
 
 if TYPE_CHECKING:
     import httpx

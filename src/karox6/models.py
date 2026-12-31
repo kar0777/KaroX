@@ -232,8 +232,7 @@ def _write(home: Path, data: dict[str, Any]) -> None:
 
 
 _NO_IMAGES = re.compile(
-    r"image|vision|multimodal|multi-modal|image_url|content type|unsupported content",
-    re.IGNORECASE,
+    r"image|vision|multimodal|multi-modal|image_url|content type|unsupported content", re.IGNORECASE
 )
 
 

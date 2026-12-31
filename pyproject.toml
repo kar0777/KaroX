@@ -75,6 +75,12 @@ ignore = [
     "RUF001", "RUF002", "RUF003",  # Russian text in docs/messages is intended
 ]
 
+[tool.ruff.lint.isort]
+split-on-trailing-comma = false
+
+[tool.ruff.format]
+skip-magic-trailing-comma = true  # what fits on one line stands on one line
+
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["PLR2004", "S101"]
 

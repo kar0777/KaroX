@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from karox6 import chat_input, cli, tui
+from karox6 import chat_input, cli, cli_chat, cli_session, tui
 from karox6.chat_features import McpState
 from karox6.core.config import SessionConfig
 from karox6.core.store import resume_kwargs
@@ -45,7 +45,7 @@ class ChatStart:
         self.summary: str | None = None
         self.color = not args.no_color and chat_input.color_enabled()
         self.encoding = getattr(sys.stdout, "encoding", None)
-        self.theme, self.legacy = cli._look(args, self.color)
+        self.theme, self.legacy = cli_chat._look(args, self.color)
         self.ui = self._full_screen()
         if self.ui is not None:
             self.read_line, self.read_answer = self.ui.read_line, self.ui.dialogs.answer
@@ -57,7 +57,7 @@ class ChatStart:
             self.home / "chat_history",
             workspace=self.workspace,
             home=self.home,
-            skills=cli._skills_on(args),
+            skills=cli_session._skills_on(args),
         )
 
         async def read_secret(prompt: str) -> str:
@@ -90,7 +90,7 @@ class ChatStart:
             splash=self.splash,
             theme=self.theme,
             legacy_glyphs=self.legacy,
-            skills=cli._skills_on(args),
+            skills=cli_session._skills_on(args),
         )
 
     async def run(self) -> int:
@@ -99,7 +99,7 @@ class ChatStart:
             # The welcome card is part of the very first frame (it used to pop in a frame
             # later), which is also what the start-up frame has already painted.
             self.app = self._make_app()
-            self.ui.write(self.app._banner())
+            self.ui.write(self.app.status.banner())
             banner = False
         async with self.ui if self.ui is not None else contextlib.nullcontext():
             no_model = False
@@ -115,13 +115,13 @@ class ChatStart:
                 app.adopt_model = self.adopt
                 if self.ui is not None:
                     self.ui.prefill("/bridge")
-            cli._start_update_check(self.args, self.home, app)
-            cli._start_catalog_refresh(self.args, self.home, app)
+            cli_chat._start_update_check(self.args, self.home, app)
+            cli_chat._start_catalog_refresh(self.args, self.home, app)
             try:
                 return await app.run(banner=banner)
             finally:
                 if self.ui is not None:
-                    self.summary = app.exit_summary()
+                    self.summary = app.status.exit_summary()
                 with contextlib.suppress(Exception):
                     await app.close()
 
@@ -130,7 +130,7 @@ class ChatStart:
             if self.app is not None and self.app.provider is not None:
                 await self.app.provider.aclose()
         finally:
-            await cli._close_mcp(self.mcp_handles or [])
+            await cli_session._close_mcp(self.mcp_handles or [])
         if self.splash is not None:
             self.splash.close()  # the app never drew: back to the user's screen first
         if self.summary:
@@ -159,7 +159,7 @@ class ChatStart:
 
     def _effort(self) -> tuple[str | None, str | None]:
         args = self.args
-        provider = args.provider or cli.default_provider(args.model, args.base_url)
+        provider = args.provider or cli_session.default_provider(args.model, args.base_url)
         efforts = getattr(args, "model_efforts", {}) or {}
         return resolve_effort(
             args.reasoning_effort, provider, args.model or "", efforts, args.base_url
@@ -182,7 +182,7 @@ class ChatStart:
                 effort_chosen=args.reasoning_effort is not None,
                 model_efforts=getattr(args, "model_efforts", {}) or {},
                 # /skills and /NAME work before the session starts (the first message)
-                skills=cli._skills_on(args),
+                skills=cli_session._skills_on(args),
             ),
             provider=None,
             read_line=self.read_line,
@@ -202,7 +202,7 @@ class ChatStart:
             legacy_glyphs=self.legacy,
             write_block=ui.write_block if ui is not None else None,
             live=ui.set_live if ui is not None else None,
-            copy_to_clipboard=ui.copy_to_clipboard if ui is not None else None,
+            copy_to_clipboard=ui.copying.copy if ui is not None else None,
             effort_base_url=args.base_url,
         )
         if ui is not None:
@@ -215,7 +215,9 @@ class ChatStart:
     async def initialize(self, app: tui.ChatApp) -> dict[str, Any]:
         """The session's settings, provider and MCP servers, with the first message."""
         args, before = self.args, app.config
-        app.config = cli._session_config(args, self.workspace, self.home, stream_deltas=True)
+        app.config = cli_session._session_config(
+            args, self.workspace, self.home, stream_deltas=True
+        )
         app.config.chat = True
         app.config.reasoning_effort = before.reasoning_effort
         app.config.effort_chosen = before.effort_chosen
@@ -231,7 +233,7 @@ class ChatStart:
             app._fork_source = resume_kwargs(self.home, args.fork, workspace=self.workspace)
         if app.provider is None:
             # Drop the key from the environment before starting any MCP server.
-            app.provider = cli._provider(args)
+            app.provider = cli_session._provider(args)
             app.bridge_agent_args = ["--provider", args.provider, "--model", args.model]
             if args.base_url:
                 app.bridge_agent_args += ["--base-url", args.base_url]
@@ -254,7 +256,9 @@ class ChatStart:
                 failures[server] = str(getattr(message, "reason", ""))
             app.write(_plain_text(message))
 
-        app.extra_tools, self.mcp_handles = await cli._mcp_tools(self.args, self.home, warn=warn)
+        app.extra_tools, self.mcp_handles = await cli_session._mcp_tools(
+            self.args, self.home, warn=warn
+        )
         app.mcp = McpState(
             path=None if self.args.no_mcp else (self.args.mcp_config or self.home / "mcp.json"),
             handles=self.mcp_handles,

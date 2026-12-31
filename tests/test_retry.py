@@ -9,15 +9,10 @@ import pytest
 
 from karox6.core.messages import Message, Usage
 from karox6.providers import base
-from karox6.providers.base import (
-    ModelRequest,
-    ModelResponse,
-    ProviderError,
-    RetryPolicy,
-    complete_with_retry,
-    retry_after_seconds,
-)
-from karox6.providers.openai_chat import OpenAIChatProvider, _http_error
+from karox6.providers.base import ModelRequest, ModelResponse, ProviderError
+from karox6.providers.openai_chat import OpenAIChatProvider
+from karox6.providers.openai_errors import _http_error
+from karox6.providers.retry import RetryPolicy, complete_with_retry, retry_after_seconds
 
 
 def request():

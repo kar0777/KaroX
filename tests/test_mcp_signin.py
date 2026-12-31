@@ -12,7 +12,8 @@ import httpx
 import pytest
 
 from karox6.mcp import signin
-from karox6.mcp.client import HttpConnection, McpClientError
+from karox6.mcp.connection import McpClientError
+from karox6.mcp.http_connection import HttpConnection
 from karox6.mcp.oauth import OAuth
 from karox6.mcp.signin import SignedIn, SignInError, load_grant, sign_in
 

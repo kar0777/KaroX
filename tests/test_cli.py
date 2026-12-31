@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from karox6 import __version__, cli
+from karox6 import __version__, cli, cli_args, cli_chat, cli_session
 from karox6.cli import main
 from karox6.sysinfo import rss_mb
 
@@ -201,9 +201,9 @@ def test_mcp_servers_start_after_the_key_left_the_environment(tmp_path, monkeypa
         seen["key"] = os.environ.get("KX_TEST_KEY")
         raise ValueError("bad mcp.json")
 
-    monkeypatch.setattr(cli, "_provider", fake_provider)
-    monkeypatch.setattr(cli, "_mcp_tools", fake_mcp)
-    args = cli._parser().parse_args(
+    monkeypatch.setattr(cli_session, "_provider", fake_provider)
+    monkeypatch.setattr(cli_session, "_mcp_tools", fake_mcp)
+    args = cli_args._parser().parse_args(
         [
             "run",
             "--model",
@@ -224,7 +224,7 @@ def test_mcp_servers_start_after_the_key_left_the_environment(tmp_path, monkeypa
 
 
 def test_text_output_without_sse_prints_the_reply(capsys):
-    from karox6.cli import _TextRenderer
+    from karox6.cli_output import _TextRenderer
     from karox6.core import events as ev
 
     render = _TextRenderer()
@@ -235,51 +235,56 @@ def test_text_output_without_sse_prints_the_reply(capsys):
 
 
 def test_max_cost_without_prices_is_refused(tmp_path):
-    from karox6 import cli
 
-    args = cli._parser().parse_args(["run", "--model", "m", "--max-cost", "1", "task"])
+    args = cli_args._parser().parse_args(["run", "--model", "m", "--max-cost", "1", "task"])
     with pytest.raises(ValueError, match="price"):
-        cli._session_config(args, tmp_path, tmp_path, stream_deltas=False)
+        cli_session._session_config(args, tmp_path, tmp_path, stream_deltas=False)
 
 
 def test_headless_effort_is_validated_against_the_model_rules(tmp_path):
     settings = {"model_efforts": {"m": ("low", "medium", "high", "xhigh")}}
-    good = cli._parser(settings).parse_args(["run", "--model", "m", "--effort", "HIGH", "task"])
-    config = cli._session_config(good, tmp_path, tmp_path, stream_deltas=False)
+    good = cli_args._parser(settings).parse_args(
+        ["run", "--model", "m", "--effort", "HIGH", "task"]
+    )
+    config = cli_session._session_config(good, tmp_path, tmp_path, stream_deltas=False)
     assert config.reasoning_effort == "high"
     assert config.model_efforts == {"m": ("low", "medium", "high", "xhigh")}
-    bad = cli._parser(settings).parse_args(
+    bad = cli_args._parser(settings).parse_args(
         ["run", "--model", "m", "--reasoning-effort", "max", "task"]
     )
     with pytest.raises(ValueError, match="supported: low, medium, high, xhigh"):
-        cli._session_config(bad, tmp_path, tmp_path, stream_deltas=False)
+        cli_session._session_config(bad, tmp_path, tmp_path, stream_deltas=False)
 
 
 def test_headless_effort_off_means_the_provider_default(tmp_path):
-    args = cli._parser().parse_args(["run", "--model", "m", "--effort", "off", "task"])
-    config = cli._session_config(args, tmp_path, tmp_path, stream_deltas=False)
+    args = cli_args._parser().parse_args(["run", "--model", "m", "--effort", "off", "task"])
+    config = cli_session._session_config(args, tmp_path, tmp_path, stream_deltas=False)
     assert config.reasoning_effort is None
 
 
 def test_headless_deepseek_effort_aliases_and_none(tmp_path, capsys):
     for typed, wire in (("medium", "high"), ("xhigh", "high"), ("minimal", "low")):
-        args = cli._parser().parse_args(
+        args = cli_args._parser().parse_args(
             ["run", "--model", "deepseek-chat", "--effort", typed, "task"]
         )
-        config = cli._session_config(args, tmp_path, tmp_path, stream_deltas=False)
+        config = cli_session._session_config(args, tmp_path, tmp_path, stream_deltas=False)
         assert config.reasoning_effort == wire
     err = capsys.readouterr().err
     assert "medium -> high (DeepSeek supports low, high, max)" in err
     assert err.count("DeepSeek supports low, high, max") == 3
-    args = cli._parser().parse_args(["run", "--model", "deepseek-chat", "--effort", "none", "task"])
-    config = cli._session_config(args, tmp_path, tmp_path, stream_deltas=False)
+    args = cli_args._parser().parse_args(
+        ["run", "--model", "deepseek-chat", "--effort", "none", "task"]
+    )
+    config = cli_session._session_config(args, tmp_path, tmp_path, stream_deltas=False)
     assert config.reasoning_effort == "none"
-    args = cli._parser().parse_args(["run", "--model", "m", "--effort", "none", "task"])
-    config = cli._session_config(args, tmp_path, tmp_path, stream_deltas=False)
+    args = cli_args._parser().parse_args(["run", "--model", "m", "--effort", "none", "task"])
+    config = cli_session._session_config(args, tmp_path, tmp_path, stream_deltas=False)
     assert config.reasoning_effort is None
-    bad = cli._parser().parse_args(["run", "--model", "deepseek-chat", "--effort", "bogus", "task"])
+    bad = cli_args._parser().parse_args(
+        ["run", "--model", "deepseek-chat", "--effort", "bogus", "task"]
+    )
     with pytest.raises(ValueError, match="supported universal levels"):
-        cli._session_config(bad, tmp_path, tmp_path, stream_deltas=False)
+        cli_session._session_config(bad, tmp_path, tmp_path, stream_deltas=False)
 
 
 def test_run_rejects_an_unsupported_effort_before_starting(tmp_path, capsys, monkeypatch):
@@ -307,11 +312,13 @@ def test_run_rejects_an_unsupported_effort_before_starting(tmp_path, capsys, mon
 def test_config_theme_is_the_chat_default():
     """`theme = "light"` in config.toml used to be dead: set_defaults ran before
     add_argument("--theme", default=None), and argparse's own default shadowed it."""
-    args = cli._parser({"theme": "light"}).parse_args(["chat", "--model", "m"])
+    args = cli_args._parser({"theme": "light"}).parse_args(["chat", "--model", "m"])
     assert args.theme == "light"
-    args = cli._parser({"theme": "light"}).parse_args(["chat", "--model", "m", "--theme", "dark"])
+    args = cli_args._parser({"theme": "light"}).parse_args(
+        ["chat", "--model", "m", "--theme", "dark"]
+    )
     assert args.theme == "dark"  # a flag still wins
-    assert not hasattr(cli._parser().parse_args(["chat", "--model", "m"]), "theme")
+    assert not hasattr(cli_args._parser().parse_args(["chat", "--model", "m"]), "theme")
 
 
 def test_update_source_is_set_when_the_check_is_off(tmp_path, monkeypatch):
@@ -320,7 +327,7 @@ def test_update_source_is_set_when_the_check_is_off(tmp_path, monkeypatch):
     from karox6 import update
 
     monkeypatch.delenv("KAROX_UPDATE_CHECK", raising=False)
-    args = cli._parser(
+    args = cli_args._parser(
         {
             "update_repo": "https://example.test/mine.git",
             "update_branch": "mine/main",
@@ -328,7 +335,7 @@ def test_update_source_is_set_when_the_check_is_off(tmp_path, monkeypatch):
         }
     ).parse_args(["chat", "--model", "m"])
     app = types.SimpleNamespace(updates=types.SimpleNamespace(source=None))
-    cli._start_update_check(args, tmp_path, app)
+    cli_chat._start_update_check(args, tmp_path, app)
     assert app.updates.source == update.Source("https://example.test/mine.git", "mine/main")
 
 
@@ -342,11 +349,11 @@ def test_update_check_env_one_overrides_a_config_false(tmp_path, monkeypatch):
     monkeypatch.setenv("KAROX_UPDATE_CHECK", "1")
     monkeypatch.delenv("KAROX_UPDATE_REPO", raising=False)
     monkeypatch.delenv("KAROX_UPDATE_BRANCH", raising=False)
-    args = cli._parser({"update_check": False}).parse_args(["chat", "--model", "m"])
+    args = cli_args._parser({"update_check": False}).parse_args(["chat", "--model", "m"])
     app = types.SimpleNamespace(updates=types.SimpleNamespace(source=None))
 
     async def start():
-        cli._start_update_check(args, tmp_path, app)
+        cli_chat._start_update_check(args, tmp_path, app)
 
     asyncio.run(start())
     assert done.wait(timeout=10)  # the daemon thread fetched despite update_check=false
@@ -354,7 +361,7 @@ def test_update_check_env_one_overrides_a_config_false(tmp_path, monkeypatch):
 
 
 def test_headless_tool_line_skips_closing_tags_and_brackets(capsys):
-    from karox6.cli import _TextRenderer
+    from karox6.cli_output import _TextRenderer
     from karox6.core.events import ToolFinished
 
     render = _TextRenderer()
@@ -378,8 +385,8 @@ def test_headless_tool_line_skips_closing_tags_and_brackets(capsys):
 
 def test_headless_run_without_an_effort_asks_a_shallow_model_to_think(tmp_path):
     for flags, level, chosen in (([], "high", False), (["--effort", "off"], None, True)):
-        args = cli._parser().parse_args(["run", "--model", "glm-5.3-flash", *flags, "task"])
-        config = cli._session_config(args, tmp_path, tmp_path, stream_deltas=False)
+        args = cli_args._parser().parse_args(["run", "--model", "glm-5.3-flash", *flags, "task"])
+        config = cli_session._session_config(args, tmp_path, tmp_path, stream_deltas=False)
         assert (config.reasoning_effort, config.effort_chosen) == (level, chosen)
 
 
@@ -387,7 +394,7 @@ def test_a_failing_output_ends_the_run_and_does_not_hang(tmp_path):
     """``karox run ... | head``: the output broke while a command was starting."""
     code = """
 import asyncio, sys
-from karox6 import cli
+from karox6 import cli, cli_args, cli_output, cli_session
 from tests.scripted import ScriptedProvider, Turn
 
 class Provider(ScriptedProvider):
@@ -401,10 +408,10 @@ class Broken:
 async def no_mcp(args, home):
     return [], []
 
-cli._provider = lambda args: Provider([Turn(calls=[("bash", {"command": "echo hi"})])])
-cli._mcp_tools = no_mcp
-cli._TextRenderer = Broken
-args = cli._parser().parse_args(["run", "--model", "m", "--home", sys.argv[1], "--cwd", sys.argv[1], "x"])
+cli_session._provider = lambda args: Provider([Turn(calls=[("bash", {"command": "echo hi"})])])
+cli_session._mcp_tools = no_mcp
+cli_output._TextRenderer = Broken
+args = cli_args._parser().parse_args(["run", "--model", "m", "--home", sys.argv[1], "--cwd", sys.argv[1], "x"])
 try:
     asyncio.run(cli._run_async(args, "x"))
 except BrokenPipeError:

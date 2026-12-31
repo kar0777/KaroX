@@ -11,9 +11,7 @@ from typing import TYPE_CHECKING, Any
 from karox6.chat_commands import ARGUMENTS, BUILT_IN_NAMES, COMMAND_ALIASES, rank_commands
 from karox6.chat_mentions import MENTION_PREFIX_RE, format_bytes, resolve_mention
 from karox6.core.digest import clip
-from karox6.tui_text import (
-    _plain_text,
-)
+from karox6.tui_text import _plain_text
 
 if TYPE_CHECKING:
     from prompt_toolkit.completion import Completer
@@ -31,7 +29,7 @@ class _WorkspaceFiles:
     def list(self) -> list[str]:
         now = time.monotonic()
         if now >= self._expires:
-            from karox6.tools.search import _list_files
+            from karox6.tools.globs import _list_files
 
             try:
                 self._files = sorted(_list_files(self.workspace))
@@ -138,10 +136,7 @@ def build_completer(
                 for alias, desc in COMMAND_ALIASES.items():
                     if alias.startswith(prefix) and prefix != "/":
                         yield Completion(
-                            alias,
-                            start_position=-len(before),
-                            display=alias,
-                            display_meta=desc,
+                            alias, start_position=-len(before), display=alias, display_meta=desc
                         )
                 return
             cmd, _, rest = before.partition(" ")
@@ -159,10 +154,7 @@ def build_completer(
             for value, desc in choices:
                 if value.lower().startswith(low):
                     yield Completion(
-                        value,
-                        start_position=-len(arg),
-                        display=value,
-                        display_meta=desc,
+                        value, start_position=-len(arg), display=value, display_meta=desc
                     )
 
         def _complete_mention(self, before: str) -> Iterator[Completion]:
@@ -184,10 +176,7 @@ def build_completer(
                 with contextlib.suppress(OSError):
                     meta = format_bytes(resolved.stat().st_size)
                 yield Completion(
-                    inserted,
-                    start_position=-token_len,
-                    display=f"@{rel}",
-                    display_meta=meta,
+                    inserted, start_position=-token_len, display=f"@{rel}", display_meta=meta
                 )
 
     return _ChatCompleter()

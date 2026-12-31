@@ -9,9 +9,10 @@ from pathlib import Path
 import pytest
 from tests.finalcheck_kit import FIXED, LIB, NEW, TESTS, check, fix, git, snapshot
 
-from karox6.tools import baseline, finalcheck
+from karox6.tools import baseline
 from karox6.tools.baseline import Baseline
-from karox6.tools.finalcheck import PYTHON_CMD
+from karox6.tools.finalcheck import runner, targets
+from karox6.tools.finalcheck.targets import PYTHON_CMD
 
 pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
@@ -32,7 +33,7 @@ pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
     ],
 )
 def test_no_test_is_named_twice(tmp_path, new, related, want):
-    assert finalcheck._merged(new, related, tmp_path) == want
+    assert targets.merged(new, related, tmp_path) == want
 
 
 def test_new_tests_a_wider_target_leaves_out(ctx, repo):
@@ -77,7 +78,7 @@ def test_bad_arguments(ctx):
 
 def test_a_launcher_is_asked_for_its_interpreter_once(ctx, repo, monkeypatch):
     """`uv run` in the snapshot would build an environment for it."""
-    real, seen = finalcheck.ProcessRun.start, []
+    real, seen = runner.ProcessRun.start, []
 
     async def start(argv, **kwargs):
         seen.append((Path(argv[0]).stem, Path(kwargs["cwd"])))
@@ -85,8 +86,8 @@ def test_a_launcher_is_asked_for_its_interpreter_once(ctx, repo, monkeypatch):
             argv = [sys.executable, *argv[3:]]
         return await real(argv, **kwargs)
 
-    monkeypatch.setattr(finalcheck.ProcessRun, "start", start)
-    monkeypatch.setattr(finalcheck.shutil, "which", lambda name, path=None: None)
+    monkeypatch.setattr(runner.ProcessRun, "start", start)
+    monkeypatch.setattr(runner.shutil, "which", lambda name, path=None: None)
     fix(repo)
     out = check(ctx, python="uv run python", new_tests=["tests/test_lib.py::test_sub"])
     assert "1 fail there" in out.content
@@ -149,7 +150,7 @@ def test_a_configuration_file_below_the_run_directory(ctx, repo):
     ],
 )
 def test_options_kept_for_named_tests(given, want):
-    assert finalcheck._plain_options(given) == want
+    assert targets.plain_options(given) == want
 
 
 def test_runs_with_different_root_directories_are_compared_by_path(ctx, repo):
@@ -205,7 +206,7 @@ def test_an_interpreter_below_the_run_directory(ctx, repo):
     place = repo / "back" / "bin"
     place.mkdir(parents=True)
     (place / "python").write_text("")
-    got = finalcheck._interpreter("bin/python", ctx, repo / "back")
+    got = targets.interpreter("bin/python", ctx, repo / "back")
     assert got == [str(place / "python")]
 
 
@@ -307,7 +308,7 @@ def test_an_interpreter_named_without_exe(ctx, repo):
     scripts = repo / ".venv" / "Scripts"
     scripts.mkdir(parents=True)
     (scripts / "python.exe").write_bytes(b"")
-    found = finalcheck._interpreter(".venv/Scripts/python", ctx, repo)
+    found = targets.interpreter(".venv/Scripts/python", ctx, repo)
     assert found == [str(scripts / "python.exe")]
 
 
@@ -315,5 +316,5 @@ def test_the_value_of_an_unknown_option_may_be_a_path(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".env").write_text("")
     (tmp_path / "tests").mkdir()
-    assert finalcheck._plain_options(["--envfile", ".env"]) == ["--envfile", ".env"]
-    assert finalcheck._plain_options(["--runslow", "tests"]) == ["--runslow"]
+    assert targets.plain_options(["--envfile", ".env"]) == ["--envfile", ".env"]
+    assert targets.plain_options(["--runslow", "tests"]) == ["--runslow"]

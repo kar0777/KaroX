@@ -14,10 +14,11 @@ from karox6.chat_completer import build_completer
 from karox6.chat_input import build_prompt_session
 from karox6.chat_mentions import expand_file_mentions
 from karox6.core import events as ev
+from karox6.core.config import SessionConfig
 from karox6.core.digest import brief, is_tool_failure, outcome
 from karox6.core.messages import Message, Price, Usage
-from karox6.core.session import SessionConfig
 from karox6.providers.base import ProviderError
+from karox6.tools import globs
 from karox6.tui import ChatApp
 
 
@@ -112,7 +113,6 @@ def test_slash_command_and_argument_completion(tmp_path):
 
 
 def test_at_file_mention_completion(tmp_path, monkeypatch):
-    from karox6.tools import search
 
     ws = tmp_path / "ws"
     (ws / "src").mkdir(parents=True)
@@ -122,13 +122,13 @@ def test_at_file_mention_completion(tmp_path, monkeypatch):
     (ws / "__pycache__" / "junk.pyc").write_bytes(b"x")
 
     scans = []
-    original_list_files = search._list_files
+    original_list_files = globs._list_files
 
     def list_files(root):
         scans.append(root)
         return original_list_files(root)
 
-    monkeypatch.setattr(search, "_list_files", list_files)
+    monkeypatch.setattr(globs, "_list_files", list_files)
     completer = build_completer(workspace=ws)
     assert _complete(completer, "/he")[0].text == "/help"
     assert scans == []
@@ -160,8 +160,7 @@ def test_file_mention_expansion_and_safety(tmp_path, monkeypatch):
     outside.write_text("top secret\n", encoding="utf-8")
 
     res = expand_file_mentions(
-        'Check @src/a.py, @"my file.txt", @src/a.py, @dataclass and user@example.com.',
-        ws,
+        'Check @src/a.py, @"my file.txt", @src/a.py, @dataclass and user@example.com.', ws
     )
     assert [rel for rel, *_ in res.attached] == ["src/a.py", "my file.txt"]
     assert res.warnings == []
@@ -337,13 +336,13 @@ def test_clear_keeps_session_while_new_resets(tmp_path):
         await app.turn("hello")
         sid_before = app.session.session_id
         msgs_before = list(app.session.messages)
-        await app.command("/clear")
+        await app.commands.run("/clear")
         assert app.session.session_id == sid_before
         assert app.session.messages == msgs_before
         assert "\x1b[2J\x1b[H" in term.text
         assert f"session {sid_before} kept (2 messages)" in term.text
 
-        await app.command("/new")
+        await app.commands.run("/new")
         assert app.session.session_id != sid_before
         assert app.session.messages == []
 
@@ -357,10 +356,7 @@ def test_cost_and_status_show_cached_tokens_context_and_price(tmp_path):
     )
     term = FakeTerm(["hi", "/status", "/cost", "/quit"])
     app, _ = make_app(
-        tmp_path,
-        [turn],
-        term,
-        config_kwargs={"price": Price(input=2.0, output=10.0, cached=0.5)},
+        tmp_path, [turn], term, config_kwargs={"price": Price(input=2.0, output=10.0, cached=0.5)}
     )
     asyncio.run(app.run())
 
@@ -616,11 +612,7 @@ def test_shell_outcome_picks_the_last_meaningful_line_not_trailing_noise():
     assert outcome(noise_only) == "exit 0"
 
     read = ev.ToolFinished(
-        call_id="r",
-        name="read",
-        is_error=False,
-        output="{\n}\nCOMMIT;",
-        duration_ms=5,
+        call_id="r", name="read", is_error=False, output="{\n}\nCOMMIT;", duration_ms=5
     )
     assert outcome(read) == "3 lines"
 
@@ -628,12 +620,7 @@ def test_shell_outcome_picks_the_last_meaningful_line_not_trailing_noise():
 def test_error_outcomes_use_the_last_meaningful_line_and_are_never_empty():
     def shell(output: str, **meta):
         return ev.ToolFinished(
-            call_id="e",
-            name="bash",
-            is_error=True,
-            output=output,
-            duration_ms=1,
-            meta=meta,
+            call_id="e", name="bash", is_error=True, output=output, duration_ms=1, meta=meta
         )
 
     assert outcome(shell("Traceback (most recent call last):\nValueError: boom\n")) == (
@@ -716,8 +703,8 @@ def test_mcp_login_signs_in_beside_the_chat(tmp_path, monkeypatch):
 
     async def go():
         for line in lines:
-            await app.command(line)
-            await asyncio.gather(*app._job_tasks)
+            await app.commands.run(line)
+            await asyncio.gather(*app.work.tasks)
 
     asyncio.run(go())
     assert "no MCP server with a url named here; there are: web" in term.text

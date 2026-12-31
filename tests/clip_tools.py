@@ -10,7 +10,7 @@ import ctypes
 import types
 from typing import Any
 
-from karox6 import clipboard
+from karox6 import clipboard_windows
 
 CF_TEXT, CF_OEMTEXT, CF_DIB, CF_UNICODETEXT, CF_HDROP, CF_LOCALE, CF_DIBV5 = 1, 7, 8, 13, 15, 16, 17
 _MEMORY_FORMATS = {CF_TEXT, CF_OEMTEXT, CF_DIB, CF_UNICODETEXT, CF_HDROP, CF_LOCALE, CF_DIBV5}
@@ -18,7 +18,7 @@ _HWND_MESSAGE = -3  # CreateWindowEx parent of a message-only window
 
 
 class FakeWin32:
-    """``clipboard._win32()`` stand-in: a clipboard in a dict and memory in ctypes
+    """``clipboard_windows._win32()`` stand-in: a clipboard in a dict and memory in ctypes
     buffers, with a log of every call and switches to make single calls fail."""
 
     def __init__(self) -> None:
@@ -169,13 +169,13 @@ def snapshot(api: Any) -> list[tuple[int, bytes]]:
     metafiles) are skipped: Windows makes them from the memory formats on demand."""
     user32 = api.user32
     saved: list[tuple[int, bytes]] = []
-    clipboard._open_clipboard(user32)
+    clipboard_windows._open_clipboard(user32)
     try:
         fmt = user32.EnumClipboardFormats(0)
         while fmt:
             if fmt in _MEMORY_FORMATS or fmt >= 0xC000:
                 handle = user32.GetClipboardData(fmt)
-                data = clipboard._read_global(api, handle) if handle else None
+                data = clipboard_windows._read_global(api, handle) if handle else None
                 if data:
                     saved.append((fmt, data))
             fmt = user32.EnumClipboardFormats(fmt)
@@ -188,9 +188,9 @@ def restore(api: Any, saved: list[tuple[int, bytes]]) -> None:
     """Put ``saved`` back: the clipboard is emptied first, so an empty ``saved`` gives
     back an empty clipboard."""
     user32, kernel32 = api.user32, api.kernel32
-    owner, ours = clipboard._owner_window(api)
+    owner, ours = clipboard_windows._owner_window(api)
     try:
-        clipboard._open_clipboard(user32, owner)
+        clipboard_windows._open_clipboard(user32, owner)
         try:
             user32.EmptyClipboard()
             for fmt, data in saved:

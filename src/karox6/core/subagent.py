@@ -24,15 +24,17 @@ class Subagents:
 
     async def spawn(self, prompt: str, label: str, ctx: ToolContext) -> ToolResult:
         """Run a child session on ``prompt``; return its final report as a tool result."""
+        session = self.session
         from karox6.core.session import Session
         from karox6.tools.agent import SUBAGENT_APPEND
         from karox6.tools.fs import ReadTool
-        from karox6.tools.search import GlobTool, GrepTool
+        from karox6.tools.globs import GlobTool
+        from karox6.tools.search import GrepTool
         from karox6.tools.shell import ShellTool
 
         self._started += 1
         number = self._started
-        cfg = self.session.config
+        cfg = session.config
         config = replace(
             cfg,
             subagents=False,
@@ -43,18 +45,18 @@ class Subagents:
             stream_deltas=False,
             max_steps=min(cfg.max_steps or SUBAGENT_MAX_STEPS, SUBAGENT_MAX_STEPS),
             max_seconds=self._seconds(),
-            max_cost_usd=cfg.max_cost_usd and max(cfg.max_cost_usd - self.session.cost_usd, 1e-9),
+            max_cost_usd=cfg.max_cost_usd and max(cfg.max_cost_usd - session.cost_usd, 1e-9),
             system_append="\n\n".join(p for p in (cfg.system_append, SUBAGENT_APPEND) if p),
         )
         child = Session(
             config,
-            self.session.provider,
-            shell=self.session.shell,
-            tools=[ShellTool(self.session.shell), ReadTool(), GrepTool(), GlobTool()],
-            session_id=f"{self.session.session_id}.agent-{number}",
+            session.provider,
+            shell=session.shell,
+            tools=[ShellTool(session.shell), ReadTool(), GrepTool(), GlobTool()],
+            session_id=f"{session.session_id}.agent-{number}",
         )
-        if self.session.hooks:
-            child.hooks = self.session.hooks.for_tools(child.session_id)
+        if session.hooks:
+            child.hooks = session.hooks.for_tools(child.session_id)
         tag = f"agent-{number}"
         final, status, reason, steps = "", "error", "", 0
         try:
@@ -76,10 +78,10 @@ class Subagents:
                             event.steps,
                         )
         finally:  # stopped, it has cost what it has
-            self.session.usage.add(child.usage)
-            self.session.cost_usd += child.cost_usd
+            session.usage.add(child.usage)
+            session.cost_usd += child.cost_usd
             with contextlib.suppress(Exception):
-                self.session.store.append(
+                session.store.append(
                     "usage",
                     step=0,
                     usage=child.usage.to_dict(),
@@ -98,16 +100,13 @@ class Subagents:
         head = "" if status == "completed" else f"[subagent stopped: {reason or status}]\n"
         meta = {"subagent": child.session_id, "label": label, "status": status, "steps": steps}
         return ToolResult(
-            head + (final or "(the subagent produced no report)"),
-            is_error=not final,
-            meta=meta,
+            head + (final or "(the subagent produced no report)"), is_error=not final, meta=meta
         )
 
     def _seconds(self) -> float:
         """A subagent's time limit: its own cap, and never past the parent's deadline."""
-        limit = float(
-            min(self.session.config.max_seconds or SUBAGENT_MAX_SECONDS, SUBAGENT_MAX_SECONDS)
-        )
-        if self.session.deadline is not None:
-            limit = min(limit, max(self.session.deadline - time.monotonic(), 1.0))
+        session = self.session
+        limit = float(min(session.config.max_seconds or SUBAGENT_MAX_SECONDS, SUBAGENT_MAX_SECONDS))
+        if session.deadline is not None:
+            limit = min(limit, max(session.deadline - time.monotonic(), 1.0))
         return limit

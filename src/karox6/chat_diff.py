@@ -15,7 +15,7 @@ DIFF_CAP = 40_000
 
 
 async def show_diff(chat: ChatApp) -> None:
-    from karox6.mcp.runs import git_diff
+    from karox6.mcp.run_record import git_diff
 
     workspace = chat.session.workspace
     text, untracked = await asyncio.to_thread(git_diff, workspace, chat.session.files.git_base)

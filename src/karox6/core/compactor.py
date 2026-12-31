@@ -17,17 +17,10 @@ from karox6.context.compaction import (
     split_for_summary,
 )
 from karox6.core import events as ev
-from karox6.core.config import SessionConfig as SessionConfig  # noqa: PLC0414
-from karox6.core.messages import (
-    Message,
-)
+from karox6.core.messages import Message
 from karox6.core.turn import MAX_RECOVERIES, CallTiming, user_turns
-from karox6.providers.base import (
-    UNAVAILABLE_STATUSES,
-    ModelRequest,
-    ProviderError,
-    complete_with_retry,
-)
+from karox6.providers.base import ModelRequest, ProviderError
+from karox6.providers.retry import UNAVAILABLE_STATUSES, complete_with_retry
 
 if TYPE_CHECKING:
     from karox6.core.session import Session
@@ -107,19 +100,21 @@ class Compactor:
 
     def prune(self, before: int, emit: Callable[[ev.Event], None], *, keep_last: int = 6) -> int:
         """Cut old tool results; the tokens then used (``before`` when nothing was cut)."""
-        removed = prune_tool_results(self.session.messages, keep_last)
+        session = self.session
+        removed = prune_tool_results(session.messages, keep_last)
         if not removed:
             return before
         after = max(before - int(removed / 3.5), 0)
         self.input_tokens, self.chars_since = after, 0
-        self.session.store.reset(self.session.messages)
+        session.store.reset(session.messages)
         emit(ev.Compacted(mode="prune", tokens_before=before, tokens_after=after))
         return after
 
     def threshold(self) -> int:
-        limit = self.session.config.compaction_threshold(self.session.window_hint())
-        step = self.session.model().price_step
-        if step and self.session.config.compact_at_tokens is None:
+        session = self.session
+        limit = session.config.compaction_threshold(session.window_hint())
+        step = session.model().price_step
+        if step and session.config.compact_at_tokens is None:
             # Room for what one turn adds (at most 11k tokens in the recorded long sessions).
             limit = min(limit, int(step * 0.9))
         return limit
@@ -128,8 +123,9 @@ class Compactor:
         """After a context-window error: learn the smaller window, prune every big tool
         result, then summarize; if no summary can be made, keep the task, a checkpoint of
         the changed files and the recent tail. True when the conversation got smaller."""
-        before = estimate_tokens(self.session.messages, self.session.system_prompt)
-        sent = max(self.session.context_tokens(), before)
+        session = self.session
+        before = estimate_tokens(session.messages, session.system_prompt)
+        sent = max(session.context_tokens(), before)
         # The provider refused about ``sent`` tokens: for this session stay well below
         # that (the configured window is left as it is).
         learned = max(int(sent * 0.85), 2_000)
@@ -140,27 +136,25 @@ class Compactor:
         try:
             # The head itself must fit in one request: summarize at most half of it.
             summarized = await self.summarize(
-                estimate_tokens(self.session.messages, self.session.system_prompt),
+                estimate_tokens(session.messages, session.system_prompt),
                 emit,
-                head_budget=min(
-                    self.session.config.effective_window(self.session.window_hint()), sent
-                )
-                // 2,
+                head_budget=min(session.config.effective_window(session.window_hint()), sent) // 2,
             )
         except ProviderError as exc:
             if exc.code != "context_window":
                 raise
         dropped = False if summarized else await self.drop_head(before, emit)
-        after = estimate_tokens(self.session.messages, self.session.system_prompt)
+        after = estimate_tokens(session.messages, session.system_prompt)
         self.input_tokens, self.chars_since = after, 0
         # Retry when anything was cut; the retry itself shows whether it now fits.
         return pruned or summarized or dropped
 
     def _replace_history(self, messages: list[Message]) -> int:
         """Go on with a shortened conversation; its size in tokens (estimated)."""
-        self.session.messages = messages
-        self.session.store.reset(messages)
-        size = estimate_tokens(messages, self.session.system_prompt)
+        session = self.session
+        session.messages = messages
+        session.store.reset(messages)
+        size = estimate_tokens(messages, session.system_prompt)
         self.input_tokens, self.chars_since = size, 0
         return size
 
@@ -168,12 +162,13 @@ class Compactor:
         self, before: int, emit: Callable[[ev.Event], None], *, retain_tokens: int | None = None
     ) -> bool:
         """Model-free fallback: keep the task message, a checkpoint and the recent tail."""
+        session = self.session
         retain = int(self.threshold() * 0.2) if retain_tokens is None else retain_tokens
-        first_user = next((m for m in self.session.messages if m.role == "user"), None)
-        head, tail = split_for_summary(self.session.messages, retain)
+        first_user = next((m for m in session.messages if m.role == "user"), None)
+        head, tail = split_for_summary(session.messages, retain)
         if len(user_turns(head)) == len(head):
             return False  # the user's own messages are kept as they are: nothing would go
-        files = await asyncio.to_thread(self.session.files.changed_files)
+        files = await asyncio.to_thread(session.files.changed_files)
         note = (
             "(No summary: the earlier part of the conversation no longer fit in the model's "
             "context window and was dropped. Re-read any file you need.)"
@@ -189,34 +184,35 @@ class Compactor:
         self, request: ModelRequest, emit: Callable[[ev.Event], None]
     ) -> str | None:
         """The checkpoint text ("" when the model gave none); None when out of time."""
+        session = self.session
         timing = CallTiming()
 
         def on_retry(_attempt: int, delay: float, exc: ProviderError) -> None:
             timing.retry(delay)
-            self.session.requests.account_failed(0, exc, emit)
+            session.requests.account_failed(0, exc, emit)
 
         call = complete_with_retry(
-            self.session.provider,
+            session.provider,
             request,
             lambda _delta: timing.delta(),
-            self.session.config.retry,
+            session.config.retry,
             on_retry=on_retry,
         )
         # The run's time limit bounds compaction too (its retries included); on timeout
         # the history stays as it is and the main loop reports the limit.
         remaining = None
-        if self.session.deadline is not None:
-            remaining = max(self.session.deadline - time.monotonic(), 1.0)
+        if session.deadline is not None:
+            remaining = max(session.deadline - time.monotonic(), 1.0)
         try:
             response = await asyncio.wait_for(call, remaining)
         except TimeoutError:
             return None
         except ProviderError as exc:
-            self.session.requests.account_failed(0, exc, emit)
+            session.requests.account_failed(0, exc, emit)
             if exc.code != "empty_response":
                 raise
             return ""  # no checkpoint, but no reason to end the run: the caller goes on without
-        self.session.requests.account(0, response, emit, measures_context=False, timing=timing)
+        session.requests.account(0, response, emit, measures_context=False, timing=timing)
         if response.message.tool_calls or response.finish_reason in ("length", "content_filter"):
             # A preamble before a tool call ("let me check the file") or a summary cut at
             # the token limit is not a checkpoint; replacing the history with it would
@@ -233,10 +229,11 @@ class Compactor:
         keep: str = "",
     ) -> bool:
         """Replace the older history with a model-written checkpoint; True on success."""
+        session = self.session
         began = time.monotonic()
         retain = int(self.threshold() * 0.2) if retain_tokens is None else retain_tokens
-        first_user = next((m for m in self.session.messages if m.role == "user"), None)
-        head, tail = split_for_summary(self.session.messages, retain)
+        first_user = next((m for m in session.messages if m.role == "user"), None)
+        head, tail = split_for_summary(session.messages, retain)
         if len(user_turns(head)) == len(head):
             return False  # the user's own messages are kept as they are: nothing would go
         # The user's own messages in the head are kept verbatim beside the checkpoint: a
@@ -246,7 +243,7 @@ class Compactor:
             # Keep the newest part of the head that fits; older tool work is lost, but the
             # user's own messages are kept as they are and the checkpoint lists the changed
             # files.
-            while len(head) > 1 and estimate_tokens(head, self.session.system_prompt) > head_budget:
+            while len(head) > 1 and estimate_tokens(head, session.system_prompt) > head_budget:
                 head = head[max(len(head) // 4, 1) :]
                 while head and head[0].role == "tool":
                     head = head[1:]
@@ -255,7 +252,7 @@ class Compactor:
             if head[0].role != "user":  # Claude and Gemini take no conversation begun by a reply
                 left_out = "[The beginning of the conversation was left out: it did not fit.]"
                 head = [Message("user", left_out, meta={"kind": "left_out"}), *head]
-        request = self.session.requests.build()
+        request = session.requests.build()
         # The instruction is marked as a harness message, not a new user turn: reasoning
         # is then replayed exactly as in the step before, so the request is the cached
         # conversation plus one message (as a "turn" it dropped all reasoning, the prefix
@@ -270,7 +267,7 @@ class Compactor:
         # Tool schemas stay in the first try so the cached prefix is reused; a model that
         # answers with a tool call instead of text gets one retry without tools.
         for recovery in range(MAX_RECOVERIES + 1):
-            request.messages = self.session.requests.wire(
+            request.messages = session.requests.wire(
                 [*head, ask]
             )  # the same pictures rule as every step
             try:
@@ -278,21 +275,21 @@ class Compactor:
                 break
             except ProviderError as exc:
                 if recovery == MAX_RECOVERIES or not (
-                    self.session.pictures.too_many(exc, emit)
-                    or self.session.pictures.refused(exc, emit)
-                    or self.session.pictures.unsupported(exc, emit)
+                    session.pictures.too_many(exc, emit)
+                    or session.pictures.refused(exc, emit)
+                    or session.pictures.unsupported(exc, emit)
                 ):
                     raise
         if summary is None:
             return False
         if not summary:
-            most = self.session.config.max_cost_usd
-            if most is not None and self.session.config.price and self.session.cost_usd >= most:
+            most = session.config.max_cost_usd
+            if most is not None and session.config.price and session.cost_usd >= most:
                 return False  # the first try used up the budget
             summary = await self._summary_call(replace(request, tools=[]), emit)
             if not summary:
                 return False
-        files = await asyncio.to_thread(self.session.files.changed_files)
+        files = await asyncio.to_thread(session.files.changed_files)
         task = [first_user] if first_user is not None and first_user not in tail else []
         after = self._replace_history([*task, *cut, checkpoint_message(summary, files), *tail])
         emit(
@@ -304,3 +301,50 @@ class Compactor:
             )
         )
         return True
+
+    async def compact(
+        self, emit: Callable[[ev.Event], None] | None = None, *, keep: str = ""
+    ) -> list[ev.Event]:
+        """Compact the conversation history on demand (the same steps as the automatic
+        compaction: a model-written checkpoint, old tool output cut, the head dropped).
+        ``keep``: what the user wants the checkpoint to hold in any case."""
+        session = self.session
+        events: list[ev.Event] = []
+
+        def record(event: ev.Event) -> None:
+            events.append(event)
+            if emit is not None:
+                emit(event)
+
+        if len(session.messages) < 3:
+            return events
+        session._close_dangling_calls()
+        before = session.context_tokens()
+        cached = self.cache_active()
+        if not cached:
+            before = self.prune(before, record)
+        pruned = bool(events)
+        msg_tokens = estimate_tokens(session.messages)
+        retain = min(int(self.threshold() * 0.2), max(msg_tokens // 4, 1))
+        # An explicit compaction has its own time budget after the previous turn ended.
+        previous_deadline = session.deadline
+        session.deadline = (
+            time.monotonic() + session.config.max_seconds
+            if session.config.max_seconds is not None
+            else None
+        )
+        try:
+            summarized = await self.summarize(before, record, retain_tokens=retain, keep=keep)
+            out_of_time = session.deadline is not None and time.monotonic() >= session.deadline
+            if not summarized and cached:
+                pruned = self.prune(before, record) < before
+            if not summarized and not pruned and not out_of_time:
+                await self.drop_head(before, record, retain_tokens=retain)
+        finally:
+            session.deadline = previous_deadline
+        return events
+
+    def forget_size(self) -> None:
+        """The conversation is another one now: its size is estimated until the next reply."""
+        self.input_tokens = self.cached_tokens = 0
+        self.chars_since = 0

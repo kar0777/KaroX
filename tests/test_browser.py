@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from karox6.tools import browser
+from karox6.tools import browser, browser_run
 from karox6.tools.base import ToolContext
 from karox6.tools.files import FileTracker
 from karox6.tools.jobs import JobManager
@@ -110,9 +110,9 @@ def _child_pid(tmp_path: Path) -> int:
 
 def test_a_browser_that_hangs_is_killed_with_its_children(monkeypatch, tmp_path):
     for limit in (2.0, 25.0):  # a busy computer may not start it within the first
-        monkeypatch.setattr(browser, "TIME_LIMIT_S", limit)
+        monkeypatch.setattr(browser_run, "TIME_LIMIT_S", limit)
         began = time.monotonic()
-        code, _ = asyncio.run(browser._run(_spawner(tmp_path, wait=True), tmp_path))
+        code, _ = asyncio.run(browser_run._run(_spawner(tmp_path, wait=True), tmp_path))
         assert code is None
         assert time.monotonic() - began < limit + 28
         if (tmp_path / "child.pid").exists():
@@ -125,7 +125,7 @@ def test_a_browser_that_hangs_is_killed_with_its_children(monkeypatch, tmp_path)
 
 
 def test_a_child_that_outlives_the_browser_is_killed_too(tmp_path):
-    code, _ = asyncio.run(browser._run(_spawner(tmp_path, wait=False), tmp_path))
+    code, _ = asyncio.run(browser_run._run(_spawner(tmp_path, wait=False), tmp_path))
     assert code == 0
     pid = _child_pid(tmp_path)
     deadline = time.monotonic() + 5
@@ -381,7 +381,7 @@ def test_a_page_that_never_stops_loading_ends_at_the_limit(monkeypatch, tmp_path
     found = browser.find_browser()
     if found is None:
         pytest.skip("no Chromium-family browser installed")
-    monkeypatch.setattr(browser, "TIME_LIMIT_S", 6.0)
+    monkeypatch.setattr(browser_run, "TIME_LIMIT_S", 6.0)
     (tmp_path / "busy.html").write_text("<script>while (true) {}</script>", encoding="utf-8")
     temp = _own_temp(monkeypatch, tmp_path)
     tool = browser.PageScreenshotTool(found)

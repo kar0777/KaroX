@@ -134,7 +134,5 @@ def expand_file_mentions(text: str, workspace: Path) -> MentionResult:
     if not blocks:
         return MentionResult(text=text, attached=[], warnings=warnings)
     return MentionResult(
-        text=text.rstrip() + "\n\n" + "\n\n".join(blocks),
-        attached=attached,
-        warnings=warnings,
+        text=text.rstrip() + "\n\n" + "\n\n".join(blocks), attached=attached, warnings=warnings
     )

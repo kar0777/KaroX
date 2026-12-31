@@ -3,7 +3,7 @@ import subprocess
 
 import pytest
 
-from karox6.mcp.runs import git_diff
+from karox6.mcp.run_record import git_diff
 
 
 @pytest.mark.skipif(not shutil.which("git"), reason="git unavailable")

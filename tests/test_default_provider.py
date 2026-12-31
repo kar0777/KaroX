@@ -1,4 +1,4 @@
-from karox6.cli import default_provider
+from karox6.cli_session import default_provider
 
 
 def test_claude_on_anthropic_api_uses_native_messages():

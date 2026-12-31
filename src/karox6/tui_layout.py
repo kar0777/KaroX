@@ -8,33 +8,25 @@ from typing import TYPE_CHECKING
 
 from prompt_toolkit.filters import Condition, is_searching
 from prompt_toolkit.formatted_text import StyleAndTextTuples
-from prompt_toolkit.layout import (
-    Dimension,
-    Float,
-    FloatContainer,
-    HSplit,
-    VSplit,
-    Window,
-)
+from prompt_toolkit.layout import Dimension, Float, FloatContainer, HSplit, VSplit, Window
 from prompt_toolkit.layout.containers import ConditionalContainer
 from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
 from prompt_toolkit.layout.menus import CompletionsMenu
 from prompt_toolkit.layout.processors import PasswordProcessor
 from prompt_toolkit.styles import Style
 
-from karox6.tui_text import (
+from karox6.tui_scroll import QuietScrollbar
+from karox6.tui_status import (
     StatusSnapshot,
-    _plain_text,
     box_bottom,
     box_sides,
     box_top,
-    cell_width,
-    clip_cells,
     key_hints,
     status_bar_fragments,
 )
+from karox6.tui_text import _plain_text, cell_width, clip_cells
 from karox6.tui_theme import Theme
-from karox6.tui_transcript import _QuietScrollbar, _TranscriptWindow
+from karox6.tui_transcript import TranscriptWindow
 
 if TYPE_CHECKING:
     from karox6.tui_app import FullScreenTui
@@ -112,11 +104,11 @@ def _line(text: Callable[[], StyleAndTextTuples]) -> Window:
 class ScreenLayout:
     def __init__(self, ui: FullScreenTui) -> None:
         self.ui = ui
-        self.transcript_window = _TranscriptWindow(
+        self.transcript_window = TranscriptWindow(
             content=self.ui._transcript,
             wrap_lines=False,
-            get_vertical_scroll=lambda _w: self.ui._transcript.scroll_top,
-            right_margins=[_QuietScrollbar(display_arrows=False)],
+            get_vertical_scroll=lambda _w: self.ui._transcript.scroll.top,
+            right_margins=[QuietScrollbar(display_arrows=False)],
             always_hide_cursor=True,
         )
 
@@ -145,8 +137,7 @@ class ScreenLayout:
         )
         self.secret_window = Window(
             content=BufferControl(
-                buffer=self.ui._secret_buffer,
-                input_processors=[PasswordProcessor()],
+                buffer=self.ui._secret_buffer, input_processors=[PasswordProcessor()]
             ),
             height=1,
             wrap_lines=False,
@@ -174,14 +165,15 @@ class ScreenLayout:
 
     def build(self) -> FloatContainer:
         """The windows in their places, each shown in its modes."""
-        in_input = self.ui.keys.in_mode("prompt", "running")
-        in_question = self.ui.keys.in_mode("question")
-        in_secret = self.ui.keys.in_mode("secret")
-        in_pick = self.ui.keys.in_mode("pick")
+        ui = self.ui
+        in_input = ui.keys.in_mode("prompt", "running")
+        in_question = ui.keys.in_mode("question")
+        in_secret = ui.keys.in_mode("secret")
+        in_pick = ui.keys.in_mode("pick")
         has_attach = Condition(
             lambda: (
-                self.ui._chat_app is not None
-                and bool(self.ui._chat_app.images.pending or self.ui._chat_app.images.carried)
+                ui._chat_app is not None
+                and bool(ui._chat_app.images.pending or ui._chat_app.images.carried)
             )
         )
 
@@ -194,7 +186,7 @@ class ScreenLayout:
                 ConditionalContainer(self.attach_window, filter=in_input & has_attach),
             ]
         )
-        left, right = box_sides(self.ui._glyph)
+        left, right = box_sides(ui._glyph)
         box = HSplit(
             [
                 self.box_top,
@@ -216,12 +208,12 @@ class ScreenLayout:
                 self.box_bottom,
             ]
         )
-        pick_panel = HSplit([_line(self.ui.dialogs.pick_header), self.pick_list])
+        pick_panel = HSplit([_line(ui.dialogs.pick_header), self.pick_list])
         body = HSplit(
             [
                 self.transcript_window,
                 self.activity_window,
-                ConditionalContainer(self.ui._search_toolbar, filter=is_searching),
+                ConditionalContainer(ui._search_toolbar, filter=is_searching),
                 ConditionalContainer(self.question_banner, filter=in_question),
                 ConditionalContainer(self.secret_banner, filter=in_secret),
                 ConditionalContainer(pick_panel, filter=in_pick),
@@ -240,7 +232,7 @@ class ScreenLayout:
                         max_height=8,
                         scroll_offset=1,
                         display_arrows=True,
-                        extra_filter=self.ui.keys.in_mode("prompt") & ~is_searching,
+                        extra_filter=ui.keys.in_mode("prompt") & ~is_searching,
                     ),
                 )
             ],
@@ -260,13 +252,14 @@ class ScreenLayout:
         ]
 
     def _snapshot(self) -> StatusSnapshot:
-        if self.ui._chat_app is not None:
-            return self.ui._chat_app.status_snapshot()
+        ui = self.ui
+        if ui._chat_app is not None:
+            return ui._chat_app.status.snapshot()
         return StatusSnapshot(
-            model=self.ui._fallback_model or "setup",
-            workspace_name=self.ui._workspace.name or str(self.ui._workspace),
-            branch=self.ui._fallback_branch,
-            approval_mode=self.ui._fallback_approval,
+            model=ui._fallback_model or "setup",
+            workspace_name=ui._workspace.name or str(ui._workspace),
+            branch=ui._fallback_branch,
+            approval_mode=ui._fallback_approval,
             context_window=0,
             context_pct=0,
         )
@@ -277,14 +270,15 @@ class ScreenLayout:
     def _activity_text(self) -> StyleAndTextTuples:
         """What the turn does (spinner, phase, time, how to stop it) on the left; queued
         messages and how far the view is scrolled up on the right."""
-        g = self.ui._glyph
+        ui = self.ui
+        g = ui._glyph
         dot = g["dot"]
         left: list[tuple[str, str]] = []
-        if self.ui._turn_active:
-            if self.ui._chat_app is not None:
-                phase, elapsed = self.ui._chat_app.activity()
+        if ui._turn_active:
+            if ui._chat_app is not None:
+                phase, elapsed = ui._chat_app.work.activity()
             else:
-                phase, elapsed = (self.ui._turn_status_fn() if self.ui._turn_status_fn else ""), 0.0
+                phase, elapsed = (ui._turn_status_fn() if ui._turn_status_fn else ""), 0.0
             spin = g.get("spin", "|/-\\")
             spinner = spin[int(elapsed * 10) % len(spin)]
             left = [("", " "), ("accent", spinner), ("", " ")]
@@ -292,7 +286,7 @@ class ScreenLayout:
             room = self.width() - 6 - sum(cell_width(t) for _, t in tail) - 24
             left += [("", clip_cells(_plain_text(phase), max(room, 10))), *tail]
         right: list[tuple[str, str]] = []
-        jobs = self.ui._chat_app.jobs() if self.ui._chat_app is not None else []
+        jobs = ui._chat_app.work.jobs() if ui._chat_app is not None else []
         if jobs:
             spin = g.get("spin", "|/-\\")
             what, elapsed = jobs[0]
@@ -305,24 +299,24 @@ class ScreenLayout:
                 ("", clip_cells(_plain_text(what), max(room, 12))),
                 ("muted", f"{more}  {elapsed:.0f}s"),
             ]
-            if self.ui._turn_active:
+            if ui._turn_active:
                 right += job  # beside the turn's own line
             else:
                 left = [("", " "), *job]
-        queued = sum(1 for item in self.ui._queued_inputs if isinstance(item, tuple))
-        if queued and (self.ui._turn_active or jobs):
+        queued = sum(1 for item in ui._queued_inputs if isinstance(item, tuple))
+        if queued and (ui._turn_active or jobs):
             if right:
                 right.append(("muted", dot))
             right += [("warning", f"{queued} queued"), ("muted", " (esc clears)")]
-        below = 0 if self.ui._transcript.follow else self.ui._transcript.lines_below
+        below = 0 if ui._transcript.scroll.follow else ui._transcript.scroll.below
         if below > 0:
             if right:
                 right.append(("muted", dot))
             right += [("warning", f"{g.get('up', '^')} {below} lines below"), ("muted", " (end)")]
-        if self.ui._notice is not None and time.monotonic() < self.ui._notice[1]:
+        if ui.notice.current is not None and time.monotonic() < ui.notice.current[1]:
             if right:
                 right.append(("muted", dot))
-            right.append(("success", self.ui._notice[0]))
+            right.append(("success", ui.notice.current[0]))
         if right:
             used = sum(cell_width(t) for _, t in left) + sum(cell_width(t) for _, t in right)
             left.append(("", " " * max(self.width() - used - 1, 1)))
@@ -333,9 +327,10 @@ class ScreenLayout:
         return self._roles(box_bottom(self.width(), self.ui._glyph, key_hints(self.ui._mode)))
 
     def _question_banner_text(self) -> StyleAndTextTuples:
-        dot = self.ui._glyph["dot"]
-        warn = self.ui._glyph.get("warn", "!")
-        if "run it?" in self.ui.dialogs.question_prompt.lower():
+        ui = self.ui
+        dot = ui._glyph["dot"]
+        warn = ui._glyph.get("warn", "!")
+        if "run it?" in ui.dialogs.question_prompt.lower():
             return [
                 (
                     "class:question-bar",

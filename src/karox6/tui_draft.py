@@ -15,9 +15,7 @@ from prompt_toolkit.key_binding import KeyPressEvent
 from karox6.chat_input import pasted_line_end
 from karox6.tui import ChatApp
 from karox6.tui_paste import WARN_BYTES, PasteChunks
-from karox6.tui_text import (
-    _plain_text,
-)
+from karox6.tui_text import _plain_text
 
 if TYPE_CHECKING:
     from karox6.tui_app import FullScreenTui
@@ -59,10 +57,11 @@ class Draft:
     def _queue_clipboard(self, job: Callable[[int], Coroutine[Any, Any, None]]) -> None:
         """Run ``job`` (it gets the draft it was asked for) after the clipboard reads
         asked before it: two quick Ctrl+V both land, in order."""
-        if self.ui._chat_app is None or self.ui._closed:
+        ui = self.ui
+        if ui._chat_app is None or ui._closed:
             return
         if not self.paste_tasks:
-            self._paste_slot = self.ui._input_buffer.cursor_position
+            self._paste_slot = ui._input_buffer.cursor_position
         previous = self.paste_tasks[-1] if self.paste_tasks else None
         draft = self._number
 
@@ -145,7 +144,8 @@ class Draft:
     def submit(self, event: KeyPressEvent | None) -> None:
         """Enter: a line end inside a paste, a completion, or the message itself. The
         ``event`` is None when the Enter was waiting for a clipboard read."""
-        buf = self.ui._input_buffer
+        ui = self.ui
+        buf = ui._input_buffer
         doc = buf.document
         if doc.text_before_cursor.endswith("\\") and not doc.text_after_cursor:
             buf.delete_before_cursor(1)
@@ -163,7 +163,7 @@ class Draft:
         size = len(text.encode("utf-8"))
         if size > WARN_BYTES and shown != self._large_ok:
             self._large_ok = shown
-            self.ui.write(
+            ui.write(
                 f"  ! this message is {size / (1024 * 1024):.1f} MB — "
                 "a model sees every byte. Enter again sends it.\n"
             )
@@ -175,24 +175,24 @@ class Draft:
         buf.cancel_completion()
         buf.reset()
         self.end()
-        chat = self.ui._chat_app
-        if self.ui._turn_active and chat is not None and chat.runs_now(text):
+        chat = ui._chat_app
+        if ui._turn_active and chat is not None and chat.commands.runs_now(text):
             self._run_beside_turn(chat, text.strip())
             return
         # The draft's pictures go with this line, not with whichever is read next (a
         # second Enter can come before the chat loop has taken the first line).
         images: list[Path] = []
-        if self.ui._chat_app is not None and (self.ui._read_future is not None or text.strip()):
-            images = list(self.ui._chat_app.images.pending)
-            self.ui._chat_app.images.pending.clear()
-        if self.ui._read_future is not None and not self.ui._read_future.done():
+        if ui._chat_app is not None and (ui._read_future is not None or text.strip()):
+            images = list(ui._chat_app.images.pending)
+            ui._chat_app.images.pending.clear()
+        if ui._read_future is not None and not ui._read_future.done():
             self.echo(shown)
-            if self.ui._chat_app is not None:
-                self.ui._chat_app.images.take_for_next(images)
-            self.ui._read_future.set_result(text)
+            if ui._chat_app is not None:
+                ui._chat_app.images.take_for_next(images)
+            ui._read_future.set_result(text)
         elif text.strip():
-            self.ui._queued_inputs.append((text, shown, images))
-            self.ui.invalidate()  # the status bar counts what is waiting
+            ui._queued_inputs.append((text, shown, images))
+            ui.invalidate()  # the status bar counts what is waiting
 
     def _run_beside_turn(self, chat: ChatApp, line: str) -> None:
         """Answer a command that only looks or sets something, without waiting for the
@@ -202,7 +202,7 @@ class Draft:
             held: list[str] = []
             _command_output.set(held)
             try:
-                await chat.command(line)
+                await chat.commands.run(line)
             except Exception as exc:  # said in the chat, never lost in a task
                 held.append(f"{line}: {_plain_text(str(exc))}\n")
             finally:
@@ -216,13 +216,14 @@ class Draft:
         task.add_done_callback(self.live_commands.discard)
 
     def echo(self, text: str) -> None:
+        ui = self.ui
         if not text:
             return
         lines = text.split("\n")
-        prefix = self.ui._prompt_text
-        more = self.ui._more_text
-        paint = self.ui._chat_app.paint if self.ui._chat_app is not None else None
-        if self.ui._color and paint is not None:
+        prefix = ui._prompt_text
+        more = ui._more_text
+        paint = ui._chat_app.paint if ui._chat_app is not None else None
+        if ui._color and paint is not None:
             # On a band of its own (dark and light themes): your messages are easy to find
             # among the answers and tool lines when scrolling back. "Erase to the end of
             # the line" paints the rest of the row in the band's colour.
@@ -239,6 +240,6 @@ class Draft:
         else:
             rendered = [f"{prefix}{_plain_text(lines[0])}"]
             rendered.extend(f"{more}{_plain_text(line)}" for line in lines[1:])
-        self.ui._transcript.scroll_to_bottom()
+        ui._transcript.scroll.to_bottom()
         # A blank line before and after: the agent's answer starts apart from the question.
-        self.ui.write("\n" + "\n".join(rendered) + "\n\n")
+        ui.write("\n" + "\n".join(rendered) + "\n\n")

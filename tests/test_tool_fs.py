@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from karox6.tools.fs import EditTool, ReadTool, WriteTool
+from karox6.tools.edit import EditTool
+from karox6.tools.fs import ReadTool, WriteTool
 
 
 def call(tool, ctx, **args):
@@ -270,7 +271,7 @@ def test_edit_shows_the_changed_region_with_new_line_numbers(ctx):
 
 
 def test_edit_snippet_caps_long_regions(ctx):
-    from karox6.tools.fs import SNIPPET_MAX_LINES, changed_snippet
+    from karox6.tools.edit import SNIPPET_MAX_LINES, changed_snippet
 
     after = "\n".join(f"n{i}" for i in range(100)) + "\n"
     text = changed_snippet("x\n", after)
@@ -335,9 +336,8 @@ def test_read_many_rejects_offset_and_limit(ctx):
 
 
 def test_huge_file_is_refused_with_a_hint(ctx, monkeypatch):
-    from karox6.tools import fs
 
-    monkeypatch.setattr(fs, "READ_MAX_FILE_BYTES", 10)
+    monkeypatch.setattr("karox6.tools.fs.READ_MAX_FILE_BYTES", 10)
     (ctx.workspace / "file").write_text("x" * 100)
     result = read(ctx, limit=1)
     assert result.is_error
@@ -515,7 +515,7 @@ def test_other_binary_files_with_that_mark_and_pdfs_stay_binary(ctx):
 
 
 def test_edit_refuses_a_huge_file_at_once(ctx, monkeypatch):
-    monkeypatch.setattr("karox6.tools.fs.READ_MAX_FILE_BYTES", 10)
+    monkeypatch.setattr("karox6.tools.edit.READ_MAX_FILE_BYTES", 10)
     (ctx.workspace / "file").write_text("x" * 20)
     assert "too large" in edit(ctx, "x", "y").content
 
@@ -679,7 +679,7 @@ def test_a_full_disk_does_not_empty_the_file(tmp_path, monkeypatch):
 
 
 def test_lines_of_many_matches_are_counted_in_one_pass():
-    from karox6.tools.fs import _match_lines
+    from karox6.tools.edit_match import _match_lines
 
     assert _match_lines("0\n00\n\n0", "0") == [1, 2, 2, 4]
     began = time.monotonic()

@@ -59,7 +59,7 @@ def test_git_probes_work_while_a_thread_reads_stdin(tmp_path: Path) -> None:
         import os, sys, threading, time
         from pathlib import Path
         from karox6.core.prompt import git_summary
-        from karox6.mcp.runs import git_diff
+        from karox6.mcp.run_record import git_diff
         threading.Thread(target=sys.stdin.buffer.readline, daemon=True).start()
         time.sleep(0.3)
         repo = Path(sys.argv[1])

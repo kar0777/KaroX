@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+from karox6 import cli_args, cli_mcp
 from karox6.cli import main
 from karox6.mcp.tunnel import TIMED_OUT, TunnelError, free_port, open_tailscale
 
@@ -390,7 +391,7 @@ def test_stop_waits_for_a_keep_in_flight() -> None:
 
 
 def test_the_keeper_prints_each_problem_once(capsys: pytest.CaptureFixture[str]) -> None:
-    from karox6.cli import _keep_tunnel
+    from karox6.cli_mcp import _keep_tunnel
 
     class Done(Exception):
         pass
@@ -411,7 +412,6 @@ def test_the_keeper_prints_each_problem_once(capsys: pytest.CaptureFixture[str])
 def test_the_server_checks_its_tunnel_in_the_background(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from karox6 import cli
     from karox6.mcp.tunnel import Tunnel
 
     events: list[str] = []
@@ -429,20 +429,20 @@ def test_the_server_checks_its_tunnel_in_the_background(
     async def fake_open(port: int, host: str, *, public: bool) -> Tunnel:
         return tunnel
 
-    real_keep = cli._keep_tunnel
-    monkeypatch.setattr(cli, "_open_tunnel", fake_open)
-    monkeypatch.setattr(cli, "_keep_tunnel", lambda t: real_keep(t, interval=0.01))
+    real_keep = cli_mcp._keep_tunnel
+    monkeypatch.setattr(cli_mcp, "_open_tunnel", fake_open)
+    monkeypatch.setattr(cli_mcp, "_keep_tunnel", lambda t: real_keep(t, interval=0.01))
     # The server drops both from the environment; monkeypatch puts them back afterwards.
     monkeypatch.delenv("KAROX_MCP_TOKEN", raising=False)
     monkeypatch.delenv("KAROX_API_KEY", raising=False)
     flags = ["--direct", "--http", "127.0.0.1:0", "--tunnel", "tailscale", "--no-mcp"]
-    args = cli._parser().parse_args(
+    args = cli_args._parser().parse_args(
         ["mcp", *flags, "--home", str(tmp_path / "home"), "--root", str(tmp_path)]
     )
 
     async def scenario() -> None:
         loops.append(asyncio.get_running_loop())
-        server = asyncio.ensure_future(cli._mcp_async(args))
+        server = asyncio.ensure_future(cli_mcp._mcp_async(args))
         await asyncio.wait_for(checked.wait(), 30)
         server.cancel()
         await asyncio.wait([server])

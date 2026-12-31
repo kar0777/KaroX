@@ -25,21 +25,15 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, TextIO
 
-from karox6.tui_text import (
-    _ANSI,
-    Fragments,
-    Palette,
+from karox6.tui_status import (
     StatusSnapshot,
-    _git_branch,
-    _glyphs,
-    banner_text,
     box_bottom,
     box_sides,
     box_top,
     key_hints,
-    narrow,
     status_bar_fragments,
 )
+from karox6.tui_text import _ANSI, Fragments, Palette, _git_branch, _glyphs, banner_text, narrow
 from karox6.tui_theme import Theme
 
 ENTER_ALTERNATE = "\x1b[?1049h"

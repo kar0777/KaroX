@@ -8,7 +8,8 @@ from pathlib import Path
 import pytest
 from tests.finalcheck_kit import FIXED, NEW, PY, TESTS, fix
 
-from karox6.tools.broadrun import BroadRuns, cut, parse
+from karox6.tools.broad_parse import cut, parse
+from karox6.tools.broadrun import BroadRuns
 from karox6.tools.finalcheck import FinalCheckTool
 from karox6.tools.shell import ShellTool
 

@@ -39,10 +39,7 @@ def test_windows_command_waits_for_karox(monkeypatch):
 
 def test_posix_command(monkeypatch):
     monkeypatch.setattr(uninstall.sys, "platform", "linux")
-    assert uninstall.command(Path("u.sh"), yes=False, keep_data=False, wait_pid=1) == [
-        "sh",
-        "u.sh",
-    ]
+    assert uninstall.command(Path("u.sh"), yes=False, keep_data=False, wait_pid=1) == ["sh", "u.sh"]
 
 
 def test_cli_hands_over_to_the_script(monkeypatch, capsys):
@@ -81,10 +78,7 @@ def test_powershell_scripts_parse_and_are_ascii(name):
         f"'{path}', [ref]$null, [ref]$e) | Out-Null; $e.Count"
     )
     done = subprocess.run(
-        ["powershell", "-NoProfile", "-Command", check],
-        capture_output=True,
-        text=True,
-        check=False,
+        ["powershell", "-NoProfile", "-Command", check], capture_output=True, text=True, check=False
     )
     assert done.stdout.strip() == "0", done.stdout + done.stderr
 
@@ -167,11 +161,7 @@ def test_the_shell_script_never_deletes_the_home_folder(tmp_path):
             "KAROX_UNINSTALL_YES": "1",
         }
         done = subprocess.run(
-            ["sh", str(ROOT / "uninstall.sh")],
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
+            ["sh", str(ROOT / "uninstall.sh")], env=env, capture_output=True, text=True, check=False
         )
         assert "that folder stays" in done.stdout
         assert (home / ".local" / "bin").is_dir()
