@@ -194,7 +194,7 @@ class ChatApp:
         if before is not None:  # /new, /resume, /fork: a server started before goes on
             fresh.jobs = before.jobs
             if before.later is not None:
-                before.later.stop()
+                self.checks.stop(before.later)
         return fresh
 
     async def run(self, *, banner: bool = True) -> int:

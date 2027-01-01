@@ -18,12 +18,16 @@ import time
 import webbrowser
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
 
 from karox6.lifetime import bind_to_karox, join_karox_job
 from karox6.mcp.tunnel import Runner, find_tailscale, json_object, run_cli
 
 LOGIN_URL = re.compile(r"https://login\.tailscale\.com/\S+")
 DNS_PAGE = "https://login.tailscale.com/admin/dns"
+MACHINES_PAGE = "https://login.tailscale.com/admin/machines"
+EXPIRES_SOON_DAYS = 14
 DOWNLOAD = "https://tailscale.com/download"
 INSTALL_TIMEOUT_S = 900.0
 SIGN_IN_TIMEOUT_S = 300.0
@@ -35,6 +39,15 @@ Write = Callable[[str], None]
 class State:
     kind: str  # "missing" | "stopped" | "signed_out" | "no_dns" | "ready"
     exe: str | None = None
+    days_left: int | None = None  # until the sign-in ends; None: it does not, or unknown
+
+
+def _days_left(me: dict[str, Any]) -> int | None:
+    try:
+        ends = datetime.fromisoformat(str(me.get("KeyExpiry")))
+        return (ends - datetime.now(UTC)).days
+    except (ValueError, TypeError):
+        return None
 
 
 def state(run: Runner = run_cli, exe: str | None = None) -> State:
@@ -54,7 +67,7 @@ def state(run: Runner = run_cli, exe: str | None = None) -> State:
     me = status.get("Self")
     if not (isinstance(me, dict) and str(me.get("DNSName") or "").rstrip(".")):
         return State("no_dns", exe)
-    return State("ready", exe)
+    return State("ready", exe, _days_left(me))
 
 
 @dataclass(frozen=True)
@@ -117,6 +130,7 @@ def sign_in(
     platform: str = sys.platform,
     open_url: Callable[[str], object] = webbrowser.open,
     check: Callable[[], State] = state,
+    run: Runner = run_cli,
     timeout: float = SIGN_IN_TIMEOUT_S,
 ) -> State:
     """Connect and sign in: `tailscale up` prints a login link, which opens in the browser;
@@ -141,6 +155,11 @@ def sign_in(
 
         def connect() -> None:
             if _stream([exe, "up"], seen, timeout) != 0:
+                # `up` refuses to run without repeating every setting the user changed; what
+                # the app's own "Log in" does leaves the settings alone.
+                if "non-default" in " ".join(said) and (link := _login_link(exe, run)):
+                    seen(link)
+                    return
                 failed.set()
                 for line in said[-5:]:
                     out(line)
@@ -154,6 +173,17 @@ def sign_in(
         if over:
             break
     return current
+
+
+def _login_link(exe: str, run: Runner, wait_s: float = 20.0) -> str | None:
+    run([exe, "debug", "localapi", "POST", "/localapi/v0/login-interactive"], 20)
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        status = json_object(run([exe, "status", "--json"], 20)[1]) or {}
+        if link := LOGIN_URL.search(str(status.get("AuthURL"))):
+            return link.group(0)
+        time.sleep(1)
+    return None
 
 
 def _stream(argv: list[str], out: Write, timeout: float) -> int:

@@ -48,21 +48,11 @@ class ChatBridge:
             chat.write(f"bridge stopped ({route})\n")
             return
         if arg in ("url", "log"):
-            if not b.running():
-                chat.write("the bridge is not running: /bridge starts it\n")
-            elif arg == "url":
-                chat.write(
-                    "Secret link for clients set to 'No authentication' (anyone with it can "
-                    "use KaroX here):\n  " + chat.paint("cyan", b.url or "") + "\n"
-                )
-            else:
-                notes = b.activity()
-                chat.write(
-                    "\n".join(f"  {n}" for n in notes) + "\n" if notes else "  no requests yet\n"
-                )
+            self._show(arg)
             return
         if b.running() and b.url:
-            self._card()
+            if await self.ready():  # Tailscale may have signed out since: nobody gets in then
+                self._card()
             return
         if arg not in ("", "direct", "agent"):
             chat.write("usage: /bridge [agent] | /bridge url | /bridge log | /bridge stop\n")
@@ -97,8 +87,25 @@ class ChatBridge:
 
         chat.work.background("starting the bridge (Tailscale Funnel)", wait)
 
+    def _show(self, what: str) -> None:
+        """``/bridge url`` and ``/bridge log``."""
+        chat, b = self.chat, self.process
+        if not b.running():
+            chat.write("the bridge is not running: /bridge starts it\n")
+        elif what == "url":
+            chat.write(
+                "Secret link for clients set to 'No authentication' (anyone with it can "
+                "use KaroX here):\n  " + chat.paint("cyan", b.url or "") + "\n"
+            )
+        else:
+            notes = b.activity()
+            chat.write(
+                "\n".join(f"  {n}" for n in notes) + "\n" if notes else "  no requests yet\n"
+            )
+
     async def ready(self) -> bool:
-        """Before the first /bridge: install Tailscale and sign in, with the user's yes."""
+        """Before the bridge is shown or started: install Tailscale and sign in, with the
+        user's yes."""
         chat = self.chat
         from karox6.mcp import tailscale_setup as ts
 
@@ -167,6 +174,13 @@ class ChatBridge:
                 " HTTPS Certificates, then /bridge\n"
             )
             return False
+        left = current.days_left
+        if left is not None and left < ts.EXPIRES_SOON_DAYS:
+            chat.write(
+                chat.paint("yellow", f"Tailscale signs this computer out in {left} days;")
+                + " nobody reaches the bridge then. To prevent it: "
+                + f"{chat.paint('cyan', ts.MACHINES_PAGE)} > this computer > Disable key expiry\n"
+            )
         return current.kind == "ready"
 
     def _card(self) -> None:

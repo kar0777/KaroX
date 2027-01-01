@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-6.0.0b14_beta-e0a23f" alt="Версия 6.0.0b14 beta"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-6.0.0b15_beta-e0a23f" alt="Версия 6.0.0b15 beta"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4bdc9c" alt="Лицензия: MIT"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-%3E%3D3.12-6f8a80" alt="Python 3.12 или новее"></a>
   <a href="#supported-by"><img src="https://img.shields.io/badge/поддержали-33_команды-7C3AED" alt="33 поддержавшие команды"></a>
@@ -178,7 +178,7 @@ karox mcp        # KaroX как MCP-сервер по stdio
 
 ## <img src="docs/assets/icons/flask.svg" width="24" height="24" alt=""> Бета
 
-KaroX 6.0.0b14 — бета. Самая зрелая часть — агент в терминале; мост и интерфейс чата ещё растут. Команда — `karox`, пакет Python — `karox6`.
+KaroX 6.0.0b15 — бета. Самая зрелая часть — агент в терминале; мост и интерфейс чата ещё растут. Команда — `karox`, пакет Python — `karox6`.
 
 Нашли ошибку или есть идея? [Откройте issue](https://github.com/kar0777/KaroX/issues). Pull request'ы приветствуются; CI проверяет стиль, типы, тесты и скорость на всех трёх системах.
 

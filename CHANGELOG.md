@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [6.0.0b15] - 2027-01-01
+
+### Fixed
+
+- `/bridge` said "online" also when Tailscale had signed this computer out, which it does by itself after some months, and nobody reached the bridge any more. It now offers to sign in again, the address stays the same, and two weeks before the end it says how to prevent it.
+- The sign-in from `/bridge` failed for users who had changed a Tailscale setting before.
+- The final check that goes on beside the chat could lose a failure: when it came during your next turn and that turn edited a file, nobody heard of it. Now the check is run again on the code as it is after the turn.
+- The same check: `/undo` of a question no longer ends it, `/undo` of the repair keeps the failure, a check that is stopped says so, and a change you took back by hand no longer starts a repair.
+- The same check: the answer is not given early when KaroX could not tell later whether the code is still the same, and the early answer keeps the warnings about test files that do not exist.
+
 ## [6.0.0b14] - 2027-01-01
 
 ### Changed

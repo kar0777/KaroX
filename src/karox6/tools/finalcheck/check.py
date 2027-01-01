@@ -30,6 +30,8 @@ class Check:
     original: OriginalCode = field(init=False)
     base: Baseline | None = field(init=False)
     absent: set[str] = field(default_factory=set)  # targets that name no test
+    gone: bool = False  # the new tests, or all of the related ones, do not exist
+    compared: bool = False  # the run of all tests is over, some of them may be repeated
     changed: set[str] = field(default_factory=set)  # new tests the change added or edited
     new: list[str] = field(default_factory=list)
     before: Outcome | None = None  # the new tests on the original code
@@ -52,15 +54,17 @@ class Check:
         return self.report.result(ctx, self.started)
 
     async def so_far(self) -> ToolResult | None:
-        """Before the end: what there is to tell when all of it is good, else None."""
+        """Before the end: what there is to tell when all of it is good, else None. Without a
+        snapshot nobody could tell later whether the code is still the same."""
         run = await asyncio.to_thread(self.runner.so_far)
         mine = self._cases_of(run, self.new)
         others = [i for i in run.cases if i not in mine]
-        if self.report.failed or run.bad or not others or next(reversed(run.cases)) in mine:
+        over = self.base is None or self.compared or self.report.failed or run.bad
+        if over or not others or next(reversed(run.cases)) in mine:
             return None
         if any(not self._cases_of(run, [t]) for t in self.new):
             return None
-        early, self.report = self.report, Report()
+        early, self.report = self.report, Report(lines=list(self.report.lines))
         if mine:
             self._new_now({i: run.cases[i] for i in mine}, "", self.before, False)
         early, self.report = self.report, early
@@ -77,11 +81,12 @@ class Check:
         if gone:
             self.report.say(f"No such file, left out of {what}: {', '.join(gone)}")
             if what == "new_tests" or len(gone) == len(targets):
-                self.report.failed = True
+                self.gone = self.report.failed = True
         return [t for t in targets if t not in gone]
 
     async def _verify(self, new: list[str], related: list[str]) -> None:
         before, rest = await self._first_runs(new, related)
+        self.compared = True
         lost = self._missing_results(new, related, rest)
         extra = None
         if lost and (related or rest.cases) and rest.code in (None, 0, 1, 5):
@@ -105,7 +110,7 @@ class Check:
         """Mark absent targets as failures and return new tests still worth running."""
         absent = [t for t in (*new, *related) if self.runner.node(t) in self.absent]
         if any(t in absent for t in new) or (related and all(t in absent for t in related)):
-            self.report.failed = True
+            self.gone = self.report.failed = True
         return [t for t in new if t not in absent and not self._cases_of(rest, [t])]
 
     # -- the runs ------------------------------------------------------------------------
