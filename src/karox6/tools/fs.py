@@ -269,14 +269,9 @@ class WriteTool:
         if existed:
             stale = ctx.files.check_fresh(path)
             if stale:
-                short, held = await asyncio.to_thread(_held, path, ctx)
-                if not short:
-                    if held:
-                        stale = (
-                            f"{stale.rsplit('. ', 1)[0]}. Retry if nothing here gets lost:\n{held}"
-                        )
-                    return ToolResult(f"Error: {stale}", is_error=True)
-                note = f" You had not seen what it held; put back what is still needed:\n{held}"
+                stale, note = await asyncio.to_thread(_unread, path, ctx, stale)
+            if stale:
+                return ToolResult(f"Error: {stale}", is_error=True)
             try:
                 old = path.read_bytes()
             except OSError as exc:
@@ -294,16 +289,23 @@ class WriteTool:
         )
 
 
-def _held(path: Path, ctx: ToolContext) -> tuple[bool, str]:
-    """Whether a file the model has not read may be replaced, and what is in it ("" when it is
-    long or git does not have it as it is). A refusal costs a small model two or three steps,
-    most often for an empty stub."""
-    size = path.stat().st_size
-    if size > HELD_BYTES or not ctx.files.in_git(path):
-        return False, ""
-    result, _used = _read_file(str(path), ctx, 1, READ_LIMIT)
-    known = not (result.is_error or result.images)
-    return known and size <= STUB_BYTES, result.content if known else ""
+def _unread(path: Path, ctx: ToolContext, stale: str) -> tuple[str, str]:
+    """Why a file the model has not read is not replaced, or what to say after it was. A refusal
+    costs a small model two or three steps, most often for an empty stub: one that git has as
+    it is now is replaced at once, and a longer one comes with the refusal."""
+    data = path.read_bytes() if path.stat().st_size <= HELD_BYTES else b"\0"
+    if is_binary(data) or not ctx.files.in_git(path):
+        return stale, ""
+    if len(data) > STUB_BYTES:
+        result, _used = _read_file(str(path), ctx, 1, READ_LIMIT)
+        why = stale.rsplit(". ", 1)[0]
+        return f"{why}. Retry if nothing here gets lost:\n{result.content}", ""
+    # As a removal: shown like a file, a small model took it for what is there now.
+    gone = [f"- {line}" for line in _text_lines(data, utf16(data))[0]]
+    if not gone:
+        return "", ""
+    note = f" Your text replaced these {len(gone)} lines, which you had not read:\n"
+    return "", note + "\n".join(gone)
 
 
 def _as_before(content: str, old: bytes) -> bytes:

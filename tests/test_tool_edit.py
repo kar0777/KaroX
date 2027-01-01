@@ -262,9 +262,9 @@ def test_write_replaces_an_unread_stub_that_git_has_and_shows_a_longer_file(ctx)
 
     done = write("stub.py")
     assert not done.is_error
-    assert "1: def to_rna(strand):" in done.content  # the model can put it back
+    assert done.content.endswith("had not read:\n- def to_rna(strand):\n-     pass")
     assert (ws / "stub.py").read_text() == "new\n"
-    assert "1: def" not in write("stub.py").content  # its own text now
+    assert "def" not in write("stub.py").content  # its own text now
     refused = write("long.py")
     assert refused.is_error
     assert "100: line_99 = 99" in refused.content
