@@ -42,6 +42,19 @@ def test_a_regression_is_told_from_an_old_failure(ctx, repo):
     assert "Output of the tests on your change" in text
 
 
+def test_caches_of_the_test_run_are_no_changed_files(ctx, repo):
+    """A model spent a step on deleting the __pycache__ that the check itself had made."""
+    (repo / ".gitignore").unlink()
+    fix(repo)
+    (repo / "notes.txt").write_text("x")
+    (repo / "__pycache__").mkdir(exist_ok=True)
+    (repo / "__pycache__" / "lib.cpython-312.pyc").write_bytes(b"x")
+    listed = check(ctx, new_tests=["tests/test_lib.py::test_sub"]).content.partition("Changed")[2]
+    assert "?? notes.txt" in listed
+    assert " M lib.py" in listed
+    assert "__pycache__" not in listed
+
+
 def test_only_weak_new_tests(ctx, repo):
     fix(repo, tests=TESTS + "\n\ndef test_weak():\n    assert add(2, 2) == 4\n")
     out = check(ctx, new_tests=["tests/test_lib.py::test_weak"])

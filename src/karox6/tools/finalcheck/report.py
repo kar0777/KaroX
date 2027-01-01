@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from karox6.context.spill import limit_output
 from karox6.tools.base import ToolContext, ToolResult
 from karox6.tools.baseline import git
+from karox6.tools.files import is_generated
 from karox6.tools.finalcheck.outcome import Outcome
 
 TAIL_CHARS = 6000
@@ -64,6 +65,8 @@ class Report:
         if done is None or done.returncode != 0:
             return
         rows = done.stdout.decode("utf-8", "replace").rstrip().splitlines()
+        # What the test run itself left there; models spent a step on deleting it.
+        rows = [row for row in rows if not (row.startswith("?? ") and is_generated(row[3:]))]
         more = f"\n(+{len(rows) - 40} more)" if len(rows) > 40 else ""
         self.say("Changed files (git status --short):\n" + "\n".join(rows[:40]) + more)
 

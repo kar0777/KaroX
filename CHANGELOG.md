@@ -12,6 +12,7 @@
 - `write` on a file the model has not read: a short one that git has as it is now is replaced at once, and the lines it held are shown; a longer one comes with the refusal. Before, every refusal cost a small model two or three steps, most often for an empty stub.
 - `read` with a mistyped path: when the project has one file of that name, KaroX shows it and says so; with a few, it names them.
 - The package can also be started as `karox6`.
+- `final_check` no longer lists `__pycache__` and other caches as changed files: the test run makes them itself, and a model spent a step on deleting them.
 
 ### Fixed
 
