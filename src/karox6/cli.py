@@ -123,6 +123,11 @@ def _local(argv: list[str], settings: dict[str, Any]) -> tuple[list[str], dict[s
     rest = argv[1:]
     wanted = rest.pop(0) if rest and rest[0] not in ("run", "chat") and rest[0][:1] != "-" else None
 
+    if wanted is None:  # named the way the other commands take it
+        named = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+        named.add_argument("-m", "--model")
+        wanted = named.parse_known_args(rest)[0].model
+
     def write(text: str) -> None:
         sys.stderr.write(text)
         sys.stderr.flush()

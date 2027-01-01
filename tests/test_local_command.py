@@ -149,7 +149,8 @@ def test_the_command_starts_the_usual_ones_with_that_model(monkeypatch, tmp_path
     (tmp_path / "home").mkdir()
     monkeypatch.setenv("KAROX_HOME", str(tmp_path / "home"))
     chosen = (LocalServer("Ollama", OLLAMA, ("m:4b",)), "m:4b")
-    monkeypatch.setattr(local_models, "choose", lambda *a: chosen)
+    wanted = []
+    monkeypatch.setattr(local_models, "choose", lambda name, *a: wanted.append(name) or chosen)
     seen = []
     monkeypatch.setattr(cli, "_run", lambda args, parser: seen.append(args) or 0)
     monkeypatch.setattr(cli, "chat", lambda args, parser: seen.append(args) or 0)
@@ -159,6 +160,8 @@ def test_the_command_starts_the_usual_ones_with_that_model(monkeypatch, tmp_path
     assert "ollama" in saved_providers()
     assert cli.main(["local", "m:4b", "--max-steps", "3"]) == 0
     assert (seen[1].command, seen[1].max_steps) == ("chat", 3)
+    assert cli.main(["local", "run", "-m", "m:4b", "fix it"]) == 0
+    assert wanted == [None, "m:4b", "m:4b"]
 
 
 def test_the_key_of_the_usual_provider_does_not_go_to_the_local_server(monkeypatch, tmp_path):
