@@ -118,6 +118,18 @@ The same `qwen3.5:4b` from the same Ollama, no graphics card (4 virtual processo
 
 **In what they solve, the agents are level:** every difference here is within chance (p = 0.25 to 1.0). pi and Aider are faster in the typical trial. KaroX needs by far the least memory. The exercises are small and probably known to the model; with a graphics card the times are quite different.
 
+### Ollama as it is installed
+
+The same agents and the first ten of these exercises, with no setting changed ([plan and result](https://github.com/kar0777/karox-hard12-bench/blob/devin/bench/data/prereg/local2.md)). Ollama then gives the model a window of 4,096 tokens on computers with less than 24 GB of graphics memory. Agents other than KaroX and Aider were started with Ollama's own `ollama launch`.
+
+| agent | solved of 10 | window it worked with |
+|---|---:|---:|
+| KaroX 6.0.0b13.dev9 | 10 | 32,768 |
+| Aider | 6 | 8,634 to 12,839 |
+| Claude Code, Codex, OpenCode, pi, Qwen Code | 0 each | 4,096 |
+
+Four of the five send a first request that is longer than the window, and Ollama refuses it. pi's fits, but it then asks for an answer of one token and ends. KaroX asks Ollama for the window itself. **This is no comparison on equal terms:** after `OLLAMA_CONTEXT_LENGTH=65536` the agents are level, as the table above shows. KaroX's repairs between the two runs used logs of these exercises.
+
 The tokens of the first request (README) were counted with `o200k_base` on what each agent really sent for the same one-line task: instructions and tool definitions together ([script](https://github.com/kar0777/karox-hard12-bench/blob/devin/bench/local/first/first.sh)).
 
 ## Blind review of solved patches
