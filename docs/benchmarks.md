@@ -100,6 +100,26 @@ Caveats: one model, one attempt per task, Python only. The two CLIs ran on diffe
 | KaroX 6 | 9 | 308 min | 766 | 56M |
 | OpenCode | 7 | 329 min | 878 | 62M |
 
+## A small model on an ordinary computer, seven agents
+
+Run of 2027-01-01, [plan written before the run, results and raw rules](https://github.com/kar0777/karox-hard12-bench/blob/devin/bench/data/prereg/local1.md).
+
+The same `qwen3.5:4b` from the same Ollama, no graphics card (4 virtual processors, 16 GB), 20 exercises of Exercism's Python track drawn at random, one attempt each, limit 30 minutes, the model unloaded before every trial. Ollama's window was set to 65,536 for everybody, as its documentation asks for coding agents.
+
+| agent | solved | median time | mean time (limit counted as 1,800 s) | own memory, peak |
+|---|---:|---:|---:|---:|
+| KaroX 6.0.0b13.dev1 | 17 of 20 | 514 s | 784 s | 35 MB |
+| Codex 0.180.0 | 16 | 453 s | 774 s | 202 MB |
+| OpenCode 1.19.6 | 16 | 553 s | 779 s | 1,308 MB |
+| Claude Code 2.1.358 | 16 | 917 s | 1,094 s | 212 MB |
+| pi 1.12.0 | 15 | 283 s | 794 s | 243 MB |
+| Qwen Code 0.35.1 | 15 | 747 s | 970 s | 1,104 MB |
+| Aider 0.86.2 | 14 | 333 s | 585 s | 288 MB |
+
+**In what they solve, the agents are level:** every difference here is within chance (p = 0.25 to 1.0). pi and Aider are faster in the typical trial. KaroX needs by far the least memory. The exercises are small and probably known to the model; with a graphics card the times are quite different.
+
+The tokens of the first request (README) were counted with `o200k_base` on what each agent really sent for the same one-line task: instructions and tool definitions together ([script](https://github.com/kar0777/karox-hard12-bench/blob/devin/bench/local/first/first.sh)).
+
 ## Blind review of solved patches
 
 These are patches from the GLM-5.3-Flash run above, so the same correction applies to the Claude Code row: its model had lost its reasoning.

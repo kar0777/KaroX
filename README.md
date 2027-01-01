@@ -103,6 +103,7 @@ Small models drown in what coding agents tell them before your task even begins.
 
 - **It remembers the task.** Ollama gives a model 4,096 tokens on most computers and silently drops the beginning. KaroX asks for the window an agent needs and that your graphics card can hold.
 - **It does not make you wait.** The model loads and reads the instructions while you type. On four processor cores without a graphics card the first answer came after 8 seconds instead of 39.
+- **It leaves the memory to the model.** KaroX itself took 35 MB, six other agents 200 to 1,300. In what they solved with a 4B model the seven came out level, and pi was faster ([numbers](docs/benchmarks.md#a-small-model-on-an-ordinary-computer-seven-agents)).
 
 Details: [guide](docs/guide.md#a-model-on-this-computer).
 
