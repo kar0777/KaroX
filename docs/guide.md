@@ -136,9 +136,11 @@ and for less when the memory holds no more. A larger `num_ctx` of your own model
 KaroX's instructions, and later the conversation so far, while you type. MCP servers start at
 once then as well, not with the first message.
 
-The other servers set the window when they start. KaroX reads it and says what to change when
-it is too small to work in; 32,768 is a good size (LM Studio: *Context Length* of the loaded
-model; llama.cpp: `-c 32768`; vLLM: `--max-model-len`).
+LM Studio is asked for the same window when the model is not loaded yet; on its own it gave
+qwen3.5:4b 8,192. A model you have loaded yourself keeps your *Context Length*.
+
+llama.cpp and vLLM set the window when they start (`-c 32768`, `--max-model-len 32768`).
+KaroX reads it, and says so when it is too small to work in.
 
 A model of 4 to 9 billion parameters does small, clear tasks: one bug, one function, one
 file. Name the file and the test, and check the result.

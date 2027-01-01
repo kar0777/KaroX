@@ -10,7 +10,7 @@ import json
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from karox6.providers import ollama
+from karox6.providers import lm_studio, ollama
 from karox6.providers.base import (
     DeltaCallback,
     ModelRequest,
@@ -28,7 +28,6 @@ if TYPE_CHECKING:
     import httpx
 
 ASK_TIMEOUT_S = 5.0
-NOT_LOADED = 0  # LM Studio loads a model with the first request
 TIGHT = 12_000  # below this a file or two fill the window
 
 
@@ -105,9 +104,13 @@ class LocalProvider(OpenAIChatProvider):
         if is_ollama:
             self._ollama = await ollama.prepare(self._http(), root, model, self.wanted)
             self.window = self._ollama.window
+        elif entry := await self._in_lm_studio(root, model):
+            self.window = _size(entry.get("loaded_context_length")) or await lm_studio.load(
+                self._http(), root, entry, self.wanted
+            )
+            sure = False  # it puts a model away after a while and loads it with its own window
         else:
-            window = await self._window(root, model)
-            self.window, sure = window or None, sure and window != NOT_LOADED
+            self.window = await self._window(root, model)
         self._advise(model)
         return sure
 
@@ -121,10 +124,11 @@ class LocalProvider(OpenAIChatProvider):
                 "Studio, -c 32768 in llama.cpp."
             )
 
+    async def _in_lm_studio(self, root: str, model: str) -> dict[str, Any] | None:
+        rows = _rows((await self._get(root + "/api/v0/models")).get("data"))
+        return next((entry for entry in rows if entry.get("id") == model), None)
+
     async def _window(self, root: str, model: str) -> int | None:
-        for entry in _rows((await self._get(root + "/api/v0/models")).get("data")):  # LM Studio
-            if entry.get("id") == model:
-                return _size(entry.get("loaded_context_length")) or NOT_LOADED
         props = (await self._get(root + "/props")).get("default_generation_settings")  # llama.cpp
         if isinstance(props, dict) and _size(props.get("n_ctx")):
             return _size(props["n_ctx"])

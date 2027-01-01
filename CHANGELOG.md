@@ -16,7 +16,8 @@
 ### Fixed
 
 - Ollama gives a model a window of 4,096 tokens on most computers and cuts off the beginning of a longer conversation without a word, so an agent forgets its task after a few steps. KaroX now asks for 32,768 (less when that does not fit the memory or brings the whole model onto the graphics card, more when your model is set up for more or you say so with `--context-window`).
-- The window of LM Studio, llama.cpp and vLLM is read from the server; before, KaroX took 400,000 tokens for granted. When it is too small to work in, KaroX says what to change.
+- LM Studio gave a model 8,192 tokens, so a small task already had its conversation shortened. KaroX has a model that is not loaded yet loaded with 32,768, or less when the memory holds no more.
+- The window of a loaded model in LM Studio, of llama.cpp and of vLLM is read from the server; before, KaroX took 400,000 tokens for granted. When it is too small to work in, KaroX says what to change.
 - A model that only passes through Ollama to its cloud (`:cloud`) is neither loaded nor read ahead: every request there counts.
 - A small window is used better: the conversation is shortened later, and reading a file or a long test output brings less at once (the whole output is in a file, as before).
 - A model server on this computer is reached directly, also when a proxy or VPN is set for the rest.
