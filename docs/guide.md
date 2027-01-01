@@ -128,8 +128,8 @@ start of `karox` lists what it finds at the top as well.
 
 **The window.** On most computers Ollama gives a model 4,096 tokens and silently cuts off
 the beginning of a longer conversation: the agent forgets its task after a few steps.
-KaroX asks for 32,768, or for 16,384 or 8,192 when that would push the model off the graphics
-card or does not fit the memory. A larger `num_ctx` of your own model is kept, and
+KaroX asks for 32,768, for 16,384 when only then the whole model fits on the graphics card,
+and for less when the memory holds no more. A larger `num_ctx` of your own model is kept, and
 `--context-window 65536` asks for more. Nothing has to be set up in Ollama.
 
 **No waiting while you type.** A model on this computer is loaded when the chat opens and reads

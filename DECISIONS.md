@@ -114,7 +114,7 @@ are marked **[user]** and are not revisited without asking the user.
 - **D-033** [agent, 2027-01-01, on the user's order to take the project to a new level] KaroX is to be the agent that works best with a model on one's own computer. Why: a small
   first request (2,892 tokens against 7,149 to 12,069 of OpenCode, Qwen Code, Codex and Claude Code; pi 1,314) and little memory count most there, and nobody else took care of the window.
   * Ollama is spoken to in its own protocol (`providers/ollama.py`): `/v1` puts the window back to the default (4,096 below 24 GB of graphics memory) with every request, and ignores `num_ctx`.
-    32,768 is asked for, less when `/api/ps` shows that part of the model left the card.
+    32,768 is asked for, less only when `/api/ps` shows that this brings the whole model onto the card.
   * Read-ahead (`chat_ahead.py`), only for local servers, where it costs nothing. Hybrid models (Qwen 3.5) keep their state at two points, 4 and 1,028 tokens before the end of a prompt. So
     the first request ends without a user message, later ones with a filler of 1,000 tokens. A "." as the message lost a third of the cache.
   * The benchmark against six other agents is preregistered in the bench repository (`data/prereg/local1.md`, `local2.md`).
