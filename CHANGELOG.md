@@ -7,6 +7,12 @@
 - `karox local`: work with a model on this computer, without a key or an account. It finds a running Ollama, LM Studio, llama.cpp or vLLM; with Ollama and no model yet it offers to download one that fits this computer's memory. `karox local run "TASK"` does one task. The first start of `karox` lists the servers it finds at the top.
 - A model on this computer gets ready while you type: KaroX has it loaded and lets it read the instructions, later the conversation so far. On four processor cores without a graphics card (qwen3.5:4b) the first short answer was complete after 7.8 s instead of 38.5 s, and the answer to a second message began after 0.4 s instead of 7.4 s.
 
+### Changed
+
+- `write` on a file the model has not read: a short one that git has as it is now is replaced at once, and the lines it held are shown; a longer one comes with the refusal. Before, every refusal cost a small model two or three steps, most often for an empty stub.
+- `read` with a mistyped path: when the project has one file of that name, KaroX shows it and says so; with a few, it names them.
+- The package can also be started as `karox6`.
+
 ### Fixed
 
 - Ollama gives a model a window of 4,096 tokens on most computers and cuts off the beginning of a longer conversation without a word, so an agent forgets its task after a few steps. KaroX now asks for 32,768 (less when that does not fit the graphics card or the memory, more when your model is set up for more or you say so with `--context-window`).
