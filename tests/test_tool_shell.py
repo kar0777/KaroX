@@ -71,8 +71,8 @@ def test_drain_once(ctx):
         job = ctx.jobs.get(result.meta["job_id"])
         assert job is not None
         assert await job.run.wait(10)
-        assert len(ctx.jobs.drain_finished()) == 1
-        assert ctx.jobs.drain_finished() == []
+        assert len(ctx.jobs.drain_notices()) == 1
+        assert ctx.jobs.drain_notices() == []
 
     asyncio.run(scenario())
 

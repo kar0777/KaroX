@@ -293,7 +293,7 @@ class DirectTools:
             text, _ = limit_output(
                 text, spill_dir=ctx.spill_dir, name=name, max_chars=GENERIC_TOOL_CAP
             )
-        notes = self.ctx.jobs.drain_finished()
+        notes = self.ctx.jobs.drain_notices()
         if notes:
             text += "\n\n" + "\n".join(notes)
         content: list[dict[str, Any]] = [{"type": "text", "text": text}]
