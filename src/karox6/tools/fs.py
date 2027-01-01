@@ -97,9 +97,9 @@ class ReadTool:
 def _of_that_name(name: str, ctx: ToolContext) -> list[Path]:
     """Where a mistyped path may have meant to go; nothing when that could be anywhere."""
     listed = sorted(p for p in list_files(ctx.workspace) if p.rpartition("/")[2] == name)
-    found = [
-        p for p in (ctx.workspace / p for p in listed[:6]) if p.is_file() and not p.is_symlink()
-    ]
+    root = ctx.workspace.resolve()  # a link must not lead out of the project unasked
+    there = (ctx.workspace / p for p in listed[:6])
+    found = [p for p in there if p.is_file() and p.resolve().is_relative_to(root)]
     return found if len(listed) <= 5 else []
 
 
@@ -302,7 +302,7 @@ def _unread(path: Path, ctx: ToolContext, stale: str) -> tuple[str, str]:
     if is_binary(data) or not ctx.files.in_git(path):
         return stale, ""
     lines = _text_lines(data, utf16(data))[0]
-    if any(len(line) > READ_MAX_LINE for line in lines):
+    if len(lines) > READ_LIMIT or any(len(line) > READ_MAX_LINE for line in lines):
         return stale, ""  # it would not see all of it
     if len(data) > STUB_BYTES:
         result, _used = _read_file(str(path), ctx, 1, READ_LIMIT)

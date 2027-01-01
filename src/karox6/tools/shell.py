@@ -317,11 +317,12 @@ class ShellTool:
                 f"{silence_note(run)}"
             )
             meta = {"job_id": job.id, "timed_out": True}
+        most = min(INLINE_CHARS, max(LEAST_INLINE_CHARS, ctx.result_chars // 4))
         inline, spill = limit_output(
             text,
             spill_dir=ctx.spill_dir,
             name=self.name,
-            max_chars=min(INLINE_CHARS, max(LEAST_INLINE_CHARS, ctx.result_chars // 4)),
+            max_chars=min(most, max(ctx.result_chars - 300, 500)),  # the marker follows
             full_path=run.log_path,
             head_ratio=INLINE_HEAD_RATIO,
         )

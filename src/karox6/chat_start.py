@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from karox6 import chat_input, cli_chat, cli_session, tui
-from karox6.addresses import is_local
+from karox6.addresses import own_server
 from karox6.chat_features import McpState
 from karox6.core.config import SessionConfig
 from karox6.core.store import resume_kwargs
@@ -271,7 +271,7 @@ class ChatStart:
         if (
             self.asks_for_model
             or getattr(app.provider, "api_key", None)
-            or is_local(getattr(app.provider, "base_url", self.args.base_url))
+            or own_server(getattr(app.provider, "base_url", self.args.base_url))
             or not (sys.stdin.isatty() and sys.stdout.isatty())
         ):
             return
@@ -295,7 +295,7 @@ class ChatStart:
         args.saved_key = choice.name
         if choice.key_env:
             args.api_key_env = choice.key_env
-        elif choice.key or is_local(choice.base_url):
+        elif choice.key or own_server(choice.base_url):
             # What was just typed, or none: not a variable set for another server, which
             # the agent's commands must not see either.
             os.environ.pop(args.api_key_env or "", None)

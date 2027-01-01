@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from karox6 import cli, cli_session, local_models
-from karox6.addresses import ollama_address
+from karox6.addresses import ollama_address, own_server
 from karox6.chat_start import ChatStart
 from karox6.credentials import save_key
 from karox6.local_models import LocalServer, choose, find_servers, pull, suggestion
@@ -183,8 +183,12 @@ def test_the_key_of_the_usual_provider_does_not_go_to_the_local_server(monkeypat
     assert load_settings()["model"] == "gpt"  # the user's default stays
 
 
-@pytest.mark.parametrize("url", [OLLAMA, "http://192.168.1.50:11434/v1", "http://gpu-box:8000/v1"])
+OWN = ("http://192.168.1.50:11434/v1", "http://gpu-box:8000/v1", "https://gpu.example.org/o/v1")
+
+
+@pytest.mark.parametrize("url", [OLLAMA, *OWN])
 def test_a_server_chosen_in_the_setup_gets_no_key_of_another(monkeypatch, url):
+    monkeypatch.setenv("OLLAMA_HOST", "https://gpu.example.org/o")
     monkeypatch.setenv("KAROX_API_KEY", "sk-karox")
     args = argparse.Namespace(api_key_env="KAROX_API_KEY")
     start = SimpleNamespace(args=args, app=None, stashed_key="sk-karox")
@@ -203,6 +207,7 @@ def test_a_server_chosen_in_the_setup_gets_no_key_of_another(monkeypatch, url):
         ("http://gpu-box", "http://gpu-box:80"),
         ("https://gpu.example.org/", "https://gpu.example.org:443"),
         ("https://example.org/ollama/", "https://example.org:443/ollama"),
+        ("http://localhost:11500/v1", "http://localhost:11500"),
         ("[::1", "http://127.0.0.1:11434"),
         ("[::1]:11500", "http://[::1]:11500"),
         ("host:port", "http://127.0.0.1:11434"),
@@ -213,3 +218,5 @@ def test_ollama_is_where_its_own_variable_says(monkeypatch, value, address):
     assert ollama_address() == address
     provider = make_provider("openai-chat", base_url=address + "/v1", api_key=None)
     assert isinstance(provider, LocalProvider)
+    if value.startswith("http"):
+        assert own_server(value.rstrip("/").removesuffix("/v1") + "/v1/")

@@ -28,7 +28,7 @@ def ollama_address() -> str:
     """Where Ollama listens: OLLAMA_HOST holds a host, a port, both or a whole address."""
     from urllib.parse import urlsplit
 
-    raw = os.environ.get("OLLAMA_HOST", "").strip().rstrip("/")
+    raw = os.environ.get("OLLAMA_HOST", "").strip().rstrip("/").removesuffix("/v1")
     scheme, found, place = raw.rpartition("://")
     try:
         parts = urlsplit(f"//{place}")
@@ -42,12 +42,17 @@ def ollama_address() -> str:
     return f"{scheme or 'http'}://{host}:{port}{parts.path}"
 
 
-def maybe_ollama(base_url: str | None) -> bool:
-    """Also one on another computer; whether it is, the server says itself."""
+def own_server(base_url: str | None) -> bool:
+    """A local server, or an Ollama wherever the user has it: asked for its window, and never
+    given the key of another service."""
     from urllib.parse import urlsplit
 
+    if is_local(base_url):
+        return True
     try:
-        port = urlsplit(base_url or "").port
+        here, there = urlsplit(base_url or ""), urlsplit(ollama_address())
+        port = here.port or {"http": 80, "https": 443}.get(here.scheme)
     except ValueError:
         return False
-    return port == OLLAMA_PORT or (base_url or "").startswith(ollama_address() + "/")
+    same = (here.scheme, here.hostname, port) == (there.scheme, there.hostname, there.port)
+    return port == OLLAMA_PORT or (same and f"{here.path}/".startswith(f"{there.path}/"))

@@ -282,6 +282,7 @@ def test_write_loses_nothing_git_does_not_have(ctx, monkeypatch):
     for name in ("hidden.py", "skipped.py", "late.py", "read.py"):
         (ws / name).write_text("x = 1\n")
     (ws / "wide.py").write_text("x = '" + "a" * 5000 + "'\n")
+    (ws / "tall.py").write_text("x\n" * 3000)
     git(ws, "init", "-q")
     git(ws, "add", "-A")
     git(ws, "commit", "-qm", "x")
@@ -302,7 +303,7 @@ def test_write_loses_nothing_git_does_not_have(ctx, monkeypatch):
         return known
 
     monkeypatch.setattr(FileTracker, "in_git", and_then_the_user_saves)
-    for name in ("hidden.py", "skipped.py", "late.py", "read.py", "wide.py"):
+    for name in ("hidden.py", "skipped.py", "late.py", "read.py", "wide.py", "tall.py"):
         before = (ws / name).read_text()
         for _ in range(2):
             assert call(WriteTool(), ctx, file_path=name, content="new\n").is_error, name
@@ -324,3 +325,11 @@ def test_an_unread_link_is_not_written_through(ctx, tmp_path_factory):
     assert call(WriteTool(), ctx, file_path="notes.txt", content="new\n").is_error
     assert outside.read_text() == "mine\n"
     assert "mine" not in call(ReadTool(), ctx, file_path="docs/notes.txt").content
+    (ws / "docs").mkdir()
+    (ws / "docs" / "other.txt").write_text("ours\n")
+    git(ws, "add", "-A")
+    (ws / "docs" / "other.txt").unlink()
+    (ws / "docs").rmdir()
+    (outside.parent / "other.txt").write_text("mine\n")
+    (ws / "docs").symlink_to(outside.parent, target_is_directory=True)
+    assert "mine" not in call(ReadTool(), ctx, file_path="src/other.txt").content

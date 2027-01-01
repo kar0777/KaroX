@@ -336,7 +336,9 @@ def test_an_endless_timeout_is_the_default_one():
     assert _timeout_ms({"timeout_ms": float("inf")}) == DEFAULT_TIMEOUT_MS
 
 
-@pytest.mark.parametrize(("window", "most"), [(16_384, 4_000), (32_768, 5_800), (200_000, 12_000)])
+@pytest.mark.parametrize(
+    ("window", "most"), [(4_096, 2_600), (16_384, 4_000), (32_768, 5_800), (200_000, 12_000)]
+)
 def test_a_model_with_a_small_window_gets_less_of_a_long_output(ctx, window, most):
     ctx.result_chars = min(60_000, int(window * 0.7))
     lines = "print('first'); [print('y' * 99) for _ in range(300)]; print('last')"
