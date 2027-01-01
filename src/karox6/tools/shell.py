@@ -29,6 +29,7 @@ MAX_TIMEOUT_MS = 600_000
 # tail (test and build results end there). 30k showed ~30k chars per truncated answer that the
 # model never followed up in the log, 19x Claude Code's preview (ana3 2026-12-09).
 INLINE_CHARS = 12_000
+LEAST_INLINE_CHARS = 4_000  # with a small window: a failed test run must not fill a third of it
 INLINE_HEAD_RATIO = 0.3
 
 ENV_OVERRIDES = {
@@ -320,7 +321,7 @@ class ShellTool:
             text,
             spill_dir=ctx.spill_dir,
             name=self.name,
-            max_chars=INLINE_CHARS,
+            max_chars=min(INLINE_CHARS, max(LEAST_INLINE_CHARS, ctx.result_chars // 4)),
             full_path=run.log_path,
             head_ratio=INLINE_HEAD_RATIO,
         )
