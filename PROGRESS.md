@@ -3040,9 +3040,14 @@ Asked for: a leap that costs nothing. Looked at first: what KaroX loses in long 
 ## 2027-01-01, night: a second look at the local models (branch `cleanup`, after b12)
 - An independent review (Gemini Neon) of the local-model code: 14 findings, all repaired, twelve tests that fail on the old code.
 - Logs of the first comparison with six other agents (bench `data/prereg/local1.md`, qwen3.5:4b, no graphics card) showed what cost KaroX steps: `write` refused an unread stub, a mistyped path led nowhere. Both changed.
-  Old against new on the same machine, one run each: 192 -> 130 s, 306 -> 212 s, 112 -> 159 s. So probably faster, not proven.
+  They did NOT make KaroX faster: local3, 20 tasks, new / old 1.11 [0.90, 1.47], solved 15 against 16 (chance).
 - The window was halved for nothing on 4 of 6 GitHub machines: Ollama 0.40.26 reports the memory of Intel processors with AMX as a graphics card, and KaroX took the model for spilled. Repaired by a general rule (a smaller window only when it brings the whole
   model onto the card), because the picture reader left beside a real card looks the same. A conversation at 16,384 is shortened at 10,240 tokens: that took 510 s in the one KaroX trial over the limit.
 - What a checkpoint costs on four cores: 120 to 180 s at 8,800 tokens. Half is rereading: the request for it is a user message, and Qwen's template then drops all earlier thinking, so the beginning is no longer the cached one.
   NOT TAKEN: the request inside the last tool result. The cache then served 6,469 of 6,954 tokens, but the model took it for output and went on working (a checkpoint in 1 of 12 tries, four wordings).
 - Dropped after a measurement: files named in the task attached to it (no faster), refusing a broad test run right after the same quick one (2 of 40 refusals were that).
+- local1 (window set to 64k for all): KaroX 17, Codex, OpenCode and Claude Code 16, pi and Qwen Code 15, Aider 14 of 20: level. Memory 35 MB against 202 to 1,308. local2 (Ollama as installed): KaroX 10 of 10, Aider 6, the other five 0.
+- pi is 2.2 times as fast on a cold start (local3). Causes: 3,664 tokens in the first request against 1,593, and about half as much again written, because KaroX's instructions ask for checks. With the model still loaded 3,288 of 3,653 tokens come from the cache.
+  A shorter set of instructions for small models could help; not tried, the user wants no more work on prompts.
+- An independent review (Codex) of these changes: 12 findings, repaired with tests: what `write` may replace unread (links, files git was told to ignore, changes since the read), a cut line counted as read, OLLAMA_HOST with a path, PyPI build without the right to publish.
+- A small window gets at most 4,000 to 5,700 characters of a command's output at once (before 12,000). Not measured on whole tasks.

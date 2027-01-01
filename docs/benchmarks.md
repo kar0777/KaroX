@@ -118,6 +118,8 @@ The same `qwen3.5:4b` from the same Ollama, no graphics card (4 virtual processo
 
 **In what they solve, the agents are level:** every difference here is within chance (p = 0.25 to 1.0). pi and Aider are faster in the typical trial. KaroX needs by far the least memory. The exercises are small and probably known to the model; with a graphics card the times are quite different.
 
+A [second run](https://github.com/kar0777/karox-hard12-bench/blob/devin/bench/data/prereg/local3.md) of the same exercises with a later KaroX (6.0.0b13.dev10) and pi: 15 and 16 of 20 solved, and pi took 1 / 2.2 of KaroX's time. Every trial begins with an unloaded model, so a long first request counts fully here; while the model stays loaded, most of KaroX's instructions come from Ollama's cache.
+
 ### Ollama as it is installed
 
 The same agents and the first ten of these exercises, with no setting changed ([plan and result](https://github.com/kar0777/karox-hard12-bench/blob/devin/bench/data/prereg/local2.md)). Ollama then gives the model a window of 4,096 tokens on computers with less than 24 GB of graphics memory. Agents other than KaroX and Aider were started with Ollama's own `ollama launch`.
