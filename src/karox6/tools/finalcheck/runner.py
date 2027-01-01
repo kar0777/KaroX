@@ -38,7 +38,8 @@ def room() -> bool:
 async def _too_large(run: ProcessRun, together: list[ProcessRun]) -> bool:
     if len(together) < 2:
         return False
-    sums = [await asyncio.to_thread(tree_rss_mb, r.pid) for r in together]
+    # not of one that has ended: its number may be that of another program by now
+    sums = [await asyncio.to_thread(tree_rss_mb, r.pid) for r in together if r.returncode is None]
     others = any(r is not run and r.active for r in together)
     return others and sum(s or 0 for s in sums) > TOGETHER_MB
 

@@ -236,3 +236,23 @@ def test_a_file_cut_when_run_again_did_not_pass(ctx, repo, monkeypatch):
     assert len(runs) == 3
     assert "no time to run them again" in text
     assert "[final_check: incomplete" in text
+
+
+def test_the_memory_of_a_stranger_is_not_counted():
+    """Seen on Windows: process 7 had the number of a launcher that had ended, and the
+    browser that one had started (8) made two small test runs look too large."""
+    children = {7: [8, 9], 9: [10, 7], 8: [11], 10: [12]}
+    about = {7: (100, 1), 8: (50, 1000), 9: (100, 2), 10: (120, 4), 11: (130, 2000)}
+    assert memuse.family(7, children, about.get) == 7  # 12 ended meanwhile
+    assert memuse.family(5, children, about.get) == 0
+
+
+def test_a_run_that_has_ended_is_not_measured(monkeypatch):
+    class Run:
+        def __init__(self, pid, returncode):
+            self.pid, self.returncode, self.active = pid, returncode, True
+
+    monkeypatch.setattr(runner, "tree_rss_mb", {1: 100, 2: 5000, 3: 650}.get)
+    small, ended, large = Run(1, None), Run(2, 0), Run(3, None)
+    assert not asyncio.run(runner._too_large(small, [small, ended]))
+    assert asyncio.run(runner._too_large(small, [small, large]))
