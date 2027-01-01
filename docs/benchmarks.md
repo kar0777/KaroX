@@ -134,6 +134,10 @@ Four of the five send a first request that is longer than the window, and Ollama
 
 The tokens of the first request (README) were counted with `o200k_base` on what each agent really sent for the same one-line task: instructions and tool definitions together ([script](https://github.com/kar0777/karox-hard12-bench/blob/devin/bench/local/first/first.sh)).
 
+### A 30B model, for a check
+
+KaroX 6.0.0b13.dev14 alone with Muse Glimmer 1.5 30B (unsloth UD-IQ2_XXS, 10.7 GB) in llama.cpp, the same ten exercises, four processor cores, no graphics card: 10 of 10, median 589 s ([plan and result](https://github.com/kar0777/karox-hard12-bench/blob/devin/bench/data/prereg/glimmer10.md)). One attempt on easy exercises and no other agent beside it: it shows that the two work together, nothing more.
+
 ## Blind review of solved patches
 
 These are patches from the GLM-5.3-Flash run above, so the same correction applies to the Claude Code row: its model had lost its reasoning.
