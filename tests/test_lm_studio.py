@@ -99,9 +99,12 @@ def test_a_cancelled_wait_does_not_load_the_model_twice():
     server = LmStudio()
 
     async def slow(request):
+        reply = server(request)
         if request.url.path == "/api/v1/models/load":
             await asyncio.sleep(0.2)
-        return server(request)
+        elif request.url.path == "/api/v0/models" and server.loads:
+            await asyncio.sleep(0.3)  # an answer from before the model was there
+        return reply
 
     async def run():
         provider = make_provider("openai-chat", base_url=URL, api_key=None)
@@ -113,3 +116,17 @@ def test_a_cancelled_wait_does_not_load_the_model_twice():
         return provider.window
 
     assert (asyncio.run(run()), server.loads) == (32_768, [32_768])
+
+
+def test_a_busy_lm_studio_is_asked_again():
+    server, busy = LmStudio(), [1]
+
+    def answer(request):
+        if busy and request.url.path == "/api/v0/models":
+            return httpx.Response(503)
+        return server(request)
+
+    provider, _ = ask(answer)
+    busy.clear()
+    asyncio.run(provider.complete(plain("m")))
+    assert (provider.window, server.loads) == (32_768, [32_768])

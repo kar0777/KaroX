@@ -41,7 +41,7 @@ class LocalProvider(OpenAIChatProvider):
     _loading: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     _ollama: ollama.OllamaModel | None = field(default=None, repr=False)
     _lm_studio: bool = False
-    _starting: dict[str, asyncio.Task[int | None]] = field(default_factory=dict, repr=False)
+    _starting: asyncio.Task[int | None] | None = field(default=None, repr=False)
     _missed: bool = False  # a page that did not come
 
     @property
@@ -77,6 +77,9 @@ class LocalProvider(OpenAIChatProvider):
             http.headers.update(self.headers)
             if self.api_key:  # a server behind a gateway, or llama.cpp with --api-key
                 http.headers["Authorization"] = f"Bearer {self.api_key}"
+            # Left by a cancelled wait (/new): the server is asked after it.
+            if self._starting is not None and not self._starting.done():
+                await asyncio.wait({self._starting})
             known = self._asked == model
             if known and not self._lm_studio:
                 return
@@ -130,14 +133,13 @@ class LocalProvider(OpenAIChatProvider):
             self._advise(model)
 
     async def _lm_window(self, root: str, entry: dict[str, Any]) -> int | None:
-        start = self._starting.get(entry["id"])
-        if start is None or start.done():
-            if entry.get("state") != "not-loaded":
-                return _size(entry.get("loaded_context_length"))
-            load = lm_studio.load(self._http(), root, entry, self.wanted)
-            start = self._starting[entry["id"]] = asyncio.create_task(load)
-        # A cancelled wait (/new) leaves the model loading: the next one waits for the same.
-        return await asyncio.shield(start)
+        if entry.get("state") != "not-loaded":
+            return _size(entry.get("loaded_context_length"))
+        load = lm_studio.load(self._http(), root, entry, self.wanted)
+        self._starting = asyncio.create_task(load)
+        # With nobody waiting any more, its failure is no news.
+        self._starting.add_done_callback(lambda task: task.cancelled() or task.exception())
+        return await asyncio.shield(self._starting)
 
     @property
     def _root(self) -> str:
@@ -171,7 +173,9 @@ class LocalProvider(OpenAIChatProvider):
         import httpx
 
         try:
-            return _page(await self._http().get(url, timeout=ASK_TIMEOUT_S))
+            reply = await self._http().get(url, timeout=ASK_TIMEOUT_S)
+            self._missed |= reply.status_code >= 500
+            return _page(reply)
         except httpx.HTTPError:
             self._missed = True
             return {}
