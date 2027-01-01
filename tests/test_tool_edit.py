@@ -7,9 +7,11 @@ import os
 import time
 
 import pytest
+from tests.finalcheck_kit import git
 from tests.tool_fs_kit import call, edit, read
 
 from karox6.tools.edit import EditTool
+from karox6.tools.files import FileTracker
 from karox6.tools.fs import ReadTool, WriteTool
 
 
@@ -242,3 +244,34 @@ def test_lines_of_many_matches_are_counted_in_one_pass():
     began = time.monotonic()
     assert len(_match_lines("0,1\n" * 200_000, "0")) == 200_000
     assert time.monotonic() - began < 5
+
+
+def test_write_replaces_an_unread_stub_that_git_has_and_shows_a_longer_file(ctx):
+    ws = ctx.workspace
+    (ws / "stub.py").write_text("def to_rna(strand):\n    pass\n")
+    (ws / "long.py").write_text("".join(f"line_{n} = {n}\n" for n in range(100)))
+    (ws / "huge.py").write_text("x = 1\n" * 5000)
+    git(ws, "init", "-q")
+    git(ws, "add", "-A")
+    git(ws, "commit", "-qm", "x")
+    (ws / "own.txt").write_text("not in git\n")
+    ctx.files = FileTracker(ws)
+
+    def write(name):
+        return call(WriteTool(), ctx, file_path=name, content="new\n")
+
+    done = write("stub.py")
+    assert not done.is_error
+    assert "1: def to_rna(strand):" in done.content  # the model can put it back
+    assert (ws / "stub.py").read_text() == "new\n"
+    assert "1: def" not in write("stub.py").content  # its own text now
+    refused = write("long.py")
+    assert refused.is_error
+    assert "100: line_99 = 99" in refused.content
+    assert not write("long.py").is_error  # it has seen it
+    for name in ("huge.py", "own.txt"):
+        assert write(name).is_error
+        assert write(name).content.endswith("Read it first, then retry.")
+    git(ws, "checkout", "-q", "stub.py")
+    (ws / "stub.py").write_text("changed by someone\n")  # git has another version
+    assert "changed on disk" in write("stub.py").content

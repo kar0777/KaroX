@@ -9,6 +9,7 @@ punctuation) is tried; a fallback is used only when it matches exactly one place
 
 from __future__ import annotations
 
+import asyncio
 import stat
 from pathlib import Path
 from typing import Any
@@ -28,6 +29,8 @@ from karox6.tools.text_files import (
 READ_LIMIT = 2000
 READ_MAX_LINE = 2000
 READ_MAX_BYTES = 50 * 1024
+STUB_BYTES = 1_000  # an unread file this small is replaced, and then shown
+HELD_BYTES = 8_000  # one this small comes with the refusal to replace it
 
 
 def display(path: Path, ctx: ToolContext) -> str:
@@ -246,11 +249,18 @@ class WriteTool:
         existed = path.exists()
         if existed and not path.is_file():  # reading a FIFO would wait for ever
             return ToolResult(f"Error: {shown} is not a regular file.", is_error=True)
-        old = b""
+        old, note = b"", ""
         if existed:
             stale = ctx.files.check_fresh(path)
             if stale:
-                return ToolResult(f"Error: {stale}", is_error=True)
+                short, held = await asyncio.to_thread(_held, path, ctx)
+                if not short:
+                    if held:
+                        stale = (
+                            f"{stale.rsplit('. ', 1)[0]}. Retry if nothing here gets lost:\n{held}"
+                        )
+                    return ToolResult(f"Error: {stale}", is_error=True)
+                note = f" You had not seen what it held; put back what is still needed:\n{held}"
             try:
                 old = path.read_bytes()
             except OSError as exc:
@@ -263,8 +273,21 @@ class WriteTool:
         lines = content.count("\n") + (0 if content.endswith("\n") or not content else 1)
         verb = "Updated" if existed else "Created"
         return ToolResult(
-            f"{verb} {shown} ({lines} lines).{outside_note(ctx, path)}", meta={"path": str(path)}
+            f"{verb} {shown} ({lines} lines).{outside_note(ctx, path)}{note}",
+            meta={"path": str(path)},
         )
+
+
+def _held(path: Path, ctx: ToolContext) -> tuple[bool, str]:
+    """Whether a file the model has not read may be replaced, and what is in it ("" when it is
+    long or git does not have it as it is). A refusal costs a small model two or three steps,
+    most often for an empty stub."""
+    size = path.stat().st_size
+    if size > HELD_BYTES or not ctx.files.in_git(path):
+        return False, ""
+    result, _used = _read_file(str(path), ctx, 1, READ_LIMIT)
+    known = not (result.is_error or result.images)
+    return known and size <= STUB_BYTES, result.content if known else ""
 
 
 def _as_before(content: str, old: bytes) -> bytes:

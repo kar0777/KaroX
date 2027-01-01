@@ -3,7 +3,8 @@
 * ``observe`` records the on-disk version (mtime, size) after a read or a write by a
   tool. ``write`` refuses to replace an existing file the agent has not seen, or one that
   changed on disk since it was seen (a formatter, a shell command) — the agent would be
-  overwriting from a stale picture. ``edit`` needs neither when ``old_string`` matches
+  overwriting from a stale picture. A short one that git has is replaced and then shown.
+  ``edit`` needs neither when ``old_string`` matches
   exactly: the exact text proves the agent knows what it replaces; a fuzzy match on an
   unread or changed file is refused.
 * ``changed_files`` answers "what did this session change": ``git status`` when the
@@ -105,6 +106,14 @@ class FileTracker:
         if (st.st_mtime_ns, st.st_size) != seen:
             return f"{path} changed on disk since it was last read. Read it again, then retry."
         return None
+
+    def in_git(self, path: Path) -> bool:
+        """Git has ``path`` exactly as it is now: nothing is lost with it."""
+        ask = ("status", "--porcelain", "--ignored", "--", f":(literal){path}")
+        try:
+            return self._in_git and path.is_file() and _git_once(self._repo, ask, 5.0) == b""
+        except subprocess.TimeoutExpired:
+            return False
 
     def changed_files(self) -> list[str]:
         """Workspace-relative paths changed during the session (sorted)."""
