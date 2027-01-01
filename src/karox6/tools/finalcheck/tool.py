@@ -80,18 +80,14 @@ class FinalCheckTool:
                 is_error=True,
             )
         budget = float(max(10, int(args.get("timeout") or TIMEOUT_S)))
-        left = ctx.wait_cap_s(budget + AFTER_S)
-        now = time.monotonic()
-        runner = Runner(
-            ctx,
-            python,
-            all_results(targets_of(args.get("pytest_args"))),
-            cwd,
-            deadline=now + min(budget, left),
-            latest=now + left,
-        )
-        check = Check(runner)
-        run = check.run if ctx.later is None else partial(ctx.later.run, check)
+        extra = all_results(targets_of(args.get("pytest_args")))
+
+        def check() -> Check:
+            left, now = ctx.wait_cap_s(budget + AFTER_S), time.monotonic()
+            until = now + min(budget, left)
+            return Check(Runner(ctx, python, extra, cwd, deadline=until, latest=now + left))
+
+        run = check().run if ctx.later is None else partial(ctx.later.run, check)
         return await run(
             [from_here(t, cwd, ctx) for t in new], [from_here(t, cwd, ctx) for t in related]
         )

@@ -28,17 +28,19 @@ class Later:
 
     hand_over: Callable[[asyncio.Task[ToolResult]], None]
     patient: bool = False  # wait for the end: in the turn that repairs what a check found
-    _rest: asyncio.Task[ToolResult] | None = None
+    rest: asyncio.Task[ToolResult] | None = None  # None again once it is out of date
+    _ask: tuple[Callable[[], Check], list[str], list[str]] | None = None
     _ctx: ToolContext | None = None
     _code: object = None  # the code being checked
 
     @property
     def running(self) -> bool:
-        return self._rest is not None and not self._rest.done()
+        return self.rest is not None and not self.rest.done()
 
     def stop(self) -> None:
-        if self._rest is not None:
-            self._rest.cancel()
+        if self.rest is not None:
+            self.rest.cancel()
+            self.rest = None
 
     async def still_true(self) -> bool:
         """Is the code the one that was checked?"""
@@ -46,13 +48,27 @@ class Later:
             self._ctx is not None and await asyncio.to_thread(code_state, self._ctx) == self._code
         )
 
-    async def run(self, check: Check, new: list[str], related: list[str]) -> ToolResult:
-        self.stop()  # an earlier check, of older code
-        ctx = check.runner.ctx
+    async def _start(self) -> tuple[Check, asyncio.Task[ToolResult]]:
+        assert self._ask is not None
+        make, new, related = self._ask
+        check = make()
         check.runner.first = new  # in `tests` the slow ones may come before them
+        self._ctx = check.runner.ctx
+        self._code = await asyncio.to_thread(code_state, self._ctx)
+        return check, asyncio.ensure_future(check.run(new, related))
+
+    async def again(self) -> asyncio.Task[ToolResult]:
+        """The same check of the code as it is now."""
+        _, self.rest = await self._start()
+        return self.rest
+
+    async def run(
+        self, make: Callable[[], Check], new: list[str], related: list[str]
+    ) -> ToolResult:
+        self.stop()  # an earlier check, of older code
         until = time.monotonic() + PATIENCE_S
-        code = await asyncio.to_thread(code_state, ctx)
-        rest = asyncio.ensure_future(check.run(new, related))
+        self._ask = make, new, related
+        check, rest = await self._start()
         try:
             while True:
                 wait = max(POLL_S, until - time.monotonic())
@@ -66,6 +82,6 @@ class Later:
             rest.cancel()
             await asyncio.gather(rest, return_exceptions=True)
             raise
-        self._rest, self._ctx, self._code = rest, ctx, code
+        self.rest = rest
         self.hand_over(rest)
         return good

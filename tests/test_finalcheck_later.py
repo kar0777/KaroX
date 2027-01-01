@@ -170,6 +170,51 @@ async def test_a_late_failure_starts_a_repair_and_leaves_the_draft_alone(tmp_pat
 
 
 @timed
+async def test_an_edit_after_the_answer_does_not_hide_the_failure(tmp_path):
+    """Seen live: the model touched up a docstring, and the result was thrown away."""
+    docs = {"file_path": "lib.py", "old_string": "def sub", "new_string": "# a - b\ndef sub"}
+    after = [Turn(text="It was my change.")]
+    with full_screen(tmp_path, workspace=tmp_path / "ws") as (ui, keys, _out):
+        ws, app, provider = chat(tmp_path, ui, after)
+        provider.turns.insert(3, Turn(calls=[("edit", docs)]))
+        async with ui:
+            running = asyncio.create_task(app.run())
+            await eventually(lambda: ui.mode == "prompt")
+            keys.send_text("fix sub\r")
+            await eventually(lambda: "still run." in ui.transcript.plain_text, 10)
+            await eventually(lambda: "tests go on; you hear" in ui.transcript.plain_text)
+            go(ws, "bad")
+            await eventually(lambda: "It was my change." in ui.transcript.plain_text, 10)
+            assert "test_slow.py::test_slow" in provider.requests[-1].messages[-1].content
+            await eventually(lambda: ui.mode == "prompt")
+            keys.send_text("\x04")
+            await asyncio.wait_for(running, 5)
+
+
+@timed
+async def test_undo_ends_the_check_of_what_it_takes_back(tmp_path):
+    with full_screen(tmp_path, workspace=tmp_path / "ws") as (ui, keys, _out):
+        ws, app, provider = chat(tmp_path, ui, [])
+        async with ui:
+            running = asyncio.create_task(app.run())
+            await eventually(lambda: ui.mode == "prompt")
+            keys.send_text("fix sub\r")
+            await eventually(lambda: "still run." in ui.transcript.plain_text, 10)
+            await eventually(lambda: ui.mode == "prompt")
+            keys.send_text("/undo\r")
+            await eventually(lambda: "undid: " in ui.transcript.plain_text, 5)
+            go(ws, "bad")
+            await eventually(lambda: not app.work.jobs())
+            assert len(provider.requests) == 4
+            assert "final check FAILED" not in ui.transcript.plain_text
+            await eventually(lambda: ui.mode == "prompt")
+            keys.send_text("\x03")
+            await eventually(lambda: not ui.input_buffer.text)
+            keys.send_text("\x04")
+            await asyncio.wait_for(running, 5)
+
+
+@timed
 async def test_a_late_pass_is_one_line_and_costs_no_request(tmp_path):
     with full_screen(tmp_path, workspace=tmp_path / "ws") as (ui, keys, _out):
         ws, app, provider = chat(tmp_path, ui, [])

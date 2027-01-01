@@ -7,13 +7,12 @@ from collections.abc import Callable
 from functools import partial
 from typing import TYPE_CHECKING
 
-from karox6.chat_jobs import Job
-
 if TYPE_CHECKING:
     from karox6.core.session import Session
     from karox6.tools.base import ToolResult
     from karox6.tui import ChatApp
 
+RUNS = 3  # of one check, when the code changes meanwhile
 REPAIR = "repair what the final check found"
 _ENDED = "[The final check that went on after your answer has ended. It did not pass:]"
 _ASK = (
@@ -50,23 +49,39 @@ class LaterChecks:
         return None if text == REPAIR else text
 
     def _beside(self, session: Session, rest: asyncio.Task[ToolResult]) -> None:
-        async def work(_job: Job) -> None:
-            try:
-                result = await rest
-            finally:  # the end of a running turn does it otherwise
-                if not self.chat.work.turn_running and session.original is not None:
-                    session.original.drop_tree()
-            if session is self.chat.session:
-                await self._ended(session, result)
+        # Models call the check passed and leave out that it goes on: KaroX says it.
+        text = "final check: good so far, the remaining tests go on; you hear how they end"
+        self.chat.work.say(self.chat.paint("dim", text) + "\n")
+        self.chat.work.background(
+            "final check, the remaining tests", lambda _job: self._finish(session, rest)
+        )
 
-        self.chat.work.background("final check, the remaining tests", work)
+    async def _finish(self, session: Session, rest: asyncio.Task[ToolResult]) -> None:
+        later, work = session.later, self.chat.work
+        assert later is not None
+        try:
+            result, runs = await rest, 1
+            # An edit after the answer, if only of a comment, must not hide a failure: the
+            # check is run again on the code as it is then. That costs no request.
+            while not (true := await later.still_true()) and runs < RUNS:
+                while work.turn_running:
+                    await asyncio.sleep(0.2)
+                if later.rest is not rest:  # a newer check, or the change was undone
+                    return
+                rest = await later.again()
+                result, runs = await rest, runs + 1
+        finally:  # the end of a running turn does it otherwise
+            if not work.turn_running and session.original is not None:
+                session.original.drop_tree()
+        if session is self.chat.session and later.rest is rest:
+            self._ended(result, true)
 
-    async def _ended(self, session: Session, result: ToolResult) -> None:
+    def _ended(self, result: ToolResult, true: bool) -> None:
         chat = self.chat
         how = f"{result.meta.get('verdict')}, {result.meta.get('seconds')} s"
-        if session.later is None or not await session.later.still_true():
-            text = "final check: the code changed while its tests ran, the result does not count"
-            chat.work.say(chat.paint("dim", text) + "\n")
+        if not true:
+            text = "final check: the code keeps changing, its latest state is not checked"
+            chat.work.say(chat.paint("warning", f"{chat.glyph['warn']} {text}") + "\n")
         elif result.meta.get("final_check"):
             chat.work.say(chat.paint("dim", f"{chat.glyph['ok']} final check {how}") + "\n")
         else:

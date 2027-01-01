@@ -123,6 +123,8 @@ are marked **[user]** and are not revisited without asking the user.
     recorded checks spent past 45 s (of 8,137 s in all; less with today's limit of 180 s). A failure so far, a new test that does not show the change, or no second run side by side: it waits.
     The result counts only while the Python code is the one that was checked. One repair turn, which waits for its own check, so there is no chain.
     The first live trial (GLM, 4 chats) never answered early: the model names all of `tests`, and the new test came after the slow files. The new tests now run first.
+    The second (first answer after 50 to 73 s instead of 105 to 233) lost a real failure: the model touched up a docstring after the early result, and the result was thrown away. Now the check is
+    run again on the changed code, without a request to the model. And the models wrote "final_check passed" in 4 of 4 answers, so KaroX itself says that tests still run.
   * Less thinking on simple steps: steps without an edit (reading, tests, last answer) write 11 % of the Sonnet price and 19 % of the Haiku price. Half of that is the most there is to win, 5 to 10 %;
     and `ease1` took longer at low effort. The edits (43 % and 22 %) are where quality is made. Not built for that gain alone.
   * A strong and a cheap model together (working name "fint"): the two-agent form (the strong one plans and reviews, the cheap one works in a lasting conversation of its own). Handing over only reading and

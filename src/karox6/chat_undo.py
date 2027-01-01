@@ -173,6 +173,8 @@ class TurnHistory:
             chat.write("nothing to undo (only turns of this chat can be taken back)\n")
             return
         record = self._turns.pop()
+        if chat.session.later is not None:
+            chat.session.later.stop()  # what it checks is taken back
         files = await self._move_files(record, back=True)
         dropped = self._rewind_to(record)
         title = clip(plain_text(record.prompt), 70)
