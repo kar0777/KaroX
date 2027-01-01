@@ -40,6 +40,9 @@ class LocalProvider(OpenAIChatProvider):
     _cloudy: bool = False  # by the model's name, until the server has answered
     _loading: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     _ollama: ollama.OllamaModel | None = field(default=None, repr=False)
+    _lm_studio: bool = False
+    _starting: dict[str, asyncio.Task[int | None]] = field(default_factory=dict, repr=False)
+    _missed: bool = False  # a page that did not come
 
     @property
     def away(self) -> bool:
@@ -74,11 +77,15 @@ class LocalProvider(OpenAIChatProvider):
             http.headers.update(self.headers)
             if self.api_key:  # a server behind a gateway, or llama.cpp with --api-key
                 http.headers["Authorization"] = f"Bearer {self.api_key}"
-            if self._asked == model:
+            known = self._asked == model
+            if known and not self._lm_studio:
                 return
-            self._asked = None  # until all of it worked
-            self._cloudy = model.endswith(ollama.CLOUD)
             try:
+                if known:  # it puts a model away after a while and loads it its own way
+                    await self._look_again(model)
+                    return
+                self._asked = None  # until all of it worked
+                self._cloudy = model.endswith(ollama.CLOUD)
                 sure = await self._ask(model)
             except httpx.TransportError as exc:
                 raise network_error(exc) from exc
@@ -91,8 +98,9 @@ class LocalProvider(OpenAIChatProvider):
         not say yet (busy, no key, model not loaded), to ask again with the next request."""
         import httpx
 
-        root = self.base_url.rstrip("/").removesuffix("/v1")
+        root = self._root
         self._ollama, self.window, sure = None, None, True
+        self._lm_studio = self._missed = False
         try:
             reply = await self._http().get(root + "/api/version", timeout=ASK_TIMEOUT_S)
             is_ollama = "version" in _page(reply)
@@ -105,14 +113,35 @@ class LocalProvider(OpenAIChatProvider):
             self._ollama = await ollama.prepare(self._http(), root, model, self.wanted)
             self.window = self._ollama.window
         elif entry := await self._in_lm_studio(root, model):
-            self.window = _size(entry.get("loaded_context_length")) or await lm_studio.load(
-                self._http(), root, entry, self.wanted
-            )
-            sure = False  # it puts a model away after a while and loads it with its own window
+            self._lm_studio = True
+            self.window = await self._lm_window(root, entry)
+            sure = self.window is not None
         else:
             self.window = await self._window(root, model)
+            sure = sure and (self.window is not None or not self._missed)
         self._advise(model)
         return sure
+
+    async def _look_again(self, model: str) -> None:
+        entry = await self._in_lm_studio(self._root, model)
+        window = await self._lm_window(self._root, entry) if entry else None
+        if window and window != self.window:
+            self.window = window
+            self._advise(model)
+
+    async def _lm_window(self, root: str, entry: dict[str, Any]) -> int | None:
+        start = self._starting.get(entry["id"])
+        if start is None or start.done():
+            if entry.get("state") != "not-loaded":
+                return _size(entry.get("loaded_context_length"))
+            load = lm_studio.load(self._http(), root, entry, self.wanted)
+            start = self._starting[entry["id"]] = asyncio.create_task(load)
+        # A cancelled wait (/new) leaves the model loading: the next one waits for the same.
+        return await asyncio.shield(start)
+
+    @property
+    def _root(self) -> str:
+        return self.base_url.rstrip("/").removesuffix("/v1")
 
     def _advise(self, model: str) -> None:
         self.tip = ""
@@ -144,6 +173,7 @@ class LocalProvider(OpenAIChatProvider):
         try:
             return _page(await self._http().get(url, timeout=ASK_TIMEOUT_S))
         except httpx.HTTPError:
+            self._missed = True
             return {}
 
     async def _native(

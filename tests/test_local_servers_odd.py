@@ -113,7 +113,7 @@ def test_lm_studio_loads_a_model_with_the_first_request():
     entry = {"id": "m", "state": "not-loaded"}
     provider, _ = ask(plain_server({"/api/v0/models": {"data": [entry]}}))
     assert provider.window is None
-    entry["loaded_context_length"] = 4096
+    entry |= {"state": "loaded", "loaded_context_length": 4096}
     asyncio.run(provider.complete(plain("m")))
     assert provider.window == 4096
 

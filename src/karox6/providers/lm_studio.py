@@ -23,14 +23,12 @@ async def load(
     Only for a model that is not loaded: a second call would put a second copy of it into the
     memory, and the window of a loaded one is the user's choice."""
     first = min(wanted or WINDOW, entry.get("max_context_length") or WINDOW)
-    body: dict[str, Any] = {"model": entry["id"], "ttl_seconds": KEEP_S}
     for window in (first, *(s for s in SIZES if s < first)):
-        body["context_length"] = window
+        # A version that does not know ttl_seconds refuses: it would keep the model for good.
+        body = {"model": entry["id"], "context_length": window, "ttl_seconds": KEEP_S}
         reply = await http.post(root + "/api/v1/models/load", json=body)
-        if reply.status_code == 400 and body.pop("ttl_seconds", None):  # an older one
-            reply = await http.post(root + "/api/v1/models/load", json=body)
         if reply.status_code == 200 and '"loaded"' in reply.text:
             return window
-        if reply.status_code < 500:
+        if "model_load_failed" not in reply.text:
             return None
     return None
