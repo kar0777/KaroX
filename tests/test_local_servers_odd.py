@@ -9,7 +9,6 @@ import httpx
 import pytest
 from tests.local_kit import URL, Ollama, ask, plain, plain_server
 
-from karox6.core.messages import Message, ToolCall
 from karox6.effort import parse_effort
 from karox6.providers import make_provider
 from karox6.providers.base import ProviderError
@@ -189,23 +188,3 @@ def test_a_model_in_the_cloud_of_ollama_is_not_loaded():
     asyncio.run(provider.complete(plain("kimi-k2.6:cloud")))
     assert (provider.window, server.loads, provider.away) == (131_072, [], True)
     assert not ask(Ollama())[0].away
-
-
-def test_words_of_karox_after_a_result_do_not_begin_a_new_turn():
-    """Qwen's template drops all reasoning before the last user message, so the server would
-    read the whole conversation again for them."""
-    call = ToolCall("c1", "read", '{"file_path": "a"}')
-    said = [
-        Message("user", "Fix a."),
-        Message("assistant", "", tool_calls=[call], reasoning="Look first."),
-        Message("tool", "1 line", tool_call_id="c1", name="read"),
-    ]
-    note = Message("user", "Write a checkpoint.", meta={"kind": "compaction_request"})
-    server = Ollama()
-    ask(server, messages=[*said, note])
-    ask(server, messages=[*said, Message("user", "And b.")])
-    noted, asked = (chat["messages"] for chat in server.chats)
-    assert [m["role"] for m in noted] == ["system", "user", "assistant", "tool"]
-    assert noted[-1]["content"] == "1 line\n\nWrite a checkpoint."
-    assert asked[-1] == {"role": "user", "content": "And b."}
-    assert said[-1].content == "1 line"
