@@ -68,7 +68,7 @@ class Loop:
                     session.workspace, session.store.dir, session.shell
                 )
             ctx.original = session.original
-            ctx.broad_runs = self.broad_runs
+            ctx.broad_runs, ctx.later = self.broad_runs, session.later
         emit(
             ev.RunStarted(
                 session_id=session.session_id,

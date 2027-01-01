@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any
 from karox6 import update_process
 from karox6.chat_ahead import ReadAhead
 from karox6.chat_bridge import ChatBridge
+from karox6.chat_checks import REPAIR, LaterChecks
 from karox6.chat_commands import APPROVAL_MODES
 from karox6.chat_dispatch import Commands
 from karox6.chat_effort import EffortChoice
@@ -134,6 +135,7 @@ class ChatApp:
         self.effort = EffortChoice(self)
         self.skills = SkillList(self)
         self.reports = Reports(self)
+        self.checks = LaterChecks(self)
         self.session: Session
         if initialize is None:
             self.session = self._new_session(**(session_kwargs or {}))
@@ -191,6 +193,8 @@ class ChatApp:
         before = getattr(self, "session", None)
         if before is not None:  # /new, /resume, /fork: a server started before goes on
             fresh.jobs = before.jobs
+            if before.later is not None:
+                before.later.stop()
         return fresh
 
     async def run(self, *, banner: bool = True) -> int:
@@ -284,7 +288,11 @@ class ChatApp:
         if self._before_turn is not None:
             await self._before_turn(self)
             self._before_turn = None
-        prompt = label or text
+        if (sent := await self.checks.before_turn(text)) is None:
+            return "completed"
+        if text == REPAIR:
+            label = text
+        text, prompt = sent, label or text
         images: list[dict[str, str]] = []
         if label is None:
             text, images = self.images.attach(text)

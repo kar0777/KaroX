@@ -13,7 +13,7 @@ from karox6.tools.baseline import Baseline
 from karox6.tools.finalcheck.changed import changed_tests
 from karox6.tools.finalcheck.original import OriginalCode, finish
 from karox6.tools.finalcheck.outcome import Outcome
-from karox6.tools.finalcheck.report import Report, names
+from karox6.tools.finalcheck.report import GOES_ON, Report, names
 from karox6.tools.finalcheck.runner import How, Runner, room
 from karox6.tools.finalcheck.targets import merged, not_found, plain_options
 from karox6.tools.proc import ProcessRun
@@ -31,6 +31,9 @@ class Check:
     base: Baseline | None = field(init=False)
     absent: set[str] = field(default_factory=set)  # targets that name no test
     changed: set[str] = field(default_factory=set)  # new tests the change added or edited
+    new: list[str] = field(default_factory=list)
+    before: Outcome | None = None  # the new tests on the original code
+    started: float = field(default_factory=time.monotonic)
 
     def __post_init__(self) -> None:
         self.original = OriginalCode(self.runner)
@@ -38,15 +41,35 @@ class Check:
         self.base = self.original.base
 
     async def run(self, new: list[str], related: list[str]) -> ToolResult:
-        started = time.monotonic()
         ctx = self.runner.ctx
         if ctx.broad_runs is not None:
             await asyncio.to_thread(ctx.broad_runs.seen, ctx)
         new = self._existing(new, "new_tests")
         related = self._existing(related, "related_tests")
+        self.new = new
         if new or related:
             await self._verify(new, related)
-        return self.report.result(ctx, started)
+        return self.report.result(ctx, self.started)
+
+    async def so_far(self) -> ToolResult | None:
+        """Before the end: what there is to tell when all of it is good, else None."""
+        run = await asyncio.to_thread(self.runner.so_far)
+        mine = self._cases_of(run, self.new)
+        others = [i for i in run.cases if i not in mine]
+        if self.report.failed or run.bad or not others or next(reversed(run.cases)) in mine:
+            return None
+        if any(not self._cases_of(run, [t]) for t in self.new):
+            return None
+        early, self.report = self.report, Report()
+        if mine:
+            self._new_now({i: run.cases[i] for i in mine}, "", self.before, False)
+        early, self.report = self.report, early
+        if mine and not early.shown:
+            return None
+        early.say(f"Related tests so far: {run.of(others)}. {GOES_ON}")
+        await asyncio.to_thread(early.changed_files, self.runner.ctx)
+        took = time.monotonic() - self.started
+        return ToolResult("\n".join(early.lines) + f"\n[final_check: passed so far, {took:.1f} s]")
 
     def _existing(self, targets: list[str], what: str) -> list[str]:
         """pytest runs nothing at all when one path is wrong: leave such paths out, say so."""
@@ -119,6 +142,7 @@ class Check:
             return (None if rest.code is None else await self.original.with_tests(new)), rest
         together: list[ProcessRun] = []
         first = asyncio.ensure_future(self.original.with_tests(new, together))
+        first.add_done_callback(self._keep_before)
         second = asyncio.ensure_future(self._on_change(targets, together))
         try:
             before, rest = await asyncio.gather(first, second)
@@ -130,6 +154,10 @@ class Check:
         if before is not None and before.stopped:
             before = await self.original.with_tests(new)
         return before, rest
+
+    def _keep_before(self, run: asyncio.Future[Outcome | None]) -> None:
+        if not run.cancelled() and run.exception() is None:
+            self.before = run.result()
 
     async def _on_change(
         self, targets: Sequence[str], together: list[ProcessRun] | None = None

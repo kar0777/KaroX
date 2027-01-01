@@ -19,6 +19,11 @@ VERIFIED = (
     "The change is verified. Leave the whole suite to CI: run no more tests unless you edit "
     "the code again or the user asked for them."
 )
+GOES_ON = (
+    "The remaining tests go on beside the chat; if one fails, KaroX gives you the result and you "
+    "repair it then. Do not wait for them and run no tests: answer the user now and mention that "
+    "the remaining tests are still running."
+)
 
 
 def names(ids: Sequence[str]) -> str:
@@ -93,4 +98,5 @@ class Report:
         verified = good and not self.cut and self.shown and self.related
         text += f"\n[final_check: {self._verdict()}, {took:.1f} s"
         text += f". {VERIFIED}]" if verified else "]"
-        return ToolResult(text, meta={"final_check": good, "seconds": round(took, 1)})
+        meta = {"final_check": good, "verdict": self._verdict(), "seconds": round(took, 1)}
+        return ToolResult(text, meta=meta)

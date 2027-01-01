@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+from functools import partial
 from typing import Any
 
 from karox6.tools.base import ToolContext, ToolResult
@@ -89,6 +90,8 @@ class FinalCheckTool:
             deadline=now + min(budget, left),
             latest=now + left,
         )
-        return await Check(runner).run(
+        check = Check(runner)
+        run = check.run if ctx.later is None else partial(ctx.later.run, check)
+        return await run(
             [from_here(t, cwd, ctx) for t in new], [from_here(t, cwd, ctx) for t in related]
         )

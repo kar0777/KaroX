@@ -197,6 +197,7 @@ class FullScreenTui:
 
     def attach_app(self, chat_app: ChatApp) -> None:
         self._chat_app = chat_app
+        chat_app.checks.wake = self.draft.wake
         chat_app.paint.mark_frames = True  # the conversation pane copies without the frames
         chat_app.work.on_jobs = self._jobs_changed
         self.invalidate()

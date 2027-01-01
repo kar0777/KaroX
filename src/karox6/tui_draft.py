@@ -205,6 +205,15 @@ class Draft:
             ui._queued_inputs.append((text, shown, images))
             ui.invalidate()  # the status bar counts what is waiting
 
+    def wake(self, text: str) -> None:
+        """Send ``text`` for KaroX itself; what the user is typing stays as it is."""
+        ui = self.ui
+        if ui._read_future is not None and not ui._read_future.done():
+            self.echo(text)
+            ui._read_future.set_result(text)
+        else:
+            ui._queued_inputs.append((text, text, []))
+
     def _run_beside_turn(self, chat: ChatApp, line: str) -> None:
         """Answer a command that only looks or sets something, without waiting for the
         turn to end. It runs in a task, so in a context, of its own."""
