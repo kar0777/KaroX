@@ -51,6 +51,11 @@ async def prepare(
     now = await _loaded(http, root, model)
     first = min(max(WINDOW, _own_window(about), now.get("context_length") or 0), most)
     sizes = [first, *(s for s in SMALLER if s < first)]
+    return OllamaModel(root, await _load_largest(http, root, model, sizes), think)
+
+
+async def _load_largest(http: httpx.AsyncClient, root: str, model: str, sizes: list[int]) -> int:
+    """Load ``model`` with the first window of ``sizes`` that fits, and say which it is."""
     for window, smaller in zip(sizes, [*sizes[1:], None], strict=True):
         try:
             await _load(http, root, model, window)
@@ -60,7 +65,7 @@ async def prepare(
             continue
         if smaller is None or window <= SMALLER[0] or not await _spilled(http, root, model):
             break
-    return OllamaModel(root, window, think)
+    return window
 
 
 async def _post(
