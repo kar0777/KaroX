@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [6.0.0b14] - 2027-01-01
+
 ### Changed
 
 - In the chat you no longer wait for the last of a long final check. When the new tests have shown the change and nothing has failed for 45 seconds, KaroX answers and the remaining tests go on beside the chat. A pass is one line; after a failure KaroX comes back by itself and repairs it, once, and what you are typing stays. When the code changes meanwhile, the check is run again on it. `karox run` waits for the end as before.
