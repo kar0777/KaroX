@@ -96,7 +96,7 @@ class ReadTool:
 
 def _of_that_name(name: str, ctx: ToolContext) -> list[Path]:
     """Where a mistyped path may have meant to go; nothing when that could be anywhere."""
-    listed = [p for p in list_files(ctx.workspace) if p.rpartition("/")[2] == name]
+    listed = sorted(p for p in list_files(ctx.workspace) if p.rpartition("/")[2] == name)
     found = [p for p in (ctx.workspace / p for p in listed[:6]) if p.is_file()]
     return found if len(listed) <= 5 else []
 
