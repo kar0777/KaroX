@@ -26,6 +26,7 @@ class OllamaModel:
     root: str
     window: int
     think: tuple[Any, ...] | None  # what the model's switch takes; None: it has none
+    away: bool = False  # Ollama's cloud runs it: nothing to load, and every request counts
 
 
 async def prepare(
@@ -39,6 +40,8 @@ async def prepare(
     think = None
     if "thinking" in (about.get("capabilities") or []):
         think = tuple((about.get("thinking") or {}).get("values") or (False, True))
+    if about.get("remote_host") or model.endswith((":cloud", "-cloud")):
+        return OllamaModel(root, min(wanted or most, most), think, away=True)
     if wanted:
         window = min(wanted, most)
         await _load(http, root, model, window)

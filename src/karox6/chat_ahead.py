@@ -59,6 +59,8 @@ class ReadAhead:
             await load(request.model)
             if self._over or self._task is not asyncio.current_task():
                 return  # the message is here, or another start() took over
+            if getattr(provider, "away", False):
+                return  # not on this computer after all
             self._reading = asyncio.create_task(self._read(provider, request))
             await self._reading
 

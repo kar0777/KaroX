@@ -182,3 +182,11 @@ def test_compacting_does_not_wait_for_it_and_the_short_version_is_read(tmp_path)
 
     asyncio.run(talk())
     assert model.log == ["load test", "all", "stopped", "compact", "load test", "all", "stopped"]
+
+
+def test_a_model_that_only_passes_through_here_is_asked_nothing_early(tmp_path):
+    model = LocalModel([Turn(text="hi")])
+    model.away, model.expected, model.last = True, False, "load test"
+    chat(tmp_path, model)
+    assert model.log[:2] == ["load test", "hello"]
+    assert not model.aheads

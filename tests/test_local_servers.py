@@ -392,3 +392,12 @@ def test_the_port_says_ollama_and_every_kind_goes_past_a_proxy():
     assert not isinstance(far, LocalProvider)
     near = make_provider("anthropic", base_url="http://127.0.0.1:11434", api_key="k")
     assert near._http().trust_env is False
+
+
+def test_a_model_in_the_cloud_of_ollama_is_not_loaded():
+    server = Ollama(most=131_072)
+    provider = make_provider("openai-chat", base_url=URL, api_key=None)
+    provider._client = httpx.AsyncClient(transport=httpx.MockTransport(server))
+    asyncio.run(provider.complete(plain("kimi-k2.6:cloud")))
+    assert (provider.window, server.loads, provider.away) == (131_072, [], True)
+    assert not ask(Ollama())[0].away

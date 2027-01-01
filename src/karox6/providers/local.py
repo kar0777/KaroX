@@ -41,6 +41,11 @@ class LocalProvider(OpenAIChatProvider):
     _loading: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     _ollama: ollama.OllamaModel | None = field(default=None, repr=False)
 
+    @property
+    def away(self) -> bool:
+        """The server passes the model's requests on to a service that counts them."""
+        return self._ollama is not None and self._ollama.away
+
     async def _attempt(
         self, request: ModelRequest, on_delta: DeltaCallback | None = None
     ) -> ModelResponse:
