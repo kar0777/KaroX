@@ -3036,3 +3036,13 @@ Asked for: a leap that costs nothing. Looked at first: what KaroX loses in long 
 - Whole suite: 140 files in about 140 s on a 4-core cloud machine; on GitHub, one after another, 9 to 13 minutes.
 - Breaking the safety code on purpose: tests caught 126 of 150 breaks; the gaps that mattered (expiry of tokens, long `rm` flags, hooks after a refusal) have tests now.
 - An independent review of the division found one fault: before the first message `/effort` had lost the address given on the command line, so OpenRouter's levels were not applied. Lists filled by another module at import time are whole where they are defined again. Random input and the 71 situations give the same results as 6.0.0b11 on Linux, Windows and macOS.
+
+## 2027-01-01, night: a second look at the local models (branch `cleanup`, after b12)
+- An independent review (Gemini Neon) of the local-model code: 14 findings, all repaired, twelve tests that fail on the old code.
+- Logs of the first comparison with six other agents (bench `data/prereg/local1.md`, qwen3.5:4b, no graphics card) showed what cost KaroX steps: `write` refused an unread stub, a mistyped path led nowhere. Both changed.
+  Old against new on the same machine, one run each: 192 -> 130 s, 306 -> 212 s, 112 -> 159 s. So probably faster, not proven.
+- The window was halved for nothing on 4 of 6 GitHub machines: Ollama 0.40.26 reports the memory of Intel processors with AMX as a graphics card, and KaroX took the model for spilled. Repaired by a general rule (a smaller window only when it brings the whole
+  model onto the card), because the picture reader left beside a real card looks the same. A conversation at 16,384 is shortened at 10,240 tokens: that took 510 s in the one KaroX trial over the limit.
+- What a checkpoint costs on four cores: 120 to 180 s at 8,800 tokens. Half is rereading: the request for it is a user message, and Qwen's template then drops all earlier thinking, so the beginning is no longer the cached one.
+  NOT TAKEN: the request inside the last tool result. The cache then served 6,469 of 6,954 tokens, but the model took it for output and went on working (a checkpoint in 1 of 12 tries, four wordings).
+- Dropped after a measurement: files named in the task attached to it (no faster), refusing a broad test run right after the same quick one (2 of 40 refusals were that).
