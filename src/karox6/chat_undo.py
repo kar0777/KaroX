@@ -193,6 +193,7 @@ class TurnHistory:
         else:
             hint = "  /redo puts the turn back"
         chat.write(chat.paint("dim", hint) + "\n")
+        chat.ahead.start()
 
     async def redo(self) -> None:
         chat = self.chat
@@ -211,3 +212,4 @@ class TurnHistory:
         title = clip(plain_text(record.prompt), 70)
         chat.write(f"redid: {chat.paint('bold', title)}\n")
         chat.write(chat.paint("dim", f"  {files}") + "\n")
+        chat.ahead.start()

@@ -34,7 +34,8 @@ async def prepare(
     """Load ``model`` with a window an agent can work in and say how large it is."""
     about = await _post(http, root, "/api/show", {"model": model})
     facts = about.get("model_info") or {}
-    most = max((v for k, v in facts.items() if k.endswith(".context_length")), default=WINDOW)
+    limits = [v for k, v in facts.items() if k.endswith(".context_length") and v]
+    most = max(limits, default=max(WINDOW, wanted or 0, _own_window(about)))
     think = None
     if "thinking" in (about.get("capabilities") or []):
         think = tuple((about.get("thinking") or {}).get("values") or (False, True))
@@ -66,16 +67,19 @@ async def _post(
     if reply.status_code >= 400:
         raise http_error(reply.status_code, reply.text, reply.headers)
     data = reply.json()
+    if isinstance(data, dict) and data.get("error"):
+        raise http_error(500, reply.text, reply.headers)
     return data if isinstance(data, dict) else {}
 
 
 async def _load(http: httpx.AsyncClient, root: str, model: str, window: int) -> None:
     body = {"model": model, "options": {"num_ctx": window}, "keep_alive": KEEP_ALIVE}
-    await _post(http, root, "/api/generate", body)
+    await _post(http, root, "/api/generate", {**body, "stream": False})
 
 
 async def _loaded(http: httpx.AsyncClient, root: str, model: str) -> dict[str, Any]:
-    running = (await http.get(root + "/api/ps")).json().get("models") or []
+    reply = await http.get(root + "/api/ps")
+    running = (reply.json().get("models") or []) if reply.status_code == 200 else []
     names = (model, f"{model}:latest")
     return next((m for m in running if m.get("name") in names or m.get("model") in names), {})
 
@@ -168,8 +172,8 @@ def as_chunk(data: dict[str, Any], calls_before: int) -> dict[str, Any]:
     }
     chunk: dict[str, Any] = {"model": data.get("model"), "choices": [{"index": 0, "delta": delta}]}
     if data.get("done"):
-        cut = data.get("done_reason") == "length"
-        chunk["choices"][0]["finish_reason"] = "length" if cut else "stop"
+        # "unload" is a model taken away in the middle of its reply: not an end.
+        chunk["choices"][0]["finish_reason"] = data.get("done_reason") or "stop"
         chunk["usage"] = {
             "prompt_tokens": data.get("prompt_eval_count"),
             "completion_tokens": data.get("eval_count"),

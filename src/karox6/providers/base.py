@@ -17,6 +17,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
+from karox6.addresses import is_local
 from karox6.core.messages import Message, ToolCall, Usage
 
 if TYPE_CHECKING:
@@ -131,19 +132,23 @@ class Provider(Protocol):
 class HttpClient:
     """The connection pool of a provider: opened by its first request, kept for the next."""
 
+    base_url: str
     timeout_s: float
     _client: httpx.AsyncClient | None
 
     def _proxied(self) -> bool:
         """Whether a proxy set on this computer stands between KaroX and the server."""
-        return True
+        return not (self.base_url.startswith("http://") and is_local(self.base_url))
+
+    def _open(self) -> httpx.AsyncClient:
+        import httpx
+
+        timeout = httpx.Timeout(self.timeout_s, connect=30.0)
+        return httpx.AsyncClient(timeout=timeout, trust_env=self._proxied())
 
     def _http(self) -> httpx.AsyncClient:
         if self._client is None:
-            import httpx
-
-            timeout = httpx.Timeout(self.timeout_s, connect=30.0)
-            self._client = httpx.AsyncClient(timeout=timeout, trust_env=self._proxied())
+            self._client = self._open()
         return self._client
 
     async def aclose(self) -> None:

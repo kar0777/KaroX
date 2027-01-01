@@ -8,6 +8,7 @@ from tests.tui_kit import FakeTerm, make_app
 
 from karox6.chat_ahead import FILLER
 from karox6.core.config import SessionConfig
+from karox6.core.messages import Message
 from karox6.providers.base import ProviderError
 
 LOCAL = "http://127.0.0.1:11434/v1"
@@ -137,3 +138,47 @@ def test_a_stopped_turn_is_not_read_again_and_a_new_model_is(tmp_path):
 
     asyncio.run(talk())
     assert model.log == ["load other", "read", "load other", "read"]
+
+
+def test_a_reading_that_was_replaced_starts_nothing(tmp_path):
+    """A model that is loaded in the same moment another one is chosen."""
+    model = LocalModel([])
+    app, _ = make_app(tmp_path, [], SlowTyper(()), effort_base_url=LOCAL)
+    app.provider = app.session.provider = model
+
+    async def talk():
+        app.ahead.start()
+        first = app.ahead._task
+        while model.log != ["load test"]:
+            await asyncio.sleep(0)
+        app.ahead._task = None  # its cancellation comes too late to be seen
+        app.ahead.start()
+        await asyncio.sleep(0.05)
+        assert first.done()
+        await app.close()
+
+    asyncio.run(talk())
+    assert model.log == ["load test", "load test", "read"]
+
+
+def test_compacting_does_not_wait_for_it_and_the_short_version_is_read(tmp_path):
+    model = LocalModel([], reads=60)
+    app, _ = make_app(tmp_path, [], SlowTyper(()), effort_base_url=LOCAL)
+    app.provider = app.session.provider = model
+
+    async def talk():
+        app.session.extend([Message("user", "a"), Message("assistant", "b"), Message("user", "c")])
+        app.ahead.start()
+        await asyncio.sleep(0.05)
+
+        async def compact(**_):
+            model.log.append("compact")
+            return []
+
+        app.session.context.compact = compact
+        await app.sessions.compact()
+        await asyncio.sleep(0.05)
+        await app.close()
+
+    asyncio.run(talk())
+    assert model.log == ["load test", "all", "stopped", "compact", "load test", "all", "stopped"]

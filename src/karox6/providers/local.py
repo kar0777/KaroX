@@ -10,7 +10,6 @@ import json
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from karox6.addresses import is_local
 from karox6.providers import ollama
 from karox6.providers.base import (
     DeltaCallback,
@@ -29,6 +28,7 @@ if TYPE_CHECKING:
     import httpx
 
 ASK_TIMEOUT_S = 5.0
+NOT_LOADED = 0  # LM Studio loads a model with the first request
 TIGHT = 12_000  # below this a file or two fill the window
 
 
@@ -40,9 +40,6 @@ class LocalProvider(OpenAIChatProvider):
     _asked: str | None = None
     _loading: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     _ollama: ollama.OllamaModel | None = field(default=None, repr=False)
-
-    def _proxied(self) -> bool:
-        return not (self.base_url.startswith("http://") and is_local(self.base_url))
 
     async def _attempt(
         self, request: ModelRequest, on_delta: DeltaCallback | None = None
@@ -63,9 +60,12 @@ class LocalProvider(OpenAIChatProvider):
         """Have the server get ``model`` ready, once (chat_ahead does it early)."""
         async with self._loading:
             # The import and the certificates take a tenth of a second: not while someone types.
-            http = await asyncio.to_thread(self._http)
+            # (Kept here and not by the thread, which a cancelled load() leaves running.)
+            if self._client is None:
+                self._client = await asyncio.to_thread(self._open)
             import httpx
 
+            http = self._client
             http.headers.update(self.headers)
             if self.api_key:  # a server behind a gateway, or llama.cpp with --api-key
                 http.headers["Authorization"] = f"Bearer {self.api_key}"
@@ -76,18 +76,21 @@ class LocalProvider(OpenAIChatProvider):
                 sure = await self._ask(model)
             except httpx.TransportError as exc:
                 raise network_error(exc) from exc
+            except json.JSONDecodeError as exc:
+                raise ProviderError("server", f"invalid JSON from server: {exc}") from exc
             self._asked = model if sure else None
 
     async def _ask(self, model: str) -> bool:
-        """Which server this is and how large a window it gives ``model``; False when it was
-        too busy to say, to ask again with the next request."""
+        """Which server this is and how large a window it gives ``model``; False when it could
+        not say yet (busy, no key, model not loaded), to ask again with the next request."""
         import httpx
 
         root = self.base_url.rstrip("/").removesuffix("/v1")
-        self._ollama, sure = None, True
+        self._ollama, self.window, sure = None, None, True
         try:
             reply = await self._http().get(root + "/api/version", timeout=ASK_TIMEOUT_S)
             is_ollama = "version" in _page(reply)
+            sure = reply.status_code not in (401, 403) and reply.status_code < 500
         except httpx.ConnectError:
             raise
         except httpx.TransportError:
@@ -96,7 +99,8 @@ class LocalProvider(OpenAIChatProvider):
             self._ollama = await ollama.prepare(self._http(), root, model, self.wanted)
             self.window = self._ollama.window
         else:
-            self.window = await self._window(root, model)
+            window = await self._window(root, model)
+            self.window, sure = window or None, sure and window != NOT_LOADED
         self._advise(model)
         return sure
 
@@ -112,8 +116,8 @@ class LocalProvider(OpenAIChatProvider):
 
     async def _window(self, root: str, model: str) -> int | None:
         for entry in _rows((await self._get(root + "/api/v0/models")).get("data")):  # LM Studio
-            if entry.get("id") == model and entry.get("loaded_context_length"):
-                return _size(entry["loaded_context_length"])
+            if entry.get("id") == model:
+                return _size(entry.get("loaded_context_length")) or NOT_LOADED
         props = (await self._get(root + "/props")).get("default_generation_settings")  # llama.cpp
         if isinstance(props, dict) and _size(props.get("n_ctx")):
             return _size(props["n_ctx"])

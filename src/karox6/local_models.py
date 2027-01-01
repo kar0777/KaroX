@@ -130,7 +130,9 @@ def pull(server: LocalServer, model: str, write: Callable[[str], None]) -> None:
         with httpx.stream(
             "POST", url, json={"model": model}, timeout=None, trust_env=False
         ) as reply:
-            for line in reply.iter_lines():
+            if reply.status_code >= 400:
+                raise OSError(f"Ollama answers HTTP {reply.status_code}: {reply.read()[:200]!r}")
+            for line in filter(str.strip, reply.iter_lines()):
                 step: dict[str, Any] = json.loads(line)
                 if step.get("error"):
                     raise ValueError(step["error"])

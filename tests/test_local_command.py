@@ -1,18 +1,22 @@
 """`karox local`: a model on this computer, found or downloaded."""
 
+import argparse
 import asyncio
 import json
 import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 
 import pytest
 
 from karox6 import cli, cli_session, local_models
+from karox6.chat_start import ChatStart
 from karox6.credentials import save_key
 from karox6.local_models import LocalServer, choose, find_servers, pull, suggestion
 from karox6.providers import make_provider
 from karox6.settings import load_settings, saved_providers
+from karox6.setup import Choice
 
 OLLAMA = "http://127.0.0.1:11434/v1"
 
@@ -106,9 +110,14 @@ def server():
         def do_POST(self):
             wanted = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["model"]
             steps = [{"status": "pulling"}, {"total": 200, "completed": 100}]
+            if wanted == "page":
+                self.send_response(404)
+                self.end_headers()
+                self.wfile.write(b"404 page not found")
+                return
             ends = {"nope": {"error": "no such model"}, "half": {"status": "pulling"}}
             steps.append(ends.get(wanted, {"status": "success"}))
-            self._send("".join(json.dumps(s) + "\n" for s in steps).encode())
+            self._send("\n".join(json.dumps(s) + "\n" for s in steps).encode())
 
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), Pages)
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
@@ -127,6 +136,8 @@ def test_a_running_server_is_found_and_a_model_is_downloaded(server, monkeypatch
         pull(found[0], "nope", said.append)
     with pytest.raises(OSError, match="stopped before"):
         pull(found[0], "half", said.append)
+    with pytest.raises(OSError, match="page not found"):
+        pull(found[0], "page", said.append)
     for url, proxied in ((found[0].base_url, False), ("https://api.example.com/v1", True)):
         client = make_provider("openai-chat", base_url=url, api_key=None)._http()
         assert client.trust_env is proxied
@@ -153,7 +164,8 @@ def test_the_key_of_the_usual_provider_does_not_go_to_the_local_server(monkeypat
     home.mkdir()
     monkeypatch.setenv("KAROX_HOME", str(home))
     lines = 'model = "gpt"\nbase_url = "https://api.openai.com/v1"\nsaved_key = "openai"\n'
-    (home / "config.toml").write_text(lines + 'api_key_env = "SECRET"\n')
+    limits = "context_window = 200000\nprice_input = 2.0\nmax_cost = 1.0\n"
+    (home / "config.toml").write_text(lines + limits + 'api_key_env = "SECRET"\n')
     save_key(home, "sk-unnamed")
     monkeypatch.setenv("SECRET", "sk-secret")
     monkeypatch.setenv("KAROX_API_KEY", "sk-karox")
@@ -163,5 +175,17 @@ def test_the_key_of_the_usual_provider_does_not_go_to_the_local_server(monkeypat
     monkeypatch.setattr(cli, "chat", lambda args, parser: seen.append(args) or 0)
     assert cli.main(["local"]) == 0
     assert cli_session.provider(seen[0]).api_key is None
+    # Nor are its window, prices and cost limit those of this computer's model.
+    assert (seen[0].context_window, seen[0].price_input, seen[0].max_cost) == (None, None, None)
     assert not {"SECRET", "KAROX_API_KEY"} & set(os.environ)  # nor do the agent's commands see it
     assert load_settings()["model"] == "gpt"  # the user's default stays
+
+
+@pytest.mark.parametrize("url", [OLLAMA, "http://192.168.1.50:11434/v1", "http://gpu-box:8000/v1"])
+def test_a_server_chosen_in_the_setup_gets_no_key_of_another(monkeypatch, url):
+    monkeypatch.setenv("KAROX_API_KEY", "sk-karox")
+    args = argparse.Namespace(api_key_env="KAROX_API_KEY")
+    start = SimpleNamespace(args=args, app=None, stashed_key="sk-karox")
+    ChatStart.adopt(start, Choice("openai-chat", url, "m", None))
+    assert args.api_key_env is None
+    assert "KAROX_API_KEY" not in os.environ

@@ -95,9 +95,11 @@ class Sessions:
         if len(chat.session.messages) < 3:
             chat.write("nothing to compact yet\n")
             return
+        chat.ahead.stop()
         await chat.work.run_turn(
             functools.partial(self._compact_history, keep), "compacting context"
         )
+        chat.ahead.start()
 
     async def _compact_history(self, keep: str = "") -> str:
         chat = self.chat

@@ -57,8 +57,8 @@ class ReadAhead:
                 return
             request = session.requests.build()
             await load(request.model)
-            if self._over:
-                return
+            if self._over or self._task is not asyncio.current_task():
+                return  # the message is here, or another start() took over
             self._reading = asyncio.create_task(self._read(provider, request))
             await self._reading
 
@@ -82,6 +82,5 @@ class ReadAhead:
 
     async def close(self) -> None:
         self._drop()
-        if self._task is not None:
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._task
+        left = [t for t in (self._task, self._reading) if t is not None]
+        await asyncio.gather(*left, return_exceptions=True)

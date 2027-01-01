@@ -106,6 +106,7 @@ class ModelChoice:
         chat = self.chat
         from karox6.providers import make_provider
 
+        await chat.ahead.close()  # before the connection it uses
         old = chat.provider
         chat.provider = make_provider(kind, base_url=base_url or None, api_key=key)
         chat.session.provider = chat.provider

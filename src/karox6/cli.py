@@ -146,7 +146,8 @@ def _local(argv: list[str], settings: dict[str, Any]) -> tuple[list[str], dict[s
         settings = {**settings, "api_key_env": ""}
     if not saved_providers() and not settings.get("model"):  # the first start: `karox` from now on
         save_provider(server.key, values)
-    kept = {k: v for k, v in settings.items() if k not in PROVIDER_KEYS or k == "api_key_env"}
+    theirs = {*PROVIDER_KEYS, "context_window", "max_cost"} - {"api_key_env"}
+    kept = {k: v for k, v in settings.items() if k not in theirs and k[:6] != "price_"}
     return (rest if rest[:1] in (["run"], ["chat"]) else ["chat", *rest]), {**kept, **values}
 
 

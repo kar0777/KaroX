@@ -87,6 +87,11 @@ https://github.com/user-attachments/assets/412a993c-6663-4246-88f7-f9d73d02cc20
 karox local
 ```
 
+<p align="center">
+  <img src="docs/assets/karox-local-demo.webp" alt="karox local finds a bug and fixes it with a 4B model on a processor" width="860"><br>
+  <sub>A 4B model (qwen3.5:4b) on four processor cores, no graphics card. After Enter the film runs 10 times faster: the fix took 3 minutes.</sub>
+</p>
+
 No key, no account, no bill, and your code stays on your computer. KaroX finds Ollama, LM Studio, llama.cpp or vLLM. If there is no model yet, it offers one that fits your memory.
 
 Small models drown in what coding agents tell them before your task even begins. This is the first request each one sends, instructions and tools together:

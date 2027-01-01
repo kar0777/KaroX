@@ -287,6 +287,8 @@ class Session:
         self.context.input_tokens = 0
         self.context.cached_tokens = 0
         self.requests.effort = None
+        if getattr(self.provider, "window", None):  # of a local server, for the old model
+            self.provider.window = None  # type: ignore[attr-defined]
         if provider_changed:
             for message in self.messages:
                 message.extra = {}

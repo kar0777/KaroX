@@ -12,7 +12,12 @@ KINDS = ("openai-chat", "openai-responses", "anthropic", "gemini")
 
 
 def _maybe_ollama(base_url: str | None) -> bool:
-    return f":{OLLAMA_PORT}" in (base_url or "")
+    from urllib.parse import urlsplit
+
+    try:
+        return urlsplit(base_url or "").port == OLLAMA_PORT
+    except ValueError:
+        return False
 
 
 def make_provider(
