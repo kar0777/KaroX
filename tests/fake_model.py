@@ -62,7 +62,10 @@ class _Handler(BaseHTTPRequestHandler):
             body = json.loads(raw or b"{}")
         except ValueError:
             body = {}
-        reply, number = model._next(body)
+        if body.get("max_tokens") == 1:  # a local model is read ahead (chat_ahead)
+            reply, number = Reply(text="."), 0
+        else:
+            reply, number = model._next(body)
         try:
             if reply.first_byte_delay:
                 time.sleep(reply.first_byte_delay)
@@ -83,6 +86,8 @@ class _Handler(BaseHTTPRequestHandler):
                 self._whole(reply, number)
         except (BrokenPipeError, ConnectionError, OSError):
             model.dropped += 1  # the client went away (a cancelled turn)
+        finally:
+            model.answered += body.get("max_tokens") != 1
 
     def _usage(self, reply: Reply, number: int) -> dict[str, Any]:
         if reply.usage is not None:
@@ -163,6 +168,7 @@ class FakeModel:
         self.replies = list(replies or [])
         self.requests: list[dict[str, Any]] = []
         self.dropped = 0
+        self.answered = 0
         self._lock = threading.Lock()
         self._server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
         self._server.daemon_threads = True

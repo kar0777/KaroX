@@ -76,6 +76,7 @@ class ModelChoice:
     async def _choose(self) -> Any:
         """The questions of /setup: a setup.Choice, or None. Leaving them raises."""
         chat = self.chat
+        from karox6.local_models import find_servers
         from karox6.setup import run_setup
 
         return await run_setup(
@@ -85,6 +86,7 @@ class ModelChoice:
             chat.config.home,
             picker=chat.picker,
             busy=chat.work.busy,
+            find=find_servers,
         )
 
     async def setup(self) -> None:
@@ -104,6 +106,7 @@ class ModelChoice:
         chat = self.chat
         from karox6.providers import make_provider
 
+        await chat.ahead.close()  # before the connection it uses
         old = chat.provider
         chat.provider = make_provider(kind, base_url=base_url or None, api_key=key)
         chat.session.provider = chat.provider
@@ -126,6 +129,7 @@ class ModelChoice:
         with contextlib.suppress(Exception):
             await old.aclose()
         self._check_effort()
+        chat.ahead.start()
         chat.write(f"now using {model}\n")
 
     async def provider_command(self, arg: str) -> None:
@@ -305,5 +309,6 @@ class ModelChoice:
             chat.config.model = chosen
             chat.session.forget_model_state(provider_changed=False)
             self._check_effort()
+            chat.ahead.start()
         chat.write(f"model: {chat.config.model}\n")
         chat.write(chat.paint("dim", f"  {chat.session.model().describe()}") + "\n")

@@ -7,9 +7,11 @@ import os
 import time
 
 import pytest
+from tests.finalcheck_kit import git
 from tests.tool_fs_kit import call, edit, read
 
 from karox6.tools.edit import EditTool
+from karox6.tools.files import FileTracker
 from karox6.tools.fs import ReadTool, WriteTool
 
 
@@ -242,3 +244,92 @@ def test_lines_of_many_matches_are_counted_in_one_pass():
     began = time.monotonic()
     assert len(_match_lines("0,1\n" * 200_000, "0")) == 200_000
     assert time.monotonic() - began < 5
+
+
+def test_write_replaces_an_unread_stub_that_git_has_and_shows_a_longer_file(ctx):
+    ws = ctx.workspace
+    (ws / "stub.py").write_text("def to_rna(strand):\n    pass\n")
+    (ws / "long.py").write_text("".join(f"line_{n} = {n}\n" for n in range(100)))
+    (ws / "huge.py").write_text("x = 1\n" * 5000)
+    git(ws, "init", "-q")
+    git(ws, "add", "-A")
+    git(ws, "commit", "-qm", "x")
+    (ws / "own.txt").write_text("not in git\n")
+    ctx.files = FileTracker(ws)
+
+    def write(name):
+        return call(WriteTool(), ctx, file_path=name, content="new\n")
+
+    done = write("stub.py")
+    assert not done.is_error
+    assert done.content.endswith("had not read:\n- def to_rna(strand):\n-     pass")
+    assert (ws / "stub.py").read_text() == "new\n"
+    assert "def" not in write("stub.py").content  # its own text now
+    refused = write("long.py")
+    assert refused.is_error
+    assert "100: line_99 = 99" in refused.content
+    assert not write("long.py").is_error  # it has seen it
+    for name in ("huge.py", "own.txt"):
+        assert write(name).is_error
+        assert write(name).content.endswith("Read it first, then retry.")
+    git(ws, "checkout", "-q", "stub.py")
+    (ws / "stub.py").write_text("changed by someone\n")  # git has another version
+    assert "changed on disk" in write("stub.py").content
+
+
+def test_write_loses_nothing_git_does_not_have(ctx, monkeypatch):
+    ws = ctx.workspace
+    for name in ("hidden.py", "skipped.py", "late.py", "read.py"):
+        (ws / name).write_text("x = 1\n")
+    (ws / "wide.py").write_text("x = '" + "a" * 5000 + "'\n")
+    (ws / "tall.py").write_text("x\n" * 3000)
+    git(ws, "init", "-q")
+    git(ws, "add", "-A")
+    git(ws, "commit", "-qm", "x")
+    git(ws, "update-index", "--assume-unchanged", "hidden.py")
+    git(ws, "update-index", "--skip-worktree", "skipped.py")
+    ctx.files = FileTracker(ws)
+    for name in ("hidden.py", "skipped.py"):
+        (ws / name).write_text("mine = 1\n")
+    call(ReadTool(), ctx, file_path="read.py")
+    (ws / "read.py").write_text("x = 1  # and a newer version\n")
+    git(ws, "commit", "-qam", "y")
+    in_git = FileTracker.in_git
+
+    def and_then_the_user_saves(files, path):
+        known = in_git(files, path)
+        if path.name == "late.py":
+            path.write_text("mine = 2\n")
+        return known
+
+    monkeypatch.setattr(FileTracker, "in_git", and_then_the_user_saves)
+    for name in ("hidden.py", "skipped.py", "late.py", "read.py", "wide.py", "tall.py"):
+        before = (ws / name).read_text()
+        for _ in range(2):
+            assert call(WriteTool(), ctx, file_path=name, content="new\n").is_error, name
+        assert name == "late.py" or (ws / name).read_text() == before
+    assert (ws / "late.py").read_text() == "mine = 2\n"
+
+
+def test_an_unread_link_is_not_written_through(ctx, tmp_path_factory):
+    ws, outside = ctx.workspace, tmp_path_factory.mktemp("home") / "notes.txt"
+    outside.write_text("mine\n")
+    try:
+        (ws / "notes.txt").symlink_to(outside)
+    except OSError:
+        pytest.skip("no right to make links here")
+    git(ws, "init", "-q")
+    git(ws, "add", "-A")
+    git(ws, "commit", "-qm", "x")
+    ctx.files = FileTracker(ws)
+    assert call(WriteTool(), ctx, file_path="notes.txt", content="new\n").is_error
+    assert outside.read_text() == "mine\n"
+    assert "mine" not in call(ReadTool(), ctx, file_path="docs/notes.txt").content
+    (ws / "docs").mkdir()
+    (ws / "docs" / "other.txt").write_text("ours\n")
+    git(ws, "add", "-A")
+    (ws / "docs" / "other.txt").unlink()
+    (ws / "docs").rmdir()
+    (outside.parent / "other.txt").write_text("mine\n")
+    (ws / "docs").symlink_to(outside.parent, target_is_directory=True)
+    assert "mine" not in call(ReadTool(), ctx, file_path="src/other.txt").content

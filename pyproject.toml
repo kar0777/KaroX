@@ -5,13 +5,14 @@ build-backend = "hatchling.build"
 [project]
 name = "karox6"
 dynamic = ["version"]
-description = "KaroX 6: a small, fast coding-agent CLI (headless, TUI, MCP) on one core"
-readme = "README.md"
+description = "A light coding agent for the terminal: cloud models, or one on your own computer"
+readme = "docs/pypi.md"
 requires-python = ">=3.12"
 license = "MIT"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 authors = [{ name = "KaroX contributors" }]
 classifiers = [
+    "Development Status :: 4 - Beta",
     "Programming Language :: Python :: 3",
     "Operating System :: OS Independent",
     "Environment :: Console",
@@ -27,9 +28,11 @@ mcp = []
 
 [project.scripts]
 karox = "karox6.cli:main"
+karox6 = "karox6.cli:main"  # `uvx karox6`
 
 [project.urls]
 Repository = "https://github.com/kar0777/KaroX"
+Changelog = "https://github.com/kar0777/KaroX/blob/main/CHANGELOG.md"
 
 [dependency-groups]
 dev = [
@@ -57,7 +60,7 @@ packages = ["src/karox6"]
 
 [tool.hatch.build.targets.sdist]
 include = [
-    "src/karox6", "tests", "README.md", "LICENSE", "THIRD_PARTY_NOTICES.md",
+    "src/karox6", "tests", "README.md", "docs/pypi.md", "LICENSE", "THIRD_PARTY_NOTICES.md",
     "install.ps1", "install.sh", "uninstall.ps1", "uninstall.sh",
 ]
 

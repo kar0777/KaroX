@@ -14,6 +14,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 from urllib.parse import urlsplit
 
+from karox6.addresses import is_local
 from karox6.effort_families import FAMILIES, UNIVERSAL_EFFORTS, EffortFamily, base_name
 
 OFF_VALUES = frozenset({"off", "default", "none"})
@@ -141,7 +142,8 @@ def parse_effort(
         return None
     if effort == "none":
         levels, family, _label = _effort_facts(provider_name, model, rules, base_url)
-        if family is None and "none" not in (levels or ()):
+        # A model server of one's own takes it for what it says (Ollama: think false).
+        if family is None and "none" not in (levels or ()) and not is_local(base_url):
             return None
     return effort
 

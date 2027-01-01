@@ -3,8 +3,9 @@ import tomllib
 
 from karox6 import cli_args, cli_session
 from karox6.credentials import load_key, save_key
+from karox6.providers.presets import PRESETS
 from karox6.settings import save_settings
-from karox6.setup import PRESETS, run_setup
+from karox6.setup import run_setup
 
 
 def test_setup_saves_choice_and_key(tmp_path, monkeypatch):
@@ -281,3 +282,32 @@ def test_a_keyless_server_never_gets_a_key_of_its_name(tmp_path, monkeypatch):
     choice = asyncio.run(run_setup(read, secret, out.append, tmp_path, lister=_no_list))
     assert choice.key is None
     assert load_key(tmp_path, choice.name) is None  # nor at the next start
+
+
+def test_a_model_server_on_this_computer_comes_first(tmp_path, monkeypatch):
+    from karox6.local_models import LocalServer
+
+    monkeypatch.setenv("KAROX_CONFIG", str(tmp_path / "config.toml"))
+    monkeypatch.setenv("KAROX_LOCAL_SERVERS", "1")
+    asked = []
+
+    async def find():
+        return [
+            LocalServer("LM Studio", "http://127.0.0.1:1234/v1", ("qwen3.5-9b",)),
+            LocalServer("Ollama", "http://127.0.0.1:11434/v1", ()),  # runs, but has no model
+        ]
+
+    async def lister(kind, base_url, key):
+        asked.append((base_url, key))
+        return ["qwen3.5-9b"]
+
+    async def secret(prompt):
+        raise AssertionError(f"asked for a key: {prompt}")
+
+    read, _secret, out = _talk(["1", "1"])
+    choice = asyncio.run(
+        run_setup(read, secret, out.append, tmp_path / "home", lister=lister, find=find)
+    )
+    assert (choice.name, choice.model) == ("lm-studio", "qwen3.5-9b")
+    assert "1. LM Studio on this computer: qwen3.5-9b" in "".join(out)
+    assert len(asked) == 1

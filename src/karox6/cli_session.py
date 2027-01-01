@@ -117,6 +117,7 @@ def provider(args: argparse.Namespace) -> Any:
         args.provider or default_provider(args.model, args.base_url),
         base_url=args.base_url,
         api_key=api_key,
+        window=args.context_window,
         timeout_s=args.request_timeout,
         stream=not args.no_sse,
     )

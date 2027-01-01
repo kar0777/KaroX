@@ -26,6 +26,7 @@ class Sessions:
         fresh.take_history(old.messages, old.usage, old.cost_usd, old.session_id)
         chat.session = fresh
         chat.history.forget()
+        chat.ahead.start()
         chat.write(
             f"forked: now in {fresh.session_id}, a copy of {old.session_id} "
             f"({len(fresh.messages)} messages)\n"
@@ -37,6 +38,7 @@ class Sessions:
         chat = self.chat
         chat.session = chat._new_session()
         chat.history.forget()
+        chat.ahead.start()
         chat.write(f"new session {chat.session.session_id}\n")
 
     def show_saved(self) -> None:
@@ -68,6 +70,7 @@ class Sessions:
         else:
             chat.session = chat._new_session(**kwargs)
             chat.history.forget()
+            chat.ahead.start()
             count = len(chat.session.messages)
             chat.view.replay()
             chat.write(f"resumed {chat.session.session_id} ({count} messages)\n")
@@ -92,9 +95,11 @@ class Sessions:
         if len(chat.session.messages) < 3:
             chat.write("nothing to compact yet\n")
             return
+        chat.ahead.stop()
         await chat.work.run_turn(
             functools.partial(self._compact_history, keep), "compacting context"
         )
+        chat.ahead.start()
 
     async def _compact_history(self, keep: str = "") -> str:
         chat = self.chat

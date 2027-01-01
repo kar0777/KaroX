@@ -15,12 +15,18 @@ from typing import Any
 
 import httpx
 
+from karox6.addresses import is_local
+
 TIMEOUT_S = 20.0
 MAX_PAGES = 20
 
 
 class CatalogError(Exception):
     pass
+
+
+class StillLoading(CatalogError):
+    """llama.cpp reads its model from the disk and answers nothing else until it is there."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,16 +77,13 @@ async def list_entries(
         url = (base_url or "https://api.openai.com/v1").rstrip("/") + "/models"
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
         params = {}
+    direct = url.startswith("http://") and is_local(url)  # no proxy to one's own server
     found: list[ModelEntry] = []
     try:
-        async with httpx.AsyncClient(timeout=timeout_s, follow_redirects=False) as client:
+        async with httpx.AsyncClient(timeout=timeout_s, trust_env=not direct) as client:
             for _ in range(MAX_PAGES):
                 response = await _get(client, url, headers, params)
-                status = response.status_code
-                if status in (401, 403):
-                    raise CatalogError(f"the server refused the key (HTTP {status})")
-                if status >= 400:
-                    raise CatalogError(f"the server has no model list (HTTP {status})")
+                _check(response)
                 try:
                     data = response.json()
                 except ValueError as exc:
@@ -99,6 +102,16 @@ async def list_entries(
         raise CatalogError("the server listed no models")
     unique = {e.id: e for e in found}
     return sorted(unique.values(), key=lambda e: e.id.lower())
+
+
+def _check(response: httpx.Response) -> None:
+    status = response.status_code
+    if status in (401, 403):
+        raise CatalogError(f"the server refused the key (HTTP {status})")
+    if status == 503 and "loading model" in response.text.lower():
+        raise StillLoading("the server is still loading its model")
+    if status >= 400:
+        raise CatalogError(f"the server has no model list (HTTP {status})")
 
 
 MAX_REDIRECTS = 3

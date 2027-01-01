@@ -14,6 +14,7 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 from karox6 import update_process
+from karox6.chat_ahead import ReadAhead
 from karox6.chat_bridge import ChatBridge
 from karox6.chat_commands import APPROVAL_MODES
 from karox6.chat_dispatch import Commands
@@ -107,6 +108,8 @@ class ChatApp:
         self._initialize = initialize
         self._before_turn = before_turn
         self._session_task: asyncio.Task[Session] | None = None
+        self._opening = asyncio.Lock()
+        self.ahead = ReadAhead(self)
         self._display_factory = display_factory
         self._columns = columns  # terminal width in cells, for text that must not wrap
         self.view = Renderer(self, live, write_block)
@@ -148,6 +151,10 @@ class ChatApp:
     async def _ensure_session(self) -> None:
         if self.adopt_model is not None:
             raise NoModelYet
+        async with self._opening:  # the first message may come while the session opens
+            await self._open_session()
+
+    async def _open_session(self) -> None:
         if self._initialize is not None:
             if self._session_task is None:
                 kwargs = await self._initialize(self)
@@ -197,6 +204,8 @@ class ChatApp:
             # The first snapshot reads the whole project: start it while the user types.
             # Held here: a task that nothing refers to may be collected before it ends.
             self._warmup = asyncio.ensure_future(self.history.snapshot())
+        if self.adopt_model is None:
+            self.ahead.start()
         exit_armed = False
         while True:
             try:
@@ -231,6 +240,7 @@ class ChatApp:
 
     async def close(self) -> None:
         """Stop what the chat started beside it (the bridge and its Tailscale route)."""
+        await self.ahead.close()
         if self.updates.running:
             update_process.abort()  # kill the update's clone/pip instead of hanging on its timeouts
         if self.work.tasks:
@@ -261,11 +271,15 @@ class ChatApp:
         if self.adopt_model is not None:
             raise NoModelYet  # before the progress display starts
         phase = "Preparing session" if self._initialize is not None else "Model thinking"
-        return await self.work.run_turn(lambda: self._consume(text, label), phase)
+        status = await self.work.run_turn(lambda: self._consume(text, label), phase)
+        if status == "completed":
+            self.ahead.start()
+        return status
 
     # -- background work ------------------------------------------------------------
 
     async def _consume(self, text: str, label: str | None = None) -> str:
+        self.ahead.stop()
         await self._ensure_session()
         if self._before_turn is not None:
             await self._before_turn(self)

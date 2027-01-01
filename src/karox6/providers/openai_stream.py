@@ -87,7 +87,9 @@ class Accumulator:
         if data == "[DONE]":
             self.done = True
             return
-        chunk = json.loads(data)
+        self.feed_chunk(json.loads(data), on_delta)
+
+    def feed_chunk(self, chunk: dict[str, Any], on_delta: DeltaCallback | None) -> None:
         if isinstance(chunk, dict) and chunk.get("error"):
             raise body_error(chunk["error"])
         self._chunk(chunk, on_delta)

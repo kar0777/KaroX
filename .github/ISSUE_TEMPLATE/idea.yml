@@ -1,0 +1,11 @@
+name: Idea
+description: Something KaroX should do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What you want to get done
+      description: The situation, not only the solution. How do you do it today?
+    validations:
+      required: true

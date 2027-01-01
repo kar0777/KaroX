@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-6.0.0b12_beta-e0a23f" alt="Version 6.0.0b12 beta"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-6.0.0b13_beta-e0a23f" alt="Version 6.0.0b13 beta"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4bdc9c" alt="License: MIT"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-%3E%3D3.12-6f8a80" alt="Python 3.12 or newer"></a>
   <a href="#supported-by"><img src="https://img.shields.io/badge/supporters-33-7C3AED" alt="33 supporters"></a>
@@ -18,6 +18,7 @@
 
 <p align="center">
   <a href="#install">Install</a> ·
+  <a href="#local">Local models</a> ·
   <a href="#chatgpt">ChatGPT & Claude</a> ·
   <a href="#how-it-compares">Benchmarks</a> ·
   <a href="docs/guide.md">Guide</a> ·
@@ -36,7 +37,8 @@
 
 - **Solves as much as Claude Code and OpenCode**, on the same model and tasks ([numbers](#how-it-compares)).
 - **Light:** about 540 MB per task, against 1.3 GB for Claude Code and 2.6 GB for OpenCode.
-- **Any model:** OpenAI, Anthropic, Gemini, DeepSeek, GLM, OpenRouter, or a local Ollama.
+- **Any model:** OpenAI, Anthropic, Gemini, DeepSeek, GLM, OpenRouter.
+- **Made for local models too:** `karox local` works with Ollama, LM Studio, llama.cpp and vLLM ([more](#local)).
 - **No API key needed:** use the ChatGPT or Claude plan you already have.
 - **Uses websites and desktop apps:** through your Chrome or Edge, and Windows apps in the background, without taking your mouse.
 - **Asks before anything risky:** payments, uploads, destructive commands.
@@ -76,6 +78,34 @@ No key? Choose **"No API key: use ChatGPT or Claude in the browser"**.
 KaroX in the terminal:
 
 https://github.com/user-attachments/assets/412a993c-6663-4246-88f7-f9d73d02cc20
+
+<a id="local"></a>
+
+## <img src="docs/assets/icons/bolt.svg" width="24" height="24" alt=""> A model on your own computer
+
+```bash
+karox local
+```
+
+<p align="center">
+  <img src="docs/assets/karox-local-demo.webp" alt="karox local finds a bug and fixes it with a 4B model on a processor" width="860"><br>
+  <sub>A 4B model (qwen3.5:4b) on four processor cores, no graphics card. After Enter the film runs 10 times faster: the fix took 3 minutes.</sub>
+</p>
+
+No key, no account, no bill, and your code stays on your computer. KaroX finds Ollama, LM Studio, llama.cpp or vLLM. If there is no model yet, it offers one that fits your memory.
+
+Small models drown in what coding agents tell them before your task even begins. This is the first request each one sends, instructions and tools together:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/first-request-dark.png">
+  <img src="docs/assets/first-request-light.png" alt="Tokens in the first request: aider 876, pi 1,314, KaroX 2,892, OpenCode 7,149, Qwen Code 7,685, Codex 9,050, Claude Code 12,069" width="860">
+</picture>
+
+- **It works right after installing Ollama.** Ollama gives a model 4,096 tokens on most computers. Most agents do not fit their own instructions in that, and a longer conversation silently loses its beginning. KaroX asks for the window it needs. With nothing set up by hand it solved 10 of 10 small exercises, Aider 6, and Claude Code, Codex, OpenCode, pi and Qwen Code none ([numbers](docs/benchmarks.md#ollama-as-it-is-installed)).
+- **It does not make you wait.** The model loads and reads the instructions while you type. On four processor cores without a graphics card the first answer came after 8 seconds instead of 39.
+- **It leaves the memory to the model.** KaroX itself took 35 MB, six other agents 200 to 1,300. With the window set by hand for everybody, the seven came out level in what they solved with a 4B model, and pi was faster ([numbers](docs/benchmarks.md#a-small-model-on-an-ordinary-computer-seven-agents)).
+
+Details: [guide](docs/guide.md#a-model-on-this-computer).
 
 <a id="chatgpt"></a>
 
@@ -160,7 +190,7 @@ Every run, table and caveat, plus how to reproduce them: [docs/benchmarks.md](do
 
 ## <img src="docs/assets/icons/flask.svg" width="24" height="24" alt=""> Beta
 
-KaroX 6.0.0b12 is a beta. The terminal agent is the most mature part; the bridge and the chat UI are still growing. The command is `karox`, and the Python package is `karox6`.
+KaroX 6.0.0b13 is a beta. The terminal agent is the most mature part; the bridge and the chat UI are still growing. The command is `karox`, and the Python package is `karox6`.
 
 Found a bug or have an idea? [Open an issue](https://github.com/kar0777/KaroX/issues). Pull requests are welcome; CI runs lint, types, tests and a speed check on all three systems.
 

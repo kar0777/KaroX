@@ -13,9 +13,9 @@ import shutil
 import sys
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
 from karox6 import chat_input, cli_chat, cli_session, tui
+from karox6.addresses import own_server
 from karox6.chat_features import McpState
 from karox6.core.config import SessionConfig
 from karox6.core.store import resume_kwargs
@@ -140,6 +140,7 @@ class ChatStart:
     async def _choose_model(self) -> bool:
         """The setup list. False without a model: the chat opens all the same. /bridge needs
         none (ChatGPT or Claude does the thinking), and /setup adds one later."""
+        from karox6.local_models import find_servers
         from karox6.setup import run_setup
 
         try:
@@ -150,6 +151,7 @@ class ChatStart:
                 self.home,
                 picker=self.ui.dialogs.pick if self.ui is not None else None,
                 offer_bridge=True,
+                find=find_servers,
             )
         except KeyboardInterrupt:  # Esc in a step after the list
             return False
@@ -269,7 +271,7 @@ class ChatStart:
         if (
             self.asks_for_model
             or getattr(app.provider, "api_key", None)
-            or _local_url(getattr(app.provider, "base_url", self.args.base_url))
+            or own_server(getattr(app.provider, "base_url", self.args.base_url))
             or not (sys.stdin.isatty() and sys.stdout.isatty())
         ):
             return
@@ -293,7 +295,10 @@ class ChatStart:
         args.saved_key = choice.name
         if choice.key_env:
             args.api_key_env = choice.key_env
-        elif choice.key:  # what was just typed, not a variable set for another server
+        elif choice.key or own_server(choice.base_url):
+            # What was just typed, or none: not a variable set for another server, which
+            # the agent's commands must not see either.
+            os.environ.pop(args.api_key_env or "", None)
             args.api_key_env = None
         elif self.stashed_key is not None and args.api_key_env:
             os.environ[args.api_key_env] = self.stashed_key  # _provider() takes it out again
@@ -303,9 +308,3 @@ class ChatStart:
                 self.app.config.reasoning_effort, _note = self._effort()
             except ValueError:
                 self.app.config.reasoning_effort = None
-
-
-def _local_url(url: str | None) -> bool:
-    """A model server on this machine (Ollama, LM Studio, ...) usually needs no key."""
-    host = urlsplit(url or "").hostname or ""
-    return host in ("localhost", "127.0.0.1", "::1")

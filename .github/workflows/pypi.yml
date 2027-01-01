@@ -1,0 +1,46 @@
+# Puts a released version on PyPI. Started by hand only, with the tag of the release.
+# PyPI has to know this workflow first: pypi.org -> Publishing -> add a pending publisher
+# (project karox6, owner kar0777, repository KaroX, workflow pypi.yml, environment pypi).
+# The code of the tag runs in the first job, which has no right to publish.
+name: pypi
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag of the release, e.g. v6.0.0b13"
+        required: true
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --quiet build twine
+      - run: python -m build && python -m twine check --strict dist/*
+      - name: The tag is this version
+        env:
+          TAG: ${{ inputs.tag }}
+        run: ls "dist/karox6-${TAG#v}-py3-none-any.whl"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1

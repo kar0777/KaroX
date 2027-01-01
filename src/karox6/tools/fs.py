@@ -9,6 +9,7 @@ punctuation) is tried; a fallback is used only when it matches exactly one place
 
 from __future__ import annotations
 
+import asyncio
 import stat
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ from typing import Any
 from karox6.core.messages import IMAGE_MAX_BYTES, IMAGE_TYPES
 from karox6.tools.atomic import write_atomic
 from karox6.tools.base import ToolContext, ToolResult
+from karox6.tools.globs import list_files
 from karox6.tools.text_files import (
     READ_MAX_FILE_BYTES,
     code_page,
@@ -28,6 +30,8 @@ from karox6.tools.text_files import (
 READ_LIMIT = 2000
 READ_MAX_LINE = 2000
 READ_MAX_BYTES = 50 * 1024
+STUB_BYTES = 1_000  # an unread file this small is replaced, and then shown
+HELD_BYTES = 8_000  # one this small comes with the refusal to replace it
 
 
 def display(path: Path, ctx: ToolContext) -> str:
@@ -76,10 +80,27 @@ class ReadTool:
             return ToolResult(
                 "Error: invalid arguments: give file_path (or file_paths).", is_error=True
             )
-        result, _ = _read_file(
-            raw, ctx, int(args.get("offset") or 1), int(args.get("limit") or READ_LIMIT)
-        )
+        span = int(args.get("offset") or 1), int(args.get("limit") or READ_LIMIT)
+        result, _ = _read_file(raw, ctx, *span)
+        if result.is_error and not ctx.resolve(raw).exists():
+            named = await asyncio.to_thread(_of_that_name, ctx.resolve(raw).name, ctx)
+            if len(named) == 1 and named[0].stat().st_size <= HELD_BYTES:
+                found, _ = _read_file(str(named[0]), ctx, *span)
+                found.content = f"{result.content[7:]} The only file of that name:\n{found.content}"
+                return found
+            if named:
+                there = ", ".join(display(p, ctx) for p in named)
+                result.content += f" Of that name there is: {there}"
         return result
+
+
+def _of_that_name(name: str, ctx: ToolContext) -> list[Path]:
+    """Where a mistyped path may have meant to go; nothing when that could be anywhere."""
+    listed = sorted(p for p in list_files(ctx.workspace) if p.rpartition("/")[2] == name)
+    root = ctx.workspace.resolve()  # a link must not lead out of the project unasked
+    there = (ctx.workspace / p for p in listed[:6])
+    found = [p for p in there if p.is_file() and p.resolve().is_relative_to(root)]
+    return found if len(listed) <= 5 else []
 
 
 READ_MAX_FILES = 20
@@ -89,7 +110,7 @@ def _read_many(paths: list[str], ctx: ToolContext) -> ToolResult:
     parts: list[str] = []
     images: list[Path] = []
     errors = 0
-    budget = READ_MAX_BYTES
+    budget = most = min(READ_MAX_BYTES, ctx.result_chars)
     skipped: list[str] = []
     for raw in paths[:READ_MAX_FILES]:
         if budget <= 0:
@@ -107,14 +128,14 @@ def _read_many(paths: list[str], ctx: ToolContext) -> ToolResult:
         )
         parts.append(
             f"(Not read - this call reads at most {READ_MAX_FILES} files and "
-            f"{READ_MAX_BYTES // 1024} KB: {names}. Read them in another call.)"
+            f"{most // 1024} KB: {names}. Read them in another call.)"
         )
     failed = errors == len(parts) and not skipped
     return ToolResult("\n\n".join(parts), is_error=failed, images=images)
 
 
 def _read_file(
-    raw: str, ctx: ToolContext, offset: int, limit: int, max_bytes: int = READ_MAX_BYTES
+    raw: str, ctx: ToolContext, offset: int, limit: int, max_bytes: int | None = None
 ) -> tuple[ToolResult, int]:
     """One file's read result and the bytes of content it used."""
     path = ctx.resolve(raw)
@@ -150,6 +171,8 @@ def _read_file(
         )
     ctx.files.observe(path, info)  # from here on the model sees the file as it is
     ctx.files.record_read(path)
+    if max_bytes is None:
+        max_bytes = min(READ_MAX_BYTES, ctx.result_chars)
     return _numbered_lines(shown, lines, page, offset, limit, max_bytes=max_bytes)
 
 
@@ -244,9 +267,13 @@ class WriteTool:
         existed = path.exists()
         if existed and not path.is_file():  # reading a FIFO would wait for ever
             return ToolResult(f"Error: {shown} is not a regular file.", is_error=True)
-        old = b""
+        old, note = b"", ""
         if existed:
             stale = ctx.files.check_fresh(path)
+            if stale:
+                if not ctx.files.seen(path):
+                    stale, note = await asyncio.to_thread(_unread, path, ctx, stale)
+                stale = stale or ctx.files.check_fresh(path)
             if stale:
                 return ToolResult(f"Error: {stale}", is_error=True)
             try:
@@ -261,8 +288,32 @@ class WriteTool:
         lines = content.count("\n") + (0 if content.endswith("\n") or not content else 1)
         verb = "Updated" if existed else "Created"
         return ToolResult(
-            f"{verb} {shown} ({lines} lines).{outside_note(ctx, path)}", meta={"path": str(path)}
+            f"{verb} {shown} ({lines} lines).{outside_note(ctx, path)}{note}",
+            meta={"path": str(path)},
         )
+
+
+def _unread(path: Path, ctx: ToolContext, stale: str) -> tuple[str, str]:
+    """Why a file the model has not read is not replaced, or what to say after it was. A refusal
+    costs a small model two or three steps, most often for an empty stub: one that git has as
+    it is now is replaced at once, and a longer one comes with the refusal."""
+    st = path.stat()
+    data = path.read_bytes() if st.st_size <= HELD_BYTES else b"\0"
+    if is_binary(data) or not ctx.files.in_git(path):
+        return stale, ""
+    lines = _text_lines(data, utf16(data))[0]
+    if len(lines) > READ_LIMIT or any(len(line) > READ_MAX_LINE for line in lines):
+        return stale, ""  # it would not see all of it
+    if len(data) > STUB_BYTES:
+        result, _used = _read_file(str(path), ctx, 1, READ_LIMIT)
+        why = stale.rsplit(". ", 1)[0]
+        return f"{why}. Retry if nothing here gets lost:\n{result.content}", ""
+    # As a removal: shown like a file, a small model took it for what is there now.
+    ctx.files.observe(path, st)  # a change from now on is noticed
+    if not lines:
+        return "", ""
+    note = f" Your text replaced these {len(lines)} lines, which you had not read:\n"
+    return "", note + "\n".join(f"- {line}" for line in lines)
 
 
 def _as_before(content: str, old: bytes) -> bytes:

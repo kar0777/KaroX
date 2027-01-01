@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import os
 import sys
 from collections.abc import Sequence
 from pathlib import Path
@@ -73,12 +74,30 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 2
         sys.stderr.write(f"karox: {exc}; going on without the config file\n")
         settings = {}
+    if argv[:1] == ["local"] and not set(argv) & {"-h", "--help"}:
+        try:
+            chosen = _local(argv, settings)
+        except KeyboardInterrupt:  # at a question, a download or a server that still loads
+            sys.stderr.write("\n")
+            return EXIT_CODES["cancelled"]
+        if chosen is None:
+            return 1
+        argv, settings = chosen
     parser = build_parser(settings)
     if not argv and sys.stdin.isatty() and sys.stdout.isatty():
         argv = ["chat"]
     args = parser.parse_args(argv)
     if hasattr(args, "provider") and not args.provider:
         args.provider = cli_session.default_provider(args.model, args.base_url)
+    return _start(args, parser, argv, settings)
+
+
+def _start(
+    args: argparse.Namespace,
+    parser: argparse.ArgumentParser,
+    argv: list[str],
+    settings: dict[str, Any],
+) -> int:
     if args.command == "run":
         return _run(args, parser)
     if args.command == "chat":
@@ -97,6 +116,48 @@ def main(argv: Sequence[str] | None = None) -> int:
         return _debug_rss()
     parser.print_help()
     return 0
+
+
+def _local(argv: list[str], settings: dict[str, Any]) -> tuple[list[str], dict[str, Any]] | None:
+    """``karox local [MODEL] [run TASK...]`` as the command it stands for: the settings with
+    the model of this computer in place of the usual one (and of its key)."""
+    from karox6.local_models import choose
+    from karox6.settings import PROVIDER_KEYS, save_provider, saved_providers
+
+    rest = argv[1:]
+    wanted = rest.pop(0) if rest and rest[0] not in ("run", "chat") and rest[0][:1] != "-" else None
+
+    if wanted is None:  # named the way the other commands take it
+        named = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+        named.add_argument("-m", "--model")
+        wanted = named.parse_known_args(rest)[0].model
+
+    def write(text: str) -> None:
+        sys.stderr.write(text)
+        sys.stderr.flush()
+
+    def ask(question: str) -> str:
+        if not sys.stdin.isatty():
+            return "n"  # nobody is there to choose or to agree to a download
+        write(question)
+        return sys.stdin.readline() or "n"
+
+    chosen = choose(wanted, ask, write)
+    if chosen is None:
+        return None
+    server, model = chosen
+    values = {"provider": "openai-chat", "base_url": server.base_url, "model": model}
+    # Its own key name, which holds none: the unnamed key belongs to another server.
+    values["saved_key"] = f"local-{server.key}"
+    if not any(a.startswith("--api-key-env") for a in rest):
+        for name in ("KAROX_API_KEY", str(settings.get("api_key_env") or "")):
+            os.environ.pop(name, None)  # not for this server, nor for the agent's commands
+        settings = {**settings, "api_key_env": ""}
+    if not saved_providers() and not settings.get("model"):  # the first start: `karox` from now on
+        save_provider(server.key, values)
+    theirs = {*PROVIDER_KEYS, "context_window", "max_cost"} - {"api_key_env"}
+    kept = {k: v for k, v in settings.items() if k not in theirs and k[:6] != "price_"}
+    return (rest if rest[:1] in (["run"], ["chat"]) else ["chat", *rest]), {**kept, **values}
 
 
 def _plugin(args: argparse.Namespace) -> int:

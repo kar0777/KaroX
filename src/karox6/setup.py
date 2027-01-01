@@ -19,94 +19,18 @@ from urllib.parse import urlsplit
 
 from karox6.credentials import load_key, save_key
 from karox6.providers.catalog import CatalogError, columns, fetch, pick
+from karox6.providers.presets import PRESETS, Preset
 from karox6.settings import save_provider, saved_providers
 
 ReadLine = Callable[[str], Awaitable[str]]
 Write = Callable[[str], None]
 Lister = Callable[[str, str, str | None], Awaitable[list[Any]]]  # names or ModelEntry
 Picker = Callable[..., Awaitable[str | None]]  # (title, items, current, notes=...)
+Finder = Callable[[], Awaitable[list[Any]]]  # local_models.find_servers
 Busy = Callable[[str], AbstractContextManager[Any]]  # the chat's activity line
 
 SHOW_ALL = 300  # a list this long is printed whole; a longer one is filtered by typing
 
-
-@dataclass(frozen=True)
-class Preset:
-    label: str
-    name: str  # the saved provider's name ("" = from the URL)
-    provider: str
-    base_url: str
-    model: str  # "" = ask
-    key_url: str = ""  # where to get a key ("" = not known)
-    keyless: bool = False  # a server on this computer: no key to ask for
-
-
-PRESETS = (
-    Preset(
-        "ReformBoss - DeepSeek V4.1 Flash",
-        "reformboss",
-        "openai-chat",
-        "https://api.reformboss.com/v1",
-        "deepseek-v4.1-flash-1017",
-    ),
-    Preset(
-        "DeepSeek (official API)",
-        "deepseek",
-        "openai-chat",
-        "https://api.deepseek.com/v1",
-        "deepseek-chat",
-        "https://platform.deepseek.com/api_keys",
-    ),
-    Preset(
-        "OpenAI",
-        "openai",
-        "openai-chat",
-        "https://api.openai.com/v1",
-        "",
-        "https://platform.openai.com/api-keys",
-    ),
-    Preset(
-        "OpenRouter",
-        "openrouter",
-        "openai-chat",
-        "https://openrouter.ai/api/v1",
-        "",
-        "https://openrouter.ai/keys",
-    ),
-    Preset(
-        "Mistral",
-        "mistral",
-        "openai-chat",
-        "https://api.mistral.ai/v1",
-        "",
-        "https://console.mistral.ai/api-keys",
-    ),
-    Preset(
-        "Anthropic",
-        "anthropic",
-        "anthropic",
-        "https://api.anthropic.com",
-        "",
-        "https://console.anthropic.com/settings/keys",
-    ),
-    Preset(
-        "Google Gemini",
-        "gemini",
-        "gemini",
-        "https://generativelanguage.googleapis.com",
-        "",
-        "https://aistudio.google.com/apikey",
-    ),
-    Preset(
-        "Ollama on this computer (no key)",
-        "ollama",
-        "openai-chat",
-        "http://127.0.0.1:11434/v1",
-        "",
-        keyless=True,
-    ),
-    Preset("Other OpenAI-compatible server", "", "openai-chat", "", ""),
-)
 
 # First start only: no provider, no key. ChatGPT or Claude in the browser does the
 # thinking and works in this folder through /bridge.
@@ -150,16 +74,20 @@ async def run_setup(
     picker: Picker | None = None,
     offer_bridge: bool = False,
     busy: Busy | None = None,
+    find: Finder | None = None,
 ) -> Choice | None:
     """Ask, save and return the choice; None when the user leaves with an empty answer.
-    ``offer_bridge``: list the no-key way too (it returns BRIDGE_ONLY)."""
+    ``offer_bridge``: list the no-key way too (it returns BRIDGE_ONLY). ``find`` looks for
+    model servers on this computer: they come first, being ready and free."""
     saved = saved_providers()
     entries: list[tuple[str, Any]] = []
     labels: list[str] = []
     for name, table in saved.items():
         entries.append(("saved", name))
         labels.append(f"{name}: {table['model']} ({_host(table)})")
-    for p in PRESETS:
+    here = await _on_offer(saved, find)
+    known = {p.base_url for p in here}
+    for p in (*here, *(p for p in PRESETS if p.base_url not in known)):
         entries.append(("preset", p))
         labels.append(f"+ {p.label}")
     if offer_bridge:
@@ -195,6 +123,21 @@ async def run_setup(
     if kind == "saved":
         return await _saved(talk, item, saved[item])
     return await _new(talk, item)
+
+
+async def _on_offer(saved: dict[str, Any], find: Finder | None) -> list[Preset]:
+    """The servers with a model that run on this computer and are not saved yet."""
+    if find is None or os.environ.get("KAROX_LOCAL_SERVERS") == "0":
+        return []
+    urls = {table.get("base_url") for table in saved.values()}
+    out = []
+    for server in await find():
+        if server.models and server.base_url not in urls:
+            shown = ", ".join(server.models[:2]) + (", ..." if len(server.models) > 2 else "")
+            label = f"{server.name} on this computer: {shown} (free, no key)"
+            name = _free_name(server.key, server.base_url)
+            out.append(Preset(label, name, "openai-chat", server.base_url, "", keyless=True))
+    return out
 
 
 async def _saved(talk: _Talk, name: str, table: dict[str, Any]) -> Choice | None:

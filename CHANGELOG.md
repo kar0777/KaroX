@@ -2,6 +2,29 @@
 
 ## [Unreleased]
 
+## [6.0.0b13] - 2027-01-01
+
+### Added
+
+- `karox local`: work with a model on this computer, without a key or an account. It finds a running Ollama (also where `OLLAMA_HOST` says), LM Studio, llama.cpp or vLLM; with Ollama and no model yet it offers to download one that fits this computer's memory. `karox local run "TASK"` does one task. While llama.cpp is still loading its model, KaroX waits for it. The first start of `karox` lists the servers it finds at the top.
+- A model on this computer gets ready while you type: KaroX has it loaded and lets it read the instructions, later the conversation so far. On four processor cores without a graphics card (qwen3.5:4b) the first short answer was complete after 7.8 s instead of 38.5 s, and the answer to a second message began after 0.4 s instead of 7.4 s.
+
+### Changed
+
+- `write` on a file the model has not read: a short one that git has as it is now is replaced at once, and the lines it held are shown; a longer one comes with the refusal. Before, every refusal cost a small model two or three steps, most often for an empty stub.
+- `read` with a mistyped path: when the project has one file of that name, KaroX shows it and says so; with a few, it names them.
+- The package can also be started as `karox6`.
+- `final_check` no longer lists `__pycache__` and other caches as changed files: the test run makes them itself, and a model spent a step on deleting them.
+
+### Fixed
+
+- Ollama gives a model a window of 4,096 tokens on most computers and cuts off the beginning of a longer conversation without a word, so an agent forgets its task after a few steps. KaroX now asks for 32,768 (less when that does not fit the memory or brings the whole model onto the graphics card, more when your model is set up for more or you say so with `--context-window`).
+- LM Studio gave a model 8,192 tokens, so a small task already had its conversation shortened. KaroX has a model that is not loaded yet loaded with 32,768, or less when the memory holds no more.
+- The window of a loaded model in LM Studio, of llama.cpp and of vLLM is read from the server; before, KaroX took 400,000 tokens for granted. When it is too small to work in, KaroX says what to change.
+- A model that only passes through Ollama to its cloud (`:cloud`) is neither loaded nor read ahead: every request there counts.
+- A small window is used better: the conversation is shortened later, and reading a file or a long test output brings less at once (the whole output is in a file, as before).
+- A model server on this computer is reached directly, also when a proxy or VPN is set for the rest.
+
 ## [6.0.0b12] - 2026-12-31
 
 ### Changed

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-6.0.0b12_beta-e0a23f" alt="Версия 6.0.0b12 beta"></a>
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/version-6.0.0b13_beta-e0a23f" alt="Версия 6.0.0b13 beta"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-4bdc9c" alt="Лицензия: MIT"></a>
   <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-%3E%3D3.12-6f8a80" alt="Python 3.12 или новее"></a>
   <a href="#supported-by"><img src="https://img.shields.io/badge/поддержали-33_команды-7C3AED" alt="33 поддержавшие команды"></a>
@@ -18,6 +18,7 @@
 
 <p align="center">
   <a href="#install">Установка</a> ·
+  <a href="#local">Локальные модели</a> ·
   <a href="#chatgpt">ChatGPT и Claude</a> ·
   <a href="#how-it-compares">Бенчмарки</a> ·
   <a href="docs/guide.ru.md">Руководство</a> ·
@@ -36,7 +37,8 @@
 
 - **Решает столько же, сколько Claude Code и OpenCode**, на той же модели и тех же задачах ([цифры](#how-it-compares)).
 - **Лёгкий:** около 540 МБ на задачу, у Claude Code 1,3 ГБ, у OpenCode 2,6 ГБ.
-- **Любая модель:** OpenAI, Anthropic, Gemini, DeepSeek, GLM, OpenRouter или локальная Ollama.
+- **Любая модель:** OpenAI, Anthropic, Gemini, DeepSeek, GLM, OpenRouter.
+- **И для локальных моделей:** `karox local` работает с Ollama, LM Studio, llama.cpp и vLLM ([подробнее](#local)).
 - **Можно без API-ключа:** через подписку ChatGPT или Claude, которая у вас уже есть.
 - **Работает с сайтами и программами:** через ваш Chrome или Edge и с программами Windows в фоне, не забирая мышь.
 - **Спрашивает перед рискованным:** оплаты, отправка файлов, опасные команды.
@@ -77,6 +79,34 @@ karox
   <a href="https://github.com/kar0777/KaroX/releases/download/v6.0.0b1/karox-demo.mp4"><img src="docs/assets/karox-demo-preview.webp" alt="KaroX в терминале" width="860"></a><br>
   <sub>KaroX в терминале. <a href="https://github.com/kar0777/KaroX/releases/download/v6.0.0b1/karox-demo.mp4">Смотреть со звуком (52 с)</a></sub>
 </p>
+
+<a id="local"></a>
+
+## <img src="docs/assets/icons/bolt.svg" width="24" height="24" alt=""> Модель на вашем компьютере
+
+```bash
+karox local
+```
+
+<p align="center">
+  <img src="docs/assets/karox-local-demo.webp" alt="karox local находит и чинит ошибку с моделью 4B на обычном процессоре" width="860"><br>
+  <sub>Модель 4B (qwen3.5:4b) на четырёх ядрах процессора, без видеокарты. После Enter запись ускорена в 10 раз: на деле починка заняла 3 минуты.</sub>
+</p>
+
+Без ключа, аккаунта и счетов, а код остаётся на вашем компьютере. KaroX сам находит Ollama, LM Studio, llama.cpp или vLLM. Если модели ещё нет, предложит подходящую по памяти.
+
+Маленькая модель тонет в том, что агент рассказывает ей ещё до вашей задачи. Вот первый запрос каждого агента, инструкции вместе с инструментами:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/first-request-dark.png">
+  <img src="docs/assets/first-request-light.png" alt="Токены в первом запросе: aider 876, pi 1314, KaroX 2892, OpenCode 7149, Qwen Code 7685, Codex 9050, Claude Code 12069. Ollama по умолчанию даёт модели 4096" width="860">
+</picture>
+
+- **Работает сразу после установки Ollama.** На большинстве компьютеров Ollama даёт модели 4096 токенов. У большинства агентов туда не помещаются даже их собственные инструкции, а длинный разговор молча теряет начало. KaroX сам просит нужное окно. Без единой настройки он решил 10 небольших задач из 10, Aider 6, а Claude Code, Codex, OpenCode, pi и Qwen Code ни одной ([цифры](docs/benchmarks.md#ollama-as-it-is-installed)).
+- **Не заставляет ждать.** Модель загружается и читает инструкции, пока вы печатаете. На четырёх ядрах процессора без видеокарты первый ответ пришёл через 8 секунд, а не через 39.
+- **Оставляет память модели.** Сам KaroX занял 35 МБ, шесть других агентов от 200 до 1300. Когда окно вручную увеличено для всех, по числу решённых задач с моделью на 4 млрд параметров все семь вышли вровень, а pi был быстрее ([цифры](docs/benchmarks.md#a-small-model-on-an-ordinary-computer-seven-agents)).
+
+Подробнее: [руководство](docs/guide.ru.md#модель-на-этом-компьютере).
 
 <a id="chatgpt"></a>
 
@@ -148,7 +178,7 @@ karox mcp        # KaroX как MCP-сервер по stdio
 
 ## <img src="docs/assets/icons/flask.svg" width="24" height="24" alt=""> Бета
 
-KaroX 6.0.0b12 — бета. Самая зрелая часть — агент в терминале; мост и интерфейс чата ещё растут. Команда — `karox`, пакет Python — `karox6`.
+KaroX 6.0.0b13 — бета. Самая зрелая часть — агент в терминале; мост и интерфейс чата ещё растут. Команда — `karox`, пакет Python — `karox6`.
 
 Нашли ошибку или есть идея? [Откройте issue](https://github.com/kar0777/KaroX/issues). Pull request'ы приветствуются; CI проверяет стиль, типы, тесты и скорость на всех трёх системах.
 

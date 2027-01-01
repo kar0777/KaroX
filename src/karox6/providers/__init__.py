@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from karox6.addresses import own_server
 from karox6.providers.base import Provider
 
 KINDS = ("openai-chat", "openai-responses", "anthropic", "gemini")
@@ -17,8 +18,20 @@ def make_provider(
     timeout_s: float = 900.0,
     stream: bool = True,
     headers: dict[str, str] | None = None,
+    window: int | None = None,
 ) -> Provider:
     extra: dict[str, Any] = {"headers": dict(headers or {})}
+    if kind == "openai-chat" and own_server(base_url):
+        from karox6.providers.local import LocalProvider
+
+        return LocalProvider(
+            base_url=str(base_url),
+            api_key=api_key,
+            timeout_s=timeout_s,
+            stream=stream,
+            wanted=window,
+            **extra,
+        )
     if kind == "openai-chat":
         from karox6.providers.openai_chat import OpenAIChatProvider
 
