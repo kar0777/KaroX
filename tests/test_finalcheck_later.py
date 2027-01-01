@@ -4,6 +4,7 @@ import asyncio
 import shutil
 
 import pytest
+from tests.finalcheck_kit import NEW as LAST
 from tests.finalcheck_kit import PY, TESTS, fix, git
 from tests.fullscreen_kit import eventually, full_screen, make_full_app, timed
 from tests.scripted import Turn
@@ -60,6 +61,19 @@ async def test_the_model_hears_good_news_early_and_the_rest_goes_on(ctx, repo):
     assert await ctx.later.still_true()
     (repo / "lib.py").write_text("broken = 1\n")
     assert not await ctx.later.still_true()
+
+
+@timed
+async def test_new_tests_run_before_slow_ones_of_the_same_directory(ctx, repo):
+    """What a model asks for: its new test and all of `tests`, slow files before its own."""
+    fix(repo, tests=TESTS.partition("\n\n\ndef test_old")[0] + LAST)
+    beside = started(ctx)
+    related(repo)
+    (repo / "tests" / "test_slow.py").rename(repo / "tests" / "test_a_slow.py")
+    early = await FinalCheckTool().run({**NEW, "related_tests": ["tests"]}, ctx)
+    assert "[final_check: passed so far" in early.content
+    (repo / "go").touch()
+    assert "All tests on your change: 4 passed" in (await beside[0]).content
 
 
 @pytest.mark.parametrize("case", ["a failure", "a weak new test", "patient"])

@@ -122,6 +122,7 @@ are marked **[user]** and are not revisited without asking the user.
   * Answer early, check on (`tools/finalcheck/later.py`, `chat_checks.py`), in the full-screen chat only. Early answers only when everything so far is good: that holds for 1,024 s of the 2,333 s
     recorded checks spent past 45 s (of 8,137 s in all; less with today's limit of 180 s). A failure so far, a new test that does not show the change, or no second run side by side: it waits.
     The result counts only while the Python code is the one that was checked. One repair turn, which waits for its own check, so there is no chain.
+    The first live trial (GLM, 4 chats) never answered early: the model names all of `tests`, and the new test came after the slow files. The new tests now run first.
   * Less thinking on simple steps: steps without an edit (reading, tests, last answer) write 11 % of the Sonnet price and 19 % of the Haiku price. Half of that is the most there is to win, 5 to 10 %;
     and `ease1` took longer at low effort. The edits (43 % and 22 %) are where quality is made. Not built for that gain alone.
   * A strong and a cheap model together (working name "fint"): the two-agent form (the strong one plans and reviews, the cheap one works in a lasting conversation of its own). Handing over only reading and

@@ -49,6 +49,7 @@ class Later:
     async def run(self, check: Check, new: list[str], related: list[str]) -> ToolResult:
         self.stop()  # an earlier check, of older code
         ctx = check.runner.ctx
+        check.runner.first = new  # in `tests` the slow ones may come before them
         until = time.monotonic() + PATIENCE_S
         code = await asyncio.to_thread(code_state, ctx)
         rest = asyncio.ensure_future(check.run(new, related))

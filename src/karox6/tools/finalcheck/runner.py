@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import os
 import shlex
 import shutil
@@ -64,6 +65,7 @@ class Runner:
     cwd: Path
     deadline: float
     latest: float = 0.0  # no run goes on after it
+    first: list[str] = field(default_factory=list)  # these targets before the others
     _runs: int = 0
     _now: tuple[Path, Sequence[str]] | None = None  # the latest run on the change
     _live: bool = True  # False once a pytest could not load the plugin
@@ -148,6 +150,10 @@ class Runner:
             paths = {**os.environ, **env}.get("PYTHONPATH")
             env["PYTHONPATH"] = os.pathsep.join(p for p in (paths, str(PLUGIN.parent)) if p)
             env["KAROX_LIVE_REPORT"] = str(stem.with_suffix(".live"))
+            places = [target.partition("::") for target in self.first]
+            env["KAROX_RUN_FIRST"] = json.dumps(
+                [(os.path.realpath(self.cwd / file), rest) for file, _, rest in places]
+            )
         argv.append("--maxfail=0")  # the project's own configuration may say -x
         report = stem.with_suffix(".xml").as_posix()
         argv += ["--junit-prefix=", f"--junitxml={report}", *targets]
