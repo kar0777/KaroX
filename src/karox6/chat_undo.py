@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from karox6.chat_checks import REPAIR
 from karox6.core.digest import clip
 from karox6.tui_text import plain_text
 
@@ -173,9 +174,12 @@ class TurnHistory:
             chat.write("nothing to undo (only turns of this chat can be taken back)\n")
             return
         record = self._turns.pop()
-        if chat.session.later is not None:
-            chat.session.later.stop()  # what it checks is taken back
         files = await self._move_files(record, back=True)
+        later, repair = chat.session.later, record.prompt == REPAIR
+        if later is not None and not await later.still_true():
+            chat.checks.stop(later)  # what it checks is taken back
+        if later is not None and repair:  # the fault is back, and the model forgets its report
+            later.found = later.told
         dropped = self._rewind_to(record)
         title = clip(plain_text(record.prompt), 70)
         chat.write(f"undid: {chat.paint('bold', title)}\n")
@@ -189,7 +193,7 @@ class TurnHistory:
             )
             chat.write(chat.paint("dim", "  the conversation was compacted since: kept") + "\n")
         self._undone.append((record, dropped or []))
-        if chat._prefill is not None and dropped is not None:
+        if chat._prefill is not None and dropped is not None and not repair:
             chat._prefill(record.prompt)
             hint = "  your message is back in the input line; /redo puts the turn back"
         else:

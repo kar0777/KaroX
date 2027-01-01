@@ -164,7 +164,7 @@ def code_state(ctx: ToolContext) -> object:
     out: list[tuple[str, int, int]] = []
     if base is None:
         return out
-    for name in changed_paths(base):
+    for name in {*changed_paths(base), *base.untracked}:
         if name.endswith(".py"):
             with contextlib.suppress(OSError):
                 about = (base.root / name).stat()

@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
 from karox6.tools.broadrun import code_state
@@ -29,7 +29,10 @@ class Later:
     hand_over: Callable[[asyncio.Task[ToolResult]], None]
     patient: bool = False  # wait for the end: in the turn that repairs what a check found
     rest: asyncio.Task[ToolResult] | None = None  # None again once it is out of date
-    _ask: tuple[Callable[[], Check], list[str], list[str]] | None = None
+    found: str = ""  # the report of a check that did not pass, until a turn takes it
+    told: str = ""  # the last one a turn took
+    _ask: tuple[Callable[[ToolContext], Check], list[str], list[str]] | None = None
+    _check: Check | None = None
     _ctx: ToolContext | None = None
     _code: object = None  # the code being checked
 
@@ -37,7 +40,13 @@ class Later:
     def running(self) -> bool:
         return self.rest is not None and not self.rest.done()
 
+    @property
+    def gone(self) -> bool:
+        """Are the tests it was asked to run no longer there?"""
+        return self._check is not None and self._check.gone
+
     def stop(self) -> None:
+        self.found = ""
         if self.rest is not None:
             self.rest.cancel()
             self.rest = None
@@ -48,27 +57,33 @@ class Later:
             self._ctx is not None and await asyncio.to_thread(code_state, self._ctx) == self._code
         )
 
-    async def _start(self) -> tuple[Check, asyncio.Task[ToolResult]]:
+    async def _start(self, ctx: ToolContext) -> tuple[Check, asyncio.Task[ToolResult]]:
         assert self._ask is not None
         make, new, related = self._ask
-        check = make()
+        self._check = check = make(ctx)
         check.runner.first = new  # in `tests` the slow ones may come before them
-        self._ctx = check.runner.ctx
+        self._ctx = ctx
         self._code = await asyncio.to_thread(code_state, self._ctx)
         return check, asyncio.ensure_future(check.run(new, related))
 
     async def again(self) -> asyncio.Task[ToolResult]:
         """The same check of the code as it is now."""
-        _, self.rest = await self._start()
+        assert self._ctx is not None
+        # the time limit was that of a turn long over
+        _, self.rest = await self._start(replace(self._ctx, deadline=None))
         return self.rest
 
     async def run(
-        self, make: Callable[[], Check], new: list[str], related: list[str]
+        self,
+        ctx: ToolContext,
+        make: Callable[[ToolContext], Check],
+        new: list[str],
+        related: list[str],
     ) -> ToolResult:
         self.stop()  # an earlier check, of older code
         until = time.monotonic() + PATIENCE_S
         self._ask = make, new, related
-        check, rest = await self._start()
+        check, rest = await self._start(ctx)
         try:
             while True:
                 wait = max(POLL_S, until - time.monotonic())
