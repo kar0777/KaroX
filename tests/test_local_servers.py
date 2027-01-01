@@ -29,7 +29,10 @@ def test_ollama_gets_a_window_an_agent_can_work_in():
     ("server", "wanted", "window"),
     [
         (Ollama(fits=20_000), None, 16_384),  # the larger one would leave the card
+        (Ollama(fits=0), None, 32_768),  # a smaller one would not bring it all onto the card
+        (Ollama(fits=20_000, beside=0.5), None, 32_768),  # nor here, by far
         (Ollama(memory=10_000), None, 8_192),  # not enough memory
+        (Ollama(memory=40_000, running=65_536), None, 32_768),  # the next size, not the smallest
         (Ollama(most=8_192), None, 8_192),  # the model itself takes no more
         (Ollama(running=131_072), None, 131_072),  # the user's own, larger setting
         (Ollama(parameters="temperature 1\nnum_ctx   65536"), None, 65_536),
@@ -41,6 +44,12 @@ def test_the_window_fits_the_card_the_memory_and_the_user(server, wanted, window
     provider, _ = ask(server, wanted)
     assert provider.window == window
     assert server.chats[0]["options"]["num_ctx"] == window
+
+
+def test_a_model_far_too_large_for_the_card_is_loaded_once():
+    server = Ollama(fits=0, beside=0.4)
+    ask(server)
+    assert server.loads == [32_768]
 
 
 def test_a_model_too_large_for_the_memory_is_an_error_that_says_so():

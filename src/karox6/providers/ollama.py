@@ -16,7 +16,11 @@ if TYPE_CHECKING:
     import httpx
 
 WINDOW = 32_768  # room for the instructions, a few files and the reply
-SMALLER = (16_384, 8_192)  # when the larger one does not fit on the card or in memory
+LEAST = 16_384  # below it only when the memory holds no more
+SIZES = (WINDOW, LEAST, 8_192)
+# A model with more than this share beside the graphics card is not brought onto it by a
+# smaller window.
+BEYOND = 0.25
 OWN_FIELDS = ("think", "format", "keep_alive")  # of /api/chat, for --extra-body
 KEEP_ALIVE = "15m"  # a long test run must not cost loading the model again
 
@@ -50,22 +54,36 @@ async def prepare(
     # whole server, which shows on a model that is loaded.
     now = await _loaded(http, root, model)
     first = min(max(WINDOW, _own_window(about), now.get("context_length") or 0), most)
-    sizes = [first, *(s for s in SMALLER if s < first)]
+    sizes = [first, *(s for s in SIZES if s < first)]
     return OllamaModel(root, await _load_largest(http, root, model, sizes), think)
 
 
 async def _load_largest(http: httpx.AsyncClient, root: str, model: str, sizes: list[int]) -> int:
-    """Load ``model`` with the first window of ``sizes`` that fits, and say which it is."""
-    for window, smaller in zip(sizes, [*sizes[1:], None], strict=True):
+    """Load ``model`` with the largest window of ``sizes`` that fits, and say which it is.
+
+    A smaller one than the memory holds is taken only when it brings the whole model onto the
+    graphics card: some of it can be beside the card whatever the window is (the part that
+    reads pictures; on processors with AMX, Ollama 0.40 counted their memory as a card)."""
+    largest = None  # that loads
+    for window in sizes:
         try:
             await _load(http, root, model, window)
         except Exception as exc:
-            if smaller is None or "memory" not in str(exc).lower():
+            if largest:  # it loaded a moment ago
+                break
+            if window == sizes[-1] or "memory" not in str(exc).lower():
                 raise
             continue
-        if smaller is None or window <= SMALLER[0] or not await _spilled(http, root, model):
+        beside = await _beside_card(http, root, model)
+        if not beside:
+            return window
+        largest = largest or window
+        if beside > BEYOND or window <= LEAST:
             break
-    return window
+    assert largest is not None  # the last size loads or raises
+    if window != largest:
+        await _load(http, root, model, largest)
+    return largest
 
 
 async def _post(
@@ -92,10 +110,12 @@ async def _loaded(http: httpx.AsyncClient, root: str, model: str) -> dict[str, A
     return next((m for m in running if m.get("name") in names or m.get("model") in names), {})
 
 
-async def _spilled(http: httpx.AsyncClient, root: str, model: str) -> bool:
-    """Part of the model had to leave the graphics card, which makes it several times slower."""
+async def _beside_card(http: httpx.AsyncClient, root: str, model: str) -> float:
+    """The share of the model that had to leave the graphics card, which makes it several
+    times slower; 0 when no card is used at all."""
     now = await _loaded(http, root, model)
-    return 0 < (now.get("size_vram") or 0) < (now.get("size") or 0)
+    size, on_card = now.get("size") or 0, now.get("size_vram") or 0
+    return 1 - on_card / size if 0 < on_card < size else 0.0
 
 
 def _own_window(about: dict[str, Any]) -> int:

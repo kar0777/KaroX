@@ -15,9 +15,13 @@ CARD = 8_000_000_000
 
 
 class Ollama:
-    """/api of an Ollama whose model takes ``fits`` tokens on the graphics card."""
+    """/api of an Ollama whose model takes ``fits`` tokens on the graphics card; ``beside``:
+    the share of it that is then left in the computer's memory."""
 
-    def __init__(self, fits=200_000, memory=1_000_000, most=262_144, parameters="", running=0):
+    def __init__(
+        self, fits=200_000, memory=1_000_000, most=262_144, parameters="", running=0, *, beside=0.1
+    ):
+        self.beside = beside
         self.fits, self.memory, self.most, self.parameters = fits, memory, most, parameters
         self.window, self.loads, self.chats = running, [], []
         self.reply = [{"message": {"content": "Hello"}}, {"done": True, "done_reason": "stop"}]
@@ -54,7 +58,7 @@ class Ollama:
     def _running(self):
         if not self.window:
             return []
-        on_card = CARD if self.window <= self.fits else CARD // 2
+        on_card = CARD if self.window <= self.fits else int(CARD * (1 - self.beside))
         size = {"size": CARD, "size_vram": on_card}
         return [{"name": "m:latest", "context_length": self.window, **size}]
 
