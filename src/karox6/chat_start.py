@@ -211,6 +211,7 @@ class ChatStart:
         if ui is not None:
             ui.attach_app(app)
             app.picker = ui.dialogs.pick
+        app.fint.wanted = args.fint or ""
         app.replay_on_start = bool(args.resume)
         app.key_name = getattr(args, "saved_key", None) or ""
         return app

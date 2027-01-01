@@ -63,7 +63,7 @@ change nothing. Then give your final answer again, whole: it replaces the one be
 
 @dataclass(slots=True)
 class SecondModel:
-    provider: Provider
+    provider: Provider | None  # None: that of the first model
     model: str
     effort: str | None = None
     price: Price | None = None
@@ -78,6 +78,7 @@ class Review:
         self._stamps: dict[str, tuple[int, int]] = {}  # of the files git did not know then
         self._blind = False  # the code could not be recorded
         self._told_blind = False
+        self._paid = ""  # for the last review, for the user
         self._said: list[str] = []  # by the user, up to now: a checkpoint may take it away
 
     def begin(self) -> None:
@@ -128,8 +129,9 @@ class Review:
             turn.emit(ev.Notice(kind="review", text=f"no review by {by.model}: {why[:300]}"))
             return False
         if not faults:
-            turn.emit(ev.Notice(kind="review", text=f"{by.model} found no fault"))
+            turn.emit(ev.Notice(kind="review", text=f"{by.model} found no fault ({self._paid})"))
             return False
+        turn.emit(ev.Notice(kind="review", text=f"{by.model} found {len(faults)} ({self._paid})"))
         if self._no_room(turn):  # the review was the last thing there was time or money for
             text = "no time, steps or money left to repair: " + "; ".join(faults)
             turn.emit(ev.Notice(kind="review", text=text))
@@ -160,7 +162,7 @@ class Review:
 
         try:
             response = await complete_with_retry(
-                by.provider, request, policy=PATIENCE, on_retry=paid
+                by.provider or self.session.provider, request, policy=PATIENCE, on_retry=paid
             )
         except ProviderError as exc:
             paid(0, 0.0, exc)
@@ -174,6 +176,9 @@ class Review:
         session.usage.add(usage)
         cost = by.price.cost(usage) if by.price else None
         session.cost_usd += cost or 0.0
+        self._paid = f"{usage.input_tokens:,} tokens in, {usage.output_tokens:,} out"
+        if cost is not None:
+            self._paid += f", ${cost:.3f}"
         with contextlib.suppress(OSError):
             session.store.append(
                 "usage",

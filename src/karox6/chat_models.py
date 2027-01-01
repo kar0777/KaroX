@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import os
 from typing import TYPE_CHECKING, Any
 
 from karox6.effort import resolve_effort
@@ -134,7 +133,7 @@ class ModelChoice:
 
     async def provider_command(self, arg: str) -> None:
         chat = self.chat
-        from karox6.credentials import load_key
+        from karox6.second_model import saved_key
         from karox6.settings import SettingsError, save_provider, saved_providers
 
         saved = saved_providers()
@@ -158,15 +157,7 @@ class ModelChoice:
             chat.write(chat.paint("yellow", line) + "\n")
             return
 
-        def provider_key() -> tuple[str, str | None]:
-            # A profile written by hand has no saved_key: its own name, never the unnamed key
-            # (that one belongs to whatever an older setup saved, maybe another server).
-            key_name = str(table.get("saved_key") or arg)
-            env = table.get("api_key_env")
-            key = os.environ.get(env) if isinstance(env, str) and env else None
-            return key_name, key or load_key(chat.config.home, key_name)
-
-        key_name, key = provider_key()
+        key_name, key = saved_key(chat.config.home, arg, table)
         kind = str(table.get("provider") or "openai-chat")
         await self.use(kind, str(table.get("base_url") or ""), str(table["model"]), key, key_name)
         try:

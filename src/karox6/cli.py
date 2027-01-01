@@ -292,6 +292,7 @@ async def _run_async(args: argparse.Namespace, task: str) -> int:
     # The key leaves the environment before any MCP server starts: they inherit it.
     provider = cli_session.provider(args)
     mcp_handles: list[Any] = []
+    second = None
     status = "error"
     try:
         mcp_tools, mcp_handles = await cli_session.mcp_tools(args, home)
@@ -302,6 +303,10 @@ async def _run_async(args: argparse.Namespace, task: str) -> int:
         session = Session(
             config, provider, approver=approver, extra_tools=mcp_tools, **session_kwargs
         )
+        if args.fint:
+            from karox6.second_model import second_model
+
+            session.review.by = second = second_model(args.fint, config, provider)
         render = cli_output.JsonRenderer() if args.json else cli_output.TextRenderer()
         async with contextlib.aclosing(session.run(task)) as events:
             async for event in events:
@@ -309,6 +314,8 @@ async def _run_async(args: argparse.Namespace, task: str) -> int:
                 if event.type == "run_finished":
                     status = getattr(event, "status", "error")
     finally:
+        if second is not None and second.provider is not None:
+            await second.provider.aclose()
         await provider.aclose()
         await cli_session.close_mcp(mcp_handles)
     return EXIT_CODES.get(status, 1)

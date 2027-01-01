@@ -88,7 +88,10 @@ def test_no_fault_keeps_the_answer(project):
     events = run(session)
     assert finish(events).final_text == "done"
     assert notes(session) == []
-    assert told(events) == ["strong reads the change", "strong found no fault"]
+    assert told(events) == [
+        "strong reads the change",
+        "strong found no fault (8,000 tokens in, 400 out, $0.020)",
+    ]
 
 
 @pytest.mark.parametrize(

@@ -21,6 +21,7 @@ from karox6.chat_commands import APPROVAL_MODES
 from karox6.chat_dispatch import Commands
 from karox6.chat_effort import EffortChoice
 from karox6.chat_features import McpState
+from karox6.chat_fint import Fint
 from karox6.chat_images import ImageQueue
 from karox6.chat_input import PromptInterrupt, ReadLine
 from karox6.chat_jobs import NoModelYet
@@ -136,6 +137,7 @@ class ChatApp:
         self.skills = SkillList(self)
         self.reports = Reports(self)
         self.checks = LaterChecks(self)
+        self.fint = Fint(self)
         self.session: Session
         if initialize is None:
             self.session = self._new_session(**(session_kwargs or {}))
@@ -195,6 +197,7 @@ class ChatApp:
             fresh.jobs = before.jobs
             if before.later is not None:
                 self.checks.stop(before.later)
+        self.fint.attach(fresh)
         return fresh
 
     async def run(self, *, banner: bool = True) -> int:
@@ -245,6 +248,7 @@ class ChatApp:
     async def close(self) -> None:
         """Stop what the chat started beside it (the bridge and its Tailscale route)."""
         await self.ahead.close()
+        await self.fint.close()
         if self.updates.running:
             update_process.abort()  # kill the update's clone/pip instead of hanging on its timeouts
         if self.work.tasks:

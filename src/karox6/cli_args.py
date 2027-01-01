@@ -71,6 +71,14 @@ def build_parser(settings: dict[str, Any] | None = None) -> argparse.ArgumentPar
         help="run in inline scrollback mode instead of the full-screen TUI",
     )
 
+    for p in (run, chat):
+        p.add_argument(
+            "--fint",
+            metavar="WHO",
+            help="a second, stronger model reads the finished change once, the first one repairs "
+            "what it finds: a saved provider, PROVIDER/MODEL, or a model of the same provider",
+        )
+
     local = sub.add_parser(
         "local",
         help="chat with a model on this computer (Ollama, LM Studio, ...): no key, no account",
