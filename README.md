@@ -93,8 +93,9 @@ Small models drown in what coding agents tell them before your task even begins.
 
 | | tokens |
 |---|---:|
-| pi | 1,314 |
-| **KaroX** | **2,892** |
+| aider (no tools) | 876 |
+| pi (4 tools) | 1,314 |
+| **KaroX** (12 tools) | **2,892** |
 | OpenCode | 7,149 |
 | Qwen Code | 7,685 |
 | Codex | 9,050 |
