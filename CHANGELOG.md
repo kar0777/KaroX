@@ -4,7 +4,7 @@
 
 ### Added
 
-- `karox local`: work with a model on this computer, without a key or an account. It finds a running Ollama, LM Studio, llama.cpp or vLLM; with Ollama and no model yet it offers to download one that fits this computer's memory. `karox local run "TASK"` does one task. The first start of `karox` lists the servers it finds at the top.
+- `karox local`: work with a model on this computer, without a key or an account. It finds a running Ollama (also where `OLLAMA_HOST` says), LM Studio, llama.cpp or vLLM; with Ollama and no model yet it offers to download one that fits this computer's memory. `karox local run "TASK"` does one task. The first start of `karox` lists the servers it finds at the top.
 - A model on this computer gets ready while you type: KaroX has it loaded and lets it read the instructions, later the conversation so far. On four processor cores without a graphics card (qwen3.5:4b) the first short answer was complete after 7.8 s instead of 38.5 s, and the answer to a second message began after 0.4 s instead of 7.4 s.
 
 ### Changed

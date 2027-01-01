@@ -189,3 +189,21 @@ def test_a_server_chosen_in_the_setup_gets_no_key_of_another(monkeypatch, url):
     ChatStart.adopt(start, Choice("openai-chat", url, "m", None))
     assert args.api_key_env is None
     assert "KAROX_API_KEY" not in os.environ
+
+
+@pytest.mark.parametrize(
+    ("value", "address"),
+    [
+        ("", "http://127.0.0.1:11434"),
+        ("0.0.0.0", "http://127.0.0.1:11434"),
+        (":11500", "http://127.0.0.1:11500"),
+        ("gpu-box:11500", "http://gpu-box:11500"),
+        ("http://gpu-box", "http://gpu-box:80"),
+        ("https://gpu.example.org/", "https://gpu.example.org:443"),
+        ("[::1]:11500", "http://[::1]:11500"),
+        ("host:port", "http://127.0.0.1:11434"),
+    ],
+)
+def test_ollama_is_where_its_own_variable_says(monkeypatch, value, address):
+    monkeypatch.setenv("OLLAMA_HOST", value)
+    assert local_models._ollama_address() == address
