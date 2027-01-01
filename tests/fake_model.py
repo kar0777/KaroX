@@ -57,7 +57,10 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         model: FakeModel = self.server.model  # type: ignore[attr-defined]
-        raw = self.rfile.read(int(self.headers.get("content-length", 0)))
+        length = int(self.headers.get("content-length", 0))
+        raw = self.rfile.read(length)
+        if len(raw) < length:
+            return  # the client broke it off (a reading ahead when the message came)
         try:
             body = json.loads(raw or b"{}")
         except ValueError:

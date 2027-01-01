@@ -1,8 +1,10 @@
 """A local model gets ready while the first message is typed."""
 
 import asyncio
+import socket
 
 import pytest
+from tests.fake_model import FakeModel, Reply
 from tests.scripted import ScriptedProvider, Turn
 from tests.tui_kit import FakeTerm, make_app
 
@@ -190,3 +192,16 @@ def test_a_model_that_only_passes_through_here_is_asked_nothing_early(tmp_path):
     chat(tmp_path, model)
     assert model.log[:2] == ["load test", "hello"]
     assert not model.aheads
+
+
+def test_the_scripted_server_keeps_its_reply_for_a_whole_request():
+    """A reading ahead that is broken off in the middle of its request took the reply of the
+    message after it: seen on a slow machine in test_terminal_look.py."""
+    with FakeModel([Reply(text="hello")]) as model:
+        address = model._server.server_address[:2]
+        with socket.create_connection(address) as half:
+            half.sendall(b"POST /v1/chat/completions HTTP/1.1\r\ncontent-length: 900\r\n\r\n{")
+            half.shutdown(socket.SHUT_WR)
+            half.settimeout(5)
+            assert half.recv(10) == b""
+        assert (len(model.replies), model.answered) == (1, 0)

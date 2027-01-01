@@ -197,7 +197,8 @@ def test_the_page_is_shown_in_the_theme_asked_for(monkeypatch, tmp_path):
 
 def test_the_page_gets_the_whole_picture_and_can_run_past_it(monkeypatch, tmp_path):
     """The page's viewport is the picture's size from the start: a canvas sized once at
-    load covers the last row and column, and page time passes for animations."""
+    load covers the last row and column, and page time passes for animations (GitHub's macOS
+    machines under load draw fewer than six frames in that time)."""
     monkeypatch.delenv("KAROX_BROWSER", raising=False)
     found = browser.find_browser()
     if found is None:
@@ -209,7 +210,7 @@ def test_the_page_gets_the_whole_picture_and_can_run_past_it(monkeypatch, tmp_pa
         "g.fillStyle = '#0f0'; g.fillRect(0, 0, c.width, c.height);"
         "onresize = () => console.log('resized');"
         "let n = 0, t0 = performance.now(); (function f() { n++; requestAnimationFrame(f); })();"
-        "setTimeout(() => console.log('size', innerWidth, innerHeight, 'moved', n > 5), 900);"
+        "setTimeout(() => console.log('size', innerWidth, innerHeight, 'moved', n > 1), 900);"
         "</script></body>",
         encoding="utf-8",
     )
