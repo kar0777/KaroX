@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- `/bridge` said "online" also when Tailscale had signed this computer out, which it does by itself after some months, and nobody reached the bridge any more. It now offers to sign in again, the address stays the same, and two weeks before the end it says how to prevent it.
+- The sign-in from `/bridge` failed for users who had changed a Tailscale setting before.
+
 ## [6.0.0b14] - 2027-01-01
 
 ### Changed

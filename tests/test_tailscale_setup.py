@@ -1,4 +1,5 @@
 import json
+from datetime import UTC, datetime, timedelta
 
 from karox6.mcp import tailscale_setup as ts
 
@@ -131,3 +132,43 @@ def test_sign_in_says_why_it_failed_instead_of_waiting(monkeypatch):
     )
     assert result.kind == "signed_out"
     assert lines == ["access denied: use sudo or --operator"]
+
+
+def test_state_says_when_the_sign_in_ends():
+    def left(expiry):
+        me = {"DNSName": "pc.tail1.ts.net.", "KeyExpiry": expiry}
+        return ts.state(runner(0, {"BackendState": "Running", "Self": me}), exe="ts").days_left
+
+    soon = datetime.now(UTC) + timedelta(days=3, hours=1)
+    assert left(soon.strftime("%Y-%m-%dT%H:%M:%SZ")) == 3
+    assert left(None) is None  # key expiry is turned off
+    assert left("soon") is None
+
+
+def test_sign_in_with_changed_settings_asks_as_the_app_does(monkeypatch):
+    """`tailscale up` refused: "requires mentioning all non-default flags"."""
+    calls, opened = [], []
+    signed_in = iter([False, False, True])
+
+    def stream(argv, out, timeout):
+        out("Error: changing settings via 'tailscale up' requires mentioning all")
+        out("non-default flags. To proceed, either re-run your command with --reset or")
+        return 1
+
+    def run(argv, timeout):
+        calls.append(argv[1:])
+        return 0, json.dumps({"AuthURL": "https://login.tailscale.com/a/abc"})
+
+    monkeypatch.setattr(ts, "_stream", stream)
+    result = ts.sign_in(
+        "ts",
+        print,
+        platform="win32",
+        open_url=opened.append,
+        check=lambda: ts.State("ready" if next(signed_in) else "signed_out", "ts"),
+        run=run,
+        timeout=20,
+    )
+    assert result.kind == "ready"
+    assert opened == ["https://login.tailscale.com/a/abc"]
+    assert calls[0][-1] == "/localapi/v0/login-interactive"
