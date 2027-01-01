@@ -3056,3 +3056,9 @@ Asked for: a leap that costs nothing. Looked at first: what KaroX loses in long 
   A shorter set of instructions for small models could help; not tried, the user wants no more work on prompts.
 - An independent review (Codex) of these changes: 12 findings, repaired with tests: what `write` may replace unread (links, files git was told to ignore, changes since the read), a cut line counted as read, OLLAMA_HOST with a path, PyPI build without the right to publish.
 - A small window gets at most 4,000 to 5,700 characters of a command's output at once (before 12,000). Not measured on whole tasks.
+
+## 2027-01-01, evening: the check beside the chat (6.0.0b15) and a Windows fault
+- An independent review of the check that goes on beside the chat (b14) found nine faults; repaired with ten tests, nine of which fail on the old code (1f58c1a8). Released as 6.0.0b15.
+- Two chat tests timed out on one Windows machine of GitHub. Not the machine and not git's index, as first thought: Windows gives a process number away again within seconds, and the memory of a check's
+  process tree took in strangers that had a dead parent's number. Two small runs looked larger than 700 MB, so the run on the original code was stopped. Only processes younger than their parent count now
+  (a5fb41cd; a probe on GitHub: 13 of 13 strangers counted before, 0 of 11 after). `taskkill /T` was tried for the same fault: it stopped none of 13 strangers.
