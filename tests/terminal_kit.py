@@ -35,11 +35,11 @@ class Chat:
         return not any(ACTIVITY.search(line) for line in self.term.lines()[-6:])
 
     def turn(self, text: str, timeout: float = 30.0) -> str:
-        """Send a message and wait until its turn has ended (the model was asked and the
+        """Send a message and wait until its turn has ended (the model has answered and the
         status bar is quiet again)."""
-        asked = len(self.model.requests)
+        answered = self.model.answered
         self.term.line(text)
-        self.term.wait(lambda _s: len(self.model.requests) > asked and self.idle(), timeout)
+        self.term.wait(lambda _s: self.model.answered > answered and self.idle(), timeout)
         return self.term.text()
 
     def last_user_message(self) -> object:
