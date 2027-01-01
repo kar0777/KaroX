@@ -7,9 +7,10 @@ from __future__ import annotations
 
 import asyncio
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any
 
+from karox6.core.messages import Message
 from karox6.providers import ollama
 from karox6.providers.base import (
     DeltaCallback,
@@ -52,6 +53,7 @@ class LocalProvider(OpenAIChatProvider):
         import httpx
 
         await self.load(request.model)
+        request = replace(request, messages=_in_one_turn(request.messages))
         if self._ollama is None:
             return await OpenAIChatProvider._attempt(self, request, on_delta)
         try:
@@ -161,6 +163,23 @@ class LocalProvider(OpenAIChatProvider):
         if acc.finish_reason is None:
             raise ProviderError("transport", "stream ended before the response finished")
         return self._finished(acc, body, request)
+
+
+def _in_one_turn(messages: list[Message]) -> list[Message]:
+    """What KaroX itself says after a tool result becomes part of that result.
+
+    As a message of the user it begins a new turn, and the templates of Qwen and others then
+    drop the reasoning of the turn before: the request no longer begins like the last one and
+    the model reads the whole conversation again. Measured for a checkpoint of 8,000 tokens
+    on four processor cores: 170 to 430 seconds of reading."""
+    out: list[Message] = []
+    for m in messages:
+        ours = m.role == "user" and m.meta.get("kind") and not m.images
+        if ours and out and out[-1].role == "tool":
+            out[-1] = replace(out[-1], content=f"{out[-1].content}\n\n{m.content}")
+        else:
+            out.append(m)
+    return out
 
 
 def _page(reply: httpx.Response) -> dict[str, Any]:
