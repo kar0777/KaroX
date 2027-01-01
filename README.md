@@ -96,15 +96,10 @@ No key, no account, no bill, and your code stays on your computer. KaroX finds O
 
 Small models drown in what coding agents tell them before your task even begins. This is the first request each one sends, instructions and tools together:
 
-| | tokens |
-|---|---:|
-| aider (no tools) | 876 |
-| pi (4 tools) | 1,314 |
-| **KaroX** (12 tools) | **2,892** |
-| OpenCode | 7,149 |
-| Qwen Code | 7,685 |
-| Codex | 9,050 |
-| Claude Code | 12,069 |
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/first-request-dark.png">
+  <img src="docs/assets/first-request-light.png" alt="Tokens in the first request: aider 876, pi 1,314, KaroX 2,892, OpenCode 7,149, Qwen Code 7,685, Codex 9,050, Claude Code 12,069" width="860">
+</picture>
 
 - **It remembers the task.** Ollama gives a model 4,096 tokens on most computers and silently drops the beginning. KaroX asks for the window an agent needs and that your graphics card can hold.
 - **It does not make you wait.** The model loads and reads the instructions while you type. On four processor cores without a graphics card the first answer came after 8 seconds instead of 39.
