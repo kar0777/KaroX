@@ -17,6 +17,7 @@ from typing import Any
 from karox6.core.messages import IMAGE_MAX_BYTES, IMAGE_TYPES
 from karox6.tools.atomic import write_atomic
 from karox6.tools.base import ToolContext, ToolResult
+from karox6.tools.globs import list_files
 from karox6.tools.text_files import (
     READ_MAX_FILE_BYTES,
     code_page,
@@ -79,10 +80,25 @@ class ReadTool:
             return ToolResult(
                 "Error: invalid arguments: give file_path (or file_paths).", is_error=True
             )
-        result, _ = _read_file(
-            raw, ctx, int(args.get("offset") or 1), int(args.get("limit") or READ_LIMIT)
-        )
+        span = int(args.get("offset") or 1), int(args.get("limit") or READ_LIMIT)
+        result, _ = _read_file(raw, ctx, *span)
+        if result.is_error and not ctx.resolve(raw).exists():
+            named = await asyncio.to_thread(_of_that_name, ctx.resolve(raw).name, ctx)
+            if len(named) == 1 and named[0].stat().st_size <= HELD_BYTES:
+                found, _ = _read_file(str(named[0]), ctx, *span)
+                found.content = f"{result.content[7:]} The only file of that name:\n{found.content}"
+                return found
+            if named:
+                there = ", ".join(display(p, ctx) for p in named)
+                result.content += f" Of that name there is: {there}"
         return result
+
+
+def _of_that_name(name: str, ctx: ToolContext) -> list[Path]:
+    """Where a mistyped path may have meant to go; nothing when that could be anywhere."""
+    listed = [p for p in list_files(ctx.workspace) if p.rpartition("/")[2] == name]
+    found = [p for p in (ctx.workspace / p for p in listed[:6]) if p.is_file()]
+    return found if len(listed) <= 5 else []
 
 
 READ_MAX_FILES = 20

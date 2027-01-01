@@ -342,3 +342,21 @@ def test_a_full_disk_does_not_empty_the_file(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="No space"):
         atomic.write_atomic(path, b"new")
     assert path.read_text() == "old"
+
+
+def test_a_mistyped_path_leads_to_the_only_file_of_that_name(ctx):
+    ws = ctx.workspace
+    for folder, text in (("a", "one"), ("b", "two")):
+        (ws / folder).mkdir()
+        (ws / folder / "same.py").write_text(text)
+    (ws / "a" / "only.py").write_text("x = 1\n")
+    (ws / "b" / "long.py").write_text("x = 1\n" * 5000)
+    found = call(ReadTool(), ctx, file_path="/work/b/only.py")
+    assert not found.is_error
+    assert "only.py does not exist. The only file of that name:\n<path>a/only.py" in found.content
+    assert not call(WriteTool(), ctx, file_path="a/only.py", content="x = 2\n").is_error
+    for name, there in (("same.py", "a/same.py, b/same.py"), ("x/long.py", "b/long.py")):
+        missed = call(ReadTool(), ctx, file_path=name)
+        assert missed.is_error
+        assert missed.content.endswith(f"Of that name there is: {there}")
+    assert call(ReadTool(), ctx, file_path="none.py").content == "Error: none.py does not exist."
