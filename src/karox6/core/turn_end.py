@@ -29,7 +29,7 @@ class TurnEnd:
         if session.snapshotting is not None:  # nothing was changed: the next turn takes it
             await session.snapshotting.cancel()
             session.snapshotting = session.loop.broad_runs = None
-        if session.original is not None:
+        if session.original is not None and not (session.later and session.later.running):
             session.original.drop_tree()
         files_changed: list[str] = []
         with contextlib.suppress(Exception):

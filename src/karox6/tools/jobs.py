@@ -16,6 +16,9 @@ from karox6.tools.base import ToolContext, ToolResult
 from karox6.tools.proc import ProcessRun, clean_text, flood_note, silence_note
 
 READ_CAP_CHARS = 30_000
+# A command that hung in the background kept a processor core busy for a day and a half:
+# the model had gone on without it, and nothing ever mentioned it again.
+FORGOTTEN_S = 900.0
 
 
 @dataclass(slots=True)
@@ -25,6 +28,7 @@ class Job:
     read_offset: int = 0
     notified: bool = False
     killed_by_model: bool = False
+    remind_after_s: float = FORGOTTEN_S  # of silence
     held_bytes: int = 0  # unfinished UTF-8 tail left for the next read
 
     @property
@@ -60,9 +64,11 @@ class JobManager:
     def running(self) -> list[Job]:
         return [j for j in self._jobs.values() if j.run.active]
 
-    def drain_finished(self) -> list[str]:
-        """One line per job that finished since the last call (model-killed jobs are silent)."""
-        notes = []
+    def drain_notices(self) -> list[str]:
+        """One line per job that finished since the last call (model-killed jobs are silent),
+        and now and then one about a job that runs on without printing anything."""
+        quiet = [job for job in self.running() if job.run.silent_s >= job.remind_after_s]
+        notes = [_forgotten(job) for job in quiet]
         for job in self._jobs.values():
             if job.notified or job.run.active:
                 continue
@@ -114,6 +120,15 @@ class JobManager:
 
 
 NOTICE_TAIL_CHARS = 2_000
+
+
+def _forgotten(job: Job) -> str:
+    silent = job.run.silent_s
+    job.remind_after_s = silent * 4  # a server may be quiet for days
+    return (
+        f"[background job {job.id} still runs and has printed nothing for {silent / 60:.0f} min: "
+        f"{_short(job.run.command)}. If it hangs or is not needed, stop it with job_kill.]"
+    )
 
 
 def incomplete_utf8_tail(data: bytes) -> int:

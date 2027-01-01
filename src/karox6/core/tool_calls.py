@@ -107,7 +107,7 @@ class ToolCalls:
             what = " + ".join(dict.fromkeys(call.name for call in calls))
             times = session.config.loop_hard_stop
             stop = f"the same {what} call was repeated {times} times in a row"
-        notes = session.jobs.drain_finished()
+        notes = session.jobs.drain_notices()
         last = results[-1]
         if notes and last is not None:
             results[-1] = replace(last, content=last.content + "\n\n" + "\n".join(notes))

@@ -15,7 +15,7 @@ import asyncio
 import contextlib
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from karox6 import __version__
 from karox6.context.compaction import estimate_tokens
@@ -48,6 +48,9 @@ from karox6.tools.files import FileTracker
 from karox6.tools.jobs import JobManager
 from karox6.tools.registry import build_tools
 from karox6.tools.shell import ShellInfo, detect_shell
+
+if TYPE_CHECKING:
+    from karox6.tools.finalcheck.later import Later
 
 
 class Session:
@@ -108,6 +111,7 @@ class Session:
         self.files = FileTracker(self.workspace, ignore=_inside(config.home, self.workspace))
         self.jobs = JobManager()
         self.original: Baseline | None = None  # the code before this session (final_check)
+        self.later: Later | None = None  # set by a chat: a long final_check goes on beside it
         self.snapshotting: Snapshotting | None = None  # while it is being recorded
         self.loop = Loop(self)
         # awaited once, before the first tool that may change a file (the chat's /undo)

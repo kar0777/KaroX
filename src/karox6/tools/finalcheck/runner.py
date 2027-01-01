@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import os
 import shlex
 import shutil
@@ -64,7 +65,9 @@ class Runner:
     cwd: Path
     deadline: float
     latest: float = 0.0  # no run goes on after it
+    first: list[str] = field(default_factory=list)  # these targets before the others
     _runs: int = 0
+    _now: tuple[Path, Sequence[str]] | None = None  # the latest run on the change
     _live: bool = True  # False once a pytest could not load the plugin
 
     @property
@@ -102,6 +105,8 @@ class Runner:
         stem = self.ctx.session_dir / "finalcheck" / f"{time.monotonic_ns()}-{self._runs}"
         stem.parent.mkdir(parents=True, exist_ok=True)
         plugged = self._live  # another run may find out first that the plugin cannot load
+        if cwd == self.cwd:
+            self._now = stem.with_suffix(".live"), targets
         argv, env = self._command(targets, stem, how, plugged)
         started = time.monotonic()
         try:
@@ -145,6 +150,10 @@ class Runner:
             paths = {**os.environ, **env}.get("PYTHONPATH")
             env["PYTHONPATH"] = os.pathsep.join(p for p in (paths, str(PLUGIN.parent)) if p)
             env["KAROX_LIVE_REPORT"] = str(stem.with_suffix(".live"))
+            places = [target.partition("::") for target in self.first]
+            env["KAROX_RUN_FIRST"] = json.dumps(
+                [(os.path.realpath(self.cwd / file), rest) for file, _, rest in places]
+            )
         argv.append("--maxfail=0")  # the project's own configuration may say -x
         report = stem.with_suffix(".xml").as_posix()
         argv += ["--junit-prefix=", f"--junitxml={report}", *targets]
@@ -179,6 +188,14 @@ class Runner:
             with contextlib.suppress(OSError):
                 file.unlink()
         return bool(cases)
+
+    def so_far(self) -> Outcome:
+        """The results a run on the change has up to now."""
+        out = Outcome()
+        if self._now is not None:
+            cases, _ = read_live(self._now[0])
+            out.cases = {self._id(case, self._now[1]): state for case, state in cases.items()}
+        return out
 
     def _id(self, case: Case, targets: Sequence[str]) -> str:
         """JUnit names a case relative to pytest's rootdir, which a configuration file next

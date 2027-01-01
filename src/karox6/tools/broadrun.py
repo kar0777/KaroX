@@ -77,7 +77,7 @@ class BroadRuns:
             places.append(cwd)
         if self.insists or not cwd.is_dir() or not _changed_code(ctx):
             return None
-        if self.checked is not None and self.checked == _state(ctx):
+        if self.checked is not None and self.checked == code_state(ctx):
             return None
         args = _check_args(found, places, ctx)
         if args is None:
@@ -97,7 +97,7 @@ class BroadRuns:
     def seen(self, ctx: ToolContext) -> None:
         """final_check begins: the next change of the code may be answered again."""
         with self.lock:
-            self.checked = _state(ctx)
+            self.checked = code_state(ctx)
             self.answered.clear()
 
     def _first(self, key: str) -> bool:
@@ -156,7 +156,7 @@ def _changed_code(ctx: ToolContext) -> bool:
     return any(p.endswith(".py") and not _TEST_PATH.search(p) for p in changed_paths(base))
 
 
-def _state(ctx: ToolContext) -> object:
+def code_state(ctx: ToolContext) -> object:
     """What tells the Python files as they are now from the same files after an edit."""
     from karox6.tools.finalcheck.changed import changed_paths
 

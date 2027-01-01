@@ -118,3 +118,14 @@ are marked **[user]** and are not revisited without asking the user.
   * Read-ahead (`chat_ahead.py`), only for local servers, where it costs nothing. Hybrid models (Qwen 3.5) keep their state at two points, 4 and 1,028 tokens before the end of a prompt. So
     the first request ends without a user message, later ones with a filler of 1,000 tokens. A "." as the message lost a third of the cache.
   * The benchmark against six other agents is preregistered in the bench repository (`data/prereg/local1.md`, `local2.md`).
+- **D-034** [user, 2027-01-01: "1 and 2 I like, 3 as a mode to choose"] Three ways to be faster and cheaper, each with its measured ceiling (duel48h: 66 Haiku runs, s56: 37 Sonnet runs).
+  * Answer early, check on (`tools/finalcheck/later.py`, `chat_checks.py`), in the full-screen chat only. Early answers only when everything so far is good: that holds for 1,024 s of the 2,333 s
+    recorded checks spent past 45 s (of 8,137 s in all; less with today's limit of 180 s). A failure so far, a new test that does not show the change, or no second run side by side: it waits.
+    The result counts only while the Python code is the one that was checked. One repair turn, which waits for its own check, so there is no chain.
+    The first live trial (GLM, 4 chats) never answered early: the model names all of `tests`, and the new test came after the slow files. The new tests now run first.
+    The second (first answer after 50 to 73 s instead of 105 to 233) lost a real failure: the model touched up a docstring after the early result, and the result was thrown away. Now the check is
+    run again on the changed code, without a request to the model. And the models wrote "final_check passed" in 4 of 4 answers, so KaroX itself says that tests still run.
+  * Less thinking on simple steps: steps without an edit (reading, tests, last answer) write 11 % of the Sonnet price and 19 % of the Haiku price. Half of that is the most there is to win, 5 to 10 %;
+    and `ease1` took longer at low effort. The edits (43 % and 22 %) are where quality is made. Not built for that gain alone.
+  * A strong and a cheap model together (working name "fint"): the two-agent form (the strong one plans and reviews, the cheap one works in a lasting conversation of its own). Handing over only reading and
+    tests reaches at most 35 % of the Sonnet price before the cost of the hand-over; the rest sits in the edits (62 %). So the cheap model has to write the code, and quality decides.

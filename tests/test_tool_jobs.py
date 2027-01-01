@@ -56,7 +56,7 @@ def test_background_list_kill(ctx):
         assert "stopped" in (await JobKillTool().run({"job_id": job_id}, ctx)).content
         assert job.run.returncode is not None
         assert job.status == "killed"
-        assert not ctx.jobs.drain_finished()
+        assert not ctx.jobs.drain_notices()
 
     asyncio.run(scenario())
 
@@ -115,7 +115,7 @@ def test_command_that_leaves_a_child_running_returns_when_the_shell_exits(ctx):
         assert job is not None
         assert job.status == "running"
         assert ctx.jobs.running() == [job]
-        assert ctx.jobs.drain_finished() == []
+        assert ctx.jobs.drain_notices() == []
         await ctx.jobs.shutdown()
         if sys.platform != "win32":  # Windows: the job object ends it with KaroX
             assert ctx.jobs.running() == []
@@ -193,7 +193,7 @@ def test_finished_reported_jobs_are_forgotten_beyond_a_limit():
     done = SimpleNamespace(active=False, returncode=0, killed=False, flooded=False, command="true")
     for _ in range(KEEP_FINISHED + 10):
         jobs.register(done)  # type: ignore[arg-type]
-        jobs.drain_finished()
+        jobs.drain_notices()
     running = jobs.register(
         SimpleNamespace(active=True, returncode=None, flooded=False, command="sleep")
     )
@@ -288,7 +288,7 @@ def test_a_look_at_a_job_whose_shell_left_does_not_hide_its_end(ctx):
         assert "running" in peek.content
         run.active = False
         run.log_path.write_text("DONE\n", encoding="utf-8")
-        assert "DONE" in "".join(ctx.jobs.drain_finished())
+        assert "DONE" in "".join(ctx.jobs.drain_notices())
 
     asyncio.run(scenario())
 
@@ -321,3 +321,22 @@ def test_cut_utf8_and_binary_output_are_not_taken_for_a_code_page():
     assert decode_output(whole[1:-1], RUSSIAN) == "\ufffdривет мир\nещё строк\ufffd"
     assert decode_output(b"\x00\x01\xff\xfe\n", RUSSIAN) == "\x00\x01\ufffd\ufffd\n"
     assert decode_output("да\n".encode("cp866"), ()) == "\ufffd\ufffd\n"
+
+
+def test_a_silent_running_job_is_mentioned_now_and_then():
+    from types import SimpleNamespace
+
+    from karox6.tools.jobs import JobManager
+
+    jobs = JobManager()
+    run = SimpleNamespace(active=True, returncode=None, killed=False, command="python -")
+    jobs.register(run)  # type: ignore[arg-type]
+    said = {}
+    for minutes in (1, 14, 15, 16, 59, 60, 61, 239, 240):
+        run.silent_s = minutes * 60
+        said[minutes] = jobs.drain_notices()
+    assert [minutes for minutes, notes in said.items() if notes] == [15, 60, 240]
+    assert "job 1 still runs and has printed nothing for 15 min: python -." in said[15][0]
+    assert "job_kill" in said[15][0]
+    run.silent_s = 5  # it printed something
+    assert jobs.drain_notices() == []
