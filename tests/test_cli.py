@@ -32,10 +32,10 @@ def test_module_entry_point_runs() -> None:
     assert __version__ in out.stdout
 
 
-def test_the_only_console_script_is_karox() -> None:
+def test_the_command_is_karox_and_uvx_finds_it_by_the_package_name() -> None:
     pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
     data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
-    assert data["project"]["scripts"] == {"karox": "karox6.cli:main"}
+    assert data["project"]["scripts"] == dict.fromkeys(("karox", "karox6"), "karox6.cli:main")
 
 
 def test_debug_rss_reports_positive_number(capsys: pytest.CaptureFixture[str]) -> None:
