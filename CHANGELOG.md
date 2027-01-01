@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [6.0.0b13] - 2027-01-01
+
 ### Added
 
 - `karox local`: work with a model on this computer, without a key or an account. It finds a running Ollama (also where `OLLAMA_HOST` says), LM Studio, llama.cpp or vLLM; with Ollama and no model yet it offers to download one that fits this computer's memory. `karox local run "TASK"` does one task. While llama.cpp is still loading its model, KaroX waits for it. The first start of `karox` lists the servers it finds at the top.
