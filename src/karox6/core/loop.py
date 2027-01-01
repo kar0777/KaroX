@@ -134,6 +134,7 @@ class Loop:
         self, ctx: ToolContext, emit: Callable[[ev.Event], None], started: float
     ) -> Turn:
         session = self.session
+        session.review.begin()
         turn = Turn(ctx, emit, started, session.usage.to_dict(), session.cost_usd)
         with contextlib.suppress(Exception):
             turn.start_files = await asyncio.to_thread(session.ending.file_stamps, None)
@@ -197,7 +198,7 @@ class Loop:
             return turn.end("error", "the provider stopped the reply (content_filter)")
         if not message.tool_calls:
             turn.final_text = message.content
-            return await session.gate.sends_back(turn)
+            return await session.gate.sends_back(turn) or await session.review.sends_back(turn)
         results: dict[str, ev.ToolFinished] = {}
 
         def record(event: ev.Event) -> None:

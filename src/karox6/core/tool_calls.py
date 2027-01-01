@@ -221,6 +221,8 @@ class ToolCalls:
                         if session.snapshotting is not None and not tool.read_only:
                             session.original = ctx.original = await session.snapshotting.result()
                             session.snapshotting = None
+                        if not tool.read_only:
+                            await session.review.before_change()
                         if session.before_change is not None and not tool.read_only:
                             await session.before_change()
                             session.before_change = None
