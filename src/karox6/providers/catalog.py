@@ -25,6 +25,10 @@ class CatalogError(Exception):
     pass
 
 
+class StillLoading(CatalogError):
+    """llama.cpp reads its model from the disk and answers nothing else until it is there."""
+
+
 @dataclass(frozen=True, slots=True)
 class ModelEntry:
     """One model of a provider's list, with what the list says about it."""
@@ -79,11 +83,7 @@ async def list_entries(
         async with httpx.AsyncClient(timeout=timeout_s, trust_env=not direct) as client:
             for _ in range(MAX_PAGES):
                 response = await _get(client, url, headers, params)
-                status = response.status_code
-                if status in (401, 403):
-                    raise CatalogError(f"the server refused the key (HTTP {status})")
-                if status >= 400:
-                    raise CatalogError(f"the server has no model list (HTTP {status})")
+                _check(response)
                 try:
                     data = response.json()
                 except ValueError as exc:
@@ -102,6 +102,16 @@ async def list_entries(
         raise CatalogError("the server listed no models")
     unique = {e.id: e for e in found}
     return sorted(unique.values(), key=lambda e: e.id.lower())
+
+
+def _check(response: httpx.Response) -> None:
+    status = response.status_code
+    if status in (401, 403):
+        raise CatalogError(f"the server refused the key (HTTP {status})")
+    if status == 503 and "loading model" in response.text.lower():
+        raise StillLoading("the server is still loading its model")
+    if status >= 400:
+        raise CatalogError(f"the server has no model list (HTTP {status})")
 
 
 MAX_REDIRECTS = 3

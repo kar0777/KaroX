@@ -75,7 +75,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         sys.stderr.write(f"karox: {exc}; going on without the config file\n")
         settings = {}
     if argv[:1] == ["local"] and not set(argv) & {"-h", "--help"}:
-        chosen = _local(argv, settings)
+        try:
+            chosen = _local(argv, settings)
+        except KeyboardInterrupt:  # at a question, a download or a server that still loads
+            sys.stderr.write("\n")
+            return EXIT_CODES["cancelled"]
         if chosen is None:
             return 1
         argv, settings = chosen

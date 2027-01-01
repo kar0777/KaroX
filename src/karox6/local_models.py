@@ -11,16 +11,18 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from karox6.addresses import OLLAMA_PORT, ollama_address
-from karox6.providers.catalog import CatalogError, chat_entries, list_entries
+from karox6.providers.catalog import CatalogError, StillLoading, chat_entries, list_entries
 
 SERVERS = (("Ollama", OLLAMA_PORT), ("LM Studio", 1234), ("llama.cpp", 8080), ("vLLM", 8000))
 FIND_TIMEOUT_S = 1.0  # a closed port on Windows takes two seconds to say so
+LOADING_S = 600.0  # a large model from a slow disk
 GB = 1_000_000_000
 # (memory it needs, name, download); the first that fits is offered
 SUGGESTED = ((44 * GB, "qwen4:35b-a3b", 37), (8 * GB, "qwen3.5:9b", 6.6), (0, "qwen3.5:4b", 3.3))
@@ -42,6 +44,7 @@ class LocalServer:
     name: str
     base_url: str
     models: tuple[str, ...]
+    loading: bool = False  # it cannot say yet which model it has
 
     @property
     def key(self) -> str:
@@ -55,6 +58,8 @@ async def find_servers(ports: tuple[tuple[str, int], ...] = SERVERS) -> list[Loc
         url = f"{place}/v1"
         try:
             entries = await list_entries("openai-chat", url, None, timeout_s=FIND_TIMEOUT_S)
+        except StillLoading:
+            return LocalServer(name, url, (), loading=True)
         except CatalogError as exc:
             # Ollama without a model answers with an empty list.
             empty = port == OLLAMA_PORT and "no models" in str(exc)
@@ -65,11 +70,26 @@ async def find_servers(ports: tuple[tuple[str, int], ...] = SERVERS) -> list[Loc
     return [server for server in found if server is not None]
 
 
+def _servers(write: Callable[[str], None]) -> list[LocalServer]:
+    """Those that run; while none has a model and one is still loading it, once it has."""
+    end = time.monotonic() + LOADING_S
+    told = False
+    while True:
+        found = asyncio.run(find_servers())
+        busy = [s for s in found if s.loading]
+        if not busy or any(s.models for s in found) or time.monotonic() > end:
+            return [s for s in found if not s.loading]
+        if not told:
+            write(f"{busy[0].name} is still loading its model, waiting (Ctrl+C stops).\n")
+            told = True
+        time.sleep(1)
+
+
 def choose(
     wanted: str | None, ask: Callable[[str], str], write: Callable[[str], None]
 ) -> tuple[LocalServer, str] | None:
     """The server and the model to work with; None when there is nothing to work with."""
-    servers = asyncio.run(find_servers())
+    servers = _servers(write)
     if not servers:
         write(NOT_STARTED if shutil.which("ollama") else NO_SERVER)
         return None

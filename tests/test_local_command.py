@@ -89,6 +89,24 @@ def test_a_failed_download_and_no_server_say_what_to_do(monkeypatch):
         assert advice in said[0]
 
 
+def test_a_server_that_still_loads_its_model_is_waited_for(monkeypatch):
+    """It said "No model server is running" to someone who had just started llama.cpp."""
+    url = "http://127.0.0.1:8080/v1"
+    ready = LocalServer("llama.cpp", url, ("glimmer",))
+    empty = LocalServer("Ollama", OLLAMA, ())
+    answers = [[empty, LocalServer("llama.cpp", url, (), loading=True)]] * 2 + [[empty, ready]]
+
+    async def find():
+        return answers.pop(0)
+
+    monkeypatch.setattr(local_models, "find_servers", find)
+    monkeypatch.setattr(local_models.time, "sleep", lambda s: None)
+    said, ask, write = talk()
+    assert choose(None, ask, write) == (ready, "glimmer")
+    assert len(said) == 1
+    assert "still loading" in said[0]
+
+
 def test_the_suggestion_grows_with_the_memory():
     names = [suggestion(gb * 1_000_000_000)[1] for gb in (4, 8, 16, 48)]
     assert names == ["qwen3.5:4b", "qwen3.5:9b", "qwen3.5:9b", "qwen4:35b-a3b"]
@@ -108,6 +126,11 @@ def server():
             self.wfile.write(body)
 
         def do_GET(self):
+            if getattr(self.server, "loading", False):
+                self.send_response(503)
+                self.end_headers()
+                self.wfile.write(b'{"error":{"message":"Loading model","code":503}}')
+                return
             self._send(b'{"object": "list", "data": [{"id": "m:4b"}, {"id": "nomic-embed"}]}')
 
         def do_POST(self):
@@ -126,6 +149,12 @@ def server():
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     yield httpd.server_address[1]
     httpd.shutdown()
+
+
+def test_llama_cpp_says_that_it_loads(server, monkeypatch):
+    monkeypatch.setattr(ThreadingHTTPServer, "loading", True, raising=False)
+    found = asyncio.run(find_servers((("llama.cpp", server),)))
+    assert [(s.models, s.loading) for s in found] == [((), True)]
 
 
 def test_a_running_server_is_found_and_a_model_is_downloaded(server, monkeypatch):
@@ -163,6 +192,16 @@ def test_the_command_starts_the_usual_ones_with_that_model(monkeypatch, tmp_path
     assert (seen[1].command, seen[1].max_steps) == ("chat", 3)
     assert cli.main(["local", "run", "-m", "m:4b", "fix it"]) == 0
     assert wanted == [None, "m:4b", "m:4b"]
+
+
+def test_ctrl_c_at_a_question_is_no_traceback(monkeypatch, tmp_path):
+    monkeypatch.setenv("KAROX_HOME", str(tmp_path))
+
+    def stop(*_):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(local_models, "choose", stop)
+    assert cli.main(["local"]) == 130
 
 
 def test_the_key_of_the_usual_provider_does_not_go_to_the_local_server(monkeypatch, tmp_path):
