@@ -109,9 +109,14 @@ class FileTracker:
 
     def in_git(self, path: Path) -> bool:
         """Git has ``path`` exactly as it is now: nothing is lost with it."""
-        ask = ("status", "--porcelain", "--ignored", "--", f":(literal){path}")
+        if not self._in_git or path.is_symlink() or not path.is_file():
+            return False  # of a link git has only where it leads
+        place = ("--", f":(literal){path}")
         try:
-            return self._in_git and path.is_file() and _git_once(self._repo, ask, 5.0) == b""
+            # "H": not one of the files git was told not to look at (assume-unchanged).
+            listed = _git_once(self._repo, ("ls-files", "-v", *place), 5.0) or b""
+            changed = _git_once(self._repo, ("status", "--porcelain", *place), 5.0)
+            return listed.startswith(b"H ") and changed == b""
         except subprocess.TimeoutExpired:
             return False
 

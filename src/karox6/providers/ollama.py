@@ -22,6 +22,7 @@ SIZES = (WINDOW, LEAST, 8_192)
 # smaller window.
 BEYOND = 0.25
 OWN_FIELDS = ("think", "format", "keep_alive")  # of /api/chat, for --extra-body
+CLOUD = (":cloud", "-cloud")  # the end of the names of the models it only passes on
 KEEP_ALIVE = "15m"  # a long test run must not cost loading the model again
 
 
@@ -44,7 +45,7 @@ async def prepare(
     think = None
     if "thinking" in (about.get("capabilities") or []):
         think = tuple((about.get("thinking") or {}).get("values") or (False, True))
-    if about.get("remote_host") or model.endswith((":cloud", "-cloud")):
+    if about.get("remote_host") or model.endswith(CLOUD):
         return OllamaModel(root, min(wanted or most, most), think, away=True)
     if wanted:
         window = min(wanted, most)
@@ -75,9 +76,11 @@ async def _load_largest(http: httpx.AsyncClient, root: str, model: str, sizes: l
                 raise
             continue
         beside = await _beside_card(http, root, model)
-        if not beside:
+        if beside == 0 or (beside is None and not largest):
             return window
         largest = largest or window
+        if beside is None:
+            break
         if beside > BEYOND or window <= LEAST:
             break
     assert largest is not None  # the last size loads or raises
@@ -110,12 +113,12 @@ async def _loaded(http: httpx.AsyncClient, root: str, model: str) -> dict[str, A
     return next((m for m in running if m.get("name") in names or m.get("model") in names), {})
 
 
-async def _beside_card(http: httpx.AsyncClient, root: str, model: str) -> float:
+async def _beside_card(http: httpx.AsyncClient, root: str, model: str) -> float | None:
     """The share of the model that had to leave the graphics card, which makes it several
-    times slower; 0 when no card is used at all."""
+    times slower; None when no card is used or the server does not say."""
     now = await _loaded(http, root, model)
     size, on_card = now.get("size") or 0, now.get("size_vram") or 0
-    return 1 - on_card / size if 0 < on_card < size else 0.0
+    return max(1 - on_card / size, 0.0) if size and on_card else None
 
 
 def _own_window(about: dict[str, Any]) -> int:

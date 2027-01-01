@@ -4,20 +4,10 @@ from __future__ import annotations
 
 from typing import Any
 
-from karox6.addresses import is_local
+from karox6.addresses import is_local, maybe_ollama
 from karox6.providers.base import Provider
 
-OLLAMA_PORT = 11434
 KINDS = ("openai-chat", "openai-responses", "anthropic", "gemini")
-
-
-def _maybe_ollama(base_url: str | None) -> bool:
-    from urllib.parse import urlsplit
-
-    try:
-        return urlsplit(base_url or "").port == OLLAMA_PORT
-    except ValueError:
-        return False
 
 
 def make_provider(
@@ -31,7 +21,7 @@ def make_provider(
     window: int | None = None,
 ) -> Provider:
     extra: dict[str, Any] = {"headers": dict(headers or {})}
-    if kind == "openai-chat" and (is_local(base_url) or _maybe_ollama(base_url)):
+    if kind == "openai-chat" and (is_local(base_url) or maybe_ollama(base_url)):
         from karox6.providers.local import LocalProvider
 
         return LocalProvider(

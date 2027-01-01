@@ -97,7 +97,9 @@ class ReadTool:
 def _of_that_name(name: str, ctx: ToolContext) -> list[Path]:
     """Where a mistyped path may have meant to go; nothing when that could be anywhere."""
     listed = sorted(p for p in list_files(ctx.workspace) if p.rpartition("/")[2] == name)
-    found = [p for p in (ctx.workspace / p for p in listed[:6]) if p.is_file()]
+    found = [
+        p for p in (ctx.workspace / p for p in listed[:6]) if p.is_file() and not p.is_symlink()
+    ]
     return found if len(listed) <= 5 else []
 
 
@@ -269,7 +271,9 @@ class WriteTool:
         if existed:
             stale = ctx.files.check_fresh(path)
             if stale:
-                stale, note = await asyncio.to_thread(_unread, path, ctx, stale)
+                if not ctx.files.seen(path):
+                    stale, note = await asyncio.to_thread(_unread, path, ctx, stale)
+                stale = stale or ctx.files.check_fresh(path)
             if stale:
                 return ToolResult(f"Error: {stale}", is_error=True)
             try:
@@ -293,19 +297,23 @@ def _unread(path: Path, ctx: ToolContext, stale: str) -> tuple[str, str]:
     """Why a file the model has not read is not replaced, or what to say after it was. A refusal
     costs a small model two or three steps, most often for an empty stub: one that git has as
     it is now is replaced at once, and a longer one comes with the refusal."""
-    data = path.read_bytes() if path.stat().st_size <= HELD_BYTES else b"\0"
+    st = path.stat()
+    data = path.read_bytes() if st.st_size <= HELD_BYTES else b"\0"
     if is_binary(data) or not ctx.files.in_git(path):
         return stale, ""
+    lines = _text_lines(data, utf16(data))[0]
+    if any(len(line) > READ_MAX_LINE for line in lines):
+        return stale, ""  # it would not see all of it
     if len(data) > STUB_BYTES:
         result, _used = _read_file(str(path), ctx, 1, READ_LIMIT)
         why = stale.rsplit(". ", 1)[0]
         return f"{why}. Retry if nothing here gets lost:\n{result.content}", ""
     # As a removal: shown like a file, a small model took it for what is there now.
-    gone = [f"- {line}" for line in _text_lines(data, utf16(data))[0]]
-    if not gone:
+    ctx.files.observe(path, st)  # a change from now on is noticed
+    if not lines:
         return "", ""
-    note = f" Your text replaced these {len(gone)} lines, which you had not read:\n"
-    return "", note + "\n".join(gone)
+    note = f" Your text replaced these {len(lines)} lines, which you had not read:\n"
+    return "", note + "\n".join(f"- {line}" for line in lines)
 
 
 def _as_before(content: str, old: bytes) -> bytes:

@@ -11,10 +11,12 @@ from types import SimpleNamespace
 import pytest
 
 from karox6 import cli, cli_session, local_models
+from karox6.addresses import ollama_address
 from karox6.chat_start import ChatStart
 from karox6.credentials import save_key
 from karox6.local_models import LocalServer, choose, find_servers, pull, suggestion
 from karox6.providers import make_provider
+from karox6.providers.local import LocalProvider
 from karox6.settings import load_settings, saved_providers
 from karox6.setup import Choice
 
@@ -200,10 +202,14 @@ def test_a_server_chosen_in_the_setup_gets_no_key_of_another(monkeypatch, url):
         ("gpu-box:11500", "http://gpu-box:11500"),
         ("http://gpu-box", "http://gpu-box:80"),
         ("https://gpu.example.org/", "https://gpu.example.org:443"),
+        ("https://example.org/ollama/", "https://example.org:443/ollama"),
+        ("[::1", "http://127.0.0.1:11434"),
         ("[::1]:11500", "http://[::1]:11500"),
         ("host:port", "http://127.0.0.1:11434"),
     ],
 )
 def test_ollama_is_where_its_own_variable_says(monkeypatch, value, address):
     monkeypatch.setenv("OLLAMA_HOST", value)
-    assert local_models._ollama_address() == address
+    assert ollama_address() == address
+    provider = make_provider("openai-chat", base_url=address + "/v1", api_key=None)
+    assert isinstance(provider, LocalProvider)

@@ -38,13 +38,14 @@ class LocalProvider(OpenAIChatProvider):
     window: int | None = None  # what the server gives the model
     tip: str = ""  # for the user, said once
     _asked: str | None = None
+    _cloudy: bool = False  # by the model's name, until the server has answered
     _loading: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
     _ollama: ollama.OllamaModel | None = field(default=None, repr=False)
 
     @property
     def away(self) -> bool:
         """The server passes the model's requests on to a service that counts them."""
-        return self._ollama is not None and self._ollama.away
+        return self._ollama.away if self._ollama else self._cloudy
 
     async def _attempt(
         self, request: ModelRequest, on_delta: DeltaCallback | None = None
@@ -77,6 +78,7 @@ class LocalProvider(OpenAIChatProvider):
             if self._asked == model:
                 return
             self._asked = None  # until all of it worked
+            self._cloudy = model.endswith(ollama.CLOUD)
             try:
                 sure = await self._ask(model)
             except httpx.TransportError as exc:

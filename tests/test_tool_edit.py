@@ -275,3 +275,52 @@ def test_write_replaces_an_unread_stub_that_git_has_and_shows_a_longer_file(ctx)
     git(ws, "checkout", "-q", "stub.py")
     (ws / "stub.py").write_text("changed by someone\n")  # git has another version
     assert "changed on disk" in write("stub.py").content
+
+
+def test_write_loses_nothing_git_does_not_have(ctx, monkeypatch):
+    ws = ctx.workspace
+    for name in ("hidden.py", "skipped.py", "late.py", "read.py"):
+        (ws / name).write_text("x = 1\n")
+    (ws / "wide.py").write_text("x = '" + "a" * 5000 + "'\n")
+    git(ws, "init", "-q")
+    git(ws, "add", "-A")
+    git(ws, "commit", "-qm", "x")
+    git(ws, "update-index", "--assume-unchanged", "hidden.py")
+    git(ws, "update-index", "--skip-worktree", "skipped.py")
+    ctx.files = FileTracker(ws)
+    for name in ("hidden.py", "skipped.py"):
+        (ws / name).write_text("mine = 1\n")
+    call(ReadTool(), ctx, file_path="read.py")
+    (ws / "read.py").write_text("x = 1  # and a newer version\n")
+    git(ws, "commit", "-qam", "y")
+    in_git = FileTracker.in_git
+
+    def and_then_the_user_saves(files, path):
+        known = in_git(files, path)
+        if path.name == "late.py":
+            path.write_text("mine = 2\n")
+        return known
+
+    monkeypatch.setattr(FileTracker, "in_git", and_then_the_user_saves)
+    for name in ("hidden.py", "skipped.py", "late.py", "read.py", "wide.py"):
+        before = (ws / name).read_text()
+        for _ in range(2):
+            assert call(WriteTool(), ctx, file_path=name, content="new\n").is_error, name
+        assert name == "late.py" or (ws / name).read_text() == before
+    assert (ws / "late.py").read_text() == "mine = 2\n"
+
+
+def test_an_unread_link_is_not_written_through(ctx, tmp_path_factory):
+    ws, outside = ctx.workspace, tmp_path_factory.mktemp("home") / "notes.txt"
+    outside.write_text("mine\n")
+    try:
+        (ws / "notes.txt").symlink_to(outside)
+    except OSError:
+        pytest.skip("no right to make links here")
+    git(ws, "init", "-q")
+    git(ws, "add", "-A")
+    git(ws, "commit", "-qm", "x")
+    ctx.files = FileTracker(ws)
+    assert call(WriteTool(), ctx, file_path="notes.txt", content="new\n").is_error
+    assert outside.read_text() == "mine\n"
+    assert "mine" not in call(ReadTool(), ctx, file_path="docs/notes.txt").content

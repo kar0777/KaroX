@@ -15,9 +15,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
 
-from karox6.providers import OLLAMA_PORT
+from karox6.addresses import OLLAMA_PORT, ollama_address
 from karox6.providers.catalog import CatalogError, chat_entries, list_entries
 
 SERVERS = (("Ollama", OLLAMA_PORT), ("LM Studio", 1234), ("llama.cpp", 8080), ("vLLM", 8000))
@@ -50,24 +49,9 @@ class LocalServer:
         return self.name.lower().replace(" ", "-").replace(".", "")
 
 
-def _ollama_address() -> str:
-    """Where Ollama listens: OLLAMA_HOST holds a host, a port, both or a whole address."""
-    raw = os.environ.get("OLLAMA_HOST", "").strip().rstrip("/")
-    scheme, found, place = raw.rpartition("://")
-    parts = urlsplit(f"//{place}")
-    try:
-        port = parts.port or ({"http": 80, "https": 443}[scheme] if found else OLLAMA_PORT)
-    except (KeyError, ValueError):
-        return f"http://127.0.0.1:{OLLAMA_PORT}"
-    host = parts.hostname or "127.0.0.1"
-    if host in ("0.0.0.0", "::"):  # listens everywhere; nobody can be called there
-        host = "127.0.0.1"
-    return f"{scheme or 'http'}://{f'[{host}]' if ':' in host else host}:{port}"
-
-
 async def find_servers(ports: tuple[tuple[str, int], ...] = SERVERS) -> list[LocalServer]:
     async def ask(name: str, port: int) -> LocalServer | None:
-        place = _ollama_address() if port == OLLAMA_PORT else f"http://127.0.0.1:{port}"
+        place = ollama_address() if port == OLLAMA_PORT else f"http://127.0.0.1:{port}"
         url = f"{place}/v1"
         try:
             entries = await list_entries("openai-chat", url, None, timeout_s=FIND_TIMEOUT_S)

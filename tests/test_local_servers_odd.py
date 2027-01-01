@@ -188,3 +188,11 @@ def test_a_model_in_the_cloud_of_ollama_is_not_loaded():
     asyncio.run(provider.complete(plain("kimi-k2.6:cloud")))
     assert (provider.window, server.loads, provider.away) == (131_072, [], True)
     assert not ask(Ollama())[0].away
+
+
+def test_a_model_in_the_cloud_is_known_by_its_name_while_ollama_is_busy():
+    provider = make_provider("openai-chat", base_url=URL, api_key=None)
+    busy = httpx.MockTransport(lambda request: httpx.Response(503))
+    provider._client = httpx.AsyncClient(transport=busy)
+    asyncio.run(provider.load("kimi-k2.6:cloud"))
+    assert provider.away

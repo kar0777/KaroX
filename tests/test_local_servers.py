@@ -3,6 +3,7 @@
 import asyncio
 import json
 
+import httpx
 import pytest
 from tests.local_kit import URL, Ollama, ask, plain_server
 
@@ -50,6 +51,18 @@ def test_a_model_far_too_large_for_the_card_is_loaded_once():
     server = Ollama(fits=0, beside=0.4)
     ask(server)
     assert server.loads == [32_768]
+
+
+def test_a_server_that_does_not_say_where_the_model_is():
+    server = Ollama(fits=0)
+    shows = iter([server._running, lambda: []])  # /api/ps answers once
+
+    def answer(request):
+        if request.url.path == "/api/ps" and server.loads:
+            return httpx.Response(200, json={"models": next(shows)()})
+        return server(request)
+
+    assert ask(answer)[0].window == 32_768
 
 
 def test_a_model_too_large_for_the_memory_is_an_error_that_says_so():
