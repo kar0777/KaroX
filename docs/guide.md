@@ -208,6 +208,7 @@ window the symbols are limited to what its fonts draw.
 | `/reasoning` | show or hide the model's reasoning |
 | `/export [FILE]` | save the conversation as Markdown (default `karox-<session>.md` in the project) |
 | `/effort [LEVEL]` | how hard the model reasons: a level `/effort` lists, or off (from its next request) |
+| `/fint [NAME\|MODEL\|off]` | a second, stronger model reads each finished change (see "fint") |
 | `/update [check\|force]` | install the newest KaroX (see "Staying up to date") |
 | `/help`, `/quit` | help; leave (Ctrl+D works too) |
 
@@ -467,6 +468,43 @@ their commands stopped; a request the client cancels gets no answer, while its r
 until `karox_cancel`.
 
 Using KaroX from ChatGPT, Claude and other web clients (Tailscale tunnel built in): [chatgpt.md](chatgpt.md).
+
+## fint: a strong model checks the cheap one
+
+Experimental, off by default. A cheap model does the work; when it is done, a stronger one reads the change once and names
+at most three faults it can show; the cheap one checks each of them and repairs what is really wrong.
+
+```bash
+karox --fint strong                        # a saved provider (/setup saves them, /provider lists them)
+karox run --fint strong/claude-opus-5-6 "fix the failing test"   # a certain model of it
+karox --fint some/bigger-model             # another model of the provider in use
+```
+
+In the chat: `/fint`, `/fint NAME`, `/fint off`. To have it always: `fint = "strong"` in `config.toml`
+(`--fint off` for one run without it). It works in the chat and in `karox run`, not in `karox mcp`; `karox local` takes
+it only from the command line, so that nothing leaves the computer unasked.
+
+- The second model gets one request a turn, without tools: your messages, the changed functions in full, what
+  they call, who uses them and where else the words of the change stand (8,000 tokens on average). KaroX
+  collects that itself. Nothing is sent after a turn that changed no file. A review ends after
+  16,000 tokens of output (Claude 4.5 models: more, by what they may think) or five minutes at the latest.
+- That code goes to the second provider. Files that usually hold keys (`.env*`, `credentials.json`, `id_rsa`,
+  `*.pem`, `*.key` and the like) are left out, and so are files git does not know that were there before the turn and that
+  KaroX did not write. A file that appears while KaroX works counts as part of the change, whoever made it. Values that look like a key or a password are taken out of the rest and of your messages; that is a guess and can miss one.
+- KaroX shows what the review found and what it cost. For a price in dollars put `price_input` and
+  `price_output` (USD per 1M tokens) into the second provider's `[profiles.NAME]`; without them, and for another
+  model than the one in that table, `--max-cost` does not count the reviews.
+- It needs git, and the code around a change is collected for Python only; of other files the second model sees
+  the diff. When a review fails, or the repair breaks off before it changed
+  anything, the turn ends as it would have without `fint`.
+
+**Its use is not proven.** Measured on 86 changes that a cheap model had made on real GitHub issues, 40 of them wrong by the
+hidden tests. After the review and one repair 9 of the 40 were right, and 1 of the 46 good ones was broken. Most changes are
+good to begin with, so on balance that is about zero to a little better. With Opus 5.6 a review costs about $0.10, several times what
+Haiku 5.5 took for the work. The changes came from Haiku 5.5, the reviews from Opus 5.6, the repairs from GLM-5.3-Flash. Use it where a fault is dear, not for every task.
+
+Take another, stronger model for the review. A model that read its own work in eleven live runs named no real fault
+in any of the five wrong changes (it did find one in a good change). A review also takes time: 40 seconds to five minutes there.
 
 ## Experimental options
 

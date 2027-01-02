@@ -40,6 +40,7 @@ SETTINGS: dict[str, tuple[type, ...]] = {
     "max_cost": (int, float),
     "reasoning_effort": (str,),
     "efforts": (list,),
+    "fint": (str,),
     "temperature": (int, float),
     "price_input": (int, float),
     "price_output": (int, float),

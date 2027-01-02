@@ -36,6 +36,7 @@ from karox6.core.prompt import (
     without_moment,
 )
 from karox6.core.requests import Requests
+from karox6.core.review import Review
 from karox6.core.store import CANCELLED_RESULT, SessionStore, new_session_id
 from karox6.core.subagent import Subagents
 from karox6.core.tool_calls import ToolCalls
@@ -78,6 +79,7 @@ class Session:
         self.calls = ToolCalls(self)  # of tools
         self.pictures = Pictures(self)  # which are resent
         self.gate = HookGate(self)  # the user's hooks
+        self.review = Review(self)  # of the change by a second model (fint)
         self.subagents = Subagents(self)
         self.tools = [
             *(

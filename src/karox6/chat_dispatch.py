@@ -50,6 +50,7 @@ def _handlers(chat: ChatApp) -> dict[str, Callable[[str], Awaitable[None] | None
         "/bridge": chat.bridge.command,
         "/update": lambda arg: chat.updates.command(arg.lower()),
         "/effort": chat.effort.command,
+        "/fint": chat.fint.command,
         "/reasoning": lambda arg: chat.commands._set_reasoning(arg.lower()),
     }
 

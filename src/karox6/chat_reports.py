@@ -10,7 +10,13 @@ from karox6.chat_features import last_code_block
 from karox6.tui_text import plain_text, thousands
 
 if TYPE_CHECKING:
+    from karox6.core.session import Session
     from karox6.tui import ChatApp
+
+
+def _unpriced(session: Session) -> str:
+    count = session.review.unpriced
+    return f" and {count} review(s) of unknown price" if count else ""
 
 
 class Reports:
@@ -107,7 +113,7 @@ class Reports:
             f"dangerous  {chat.approval_mode}",
         ]
         if chat.config.price:
-            lines.append(f"cost       ${s.cost_usd:.4f}")
+            lines.append(f"cost       ${s.cost_usd:.4f}{_unpriced(s)}")
         bridge = chat.bridge.instance
         if bridge is not None and bridge.running():
             # not the whole address: it ends with the key to this computer
@@ -129,7 +135,7 @@ class Reports:
             f"context    {self._context(with_threshold=True)}",
         ]
         if chat.config.price:
-            lines.append(f"cost       ${s.cost_usd:.4f}")
+            lines.append(f"cost       ${s.cost_usd:.4f}{_unpriced(s)}")
         else:
             lines.append(
                 "cost       "

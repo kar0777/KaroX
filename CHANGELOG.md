@@ -2,6 +2,16 @@
 
 ## [Unreleased]
 
+## [6.0.0b16] - 2027-01-02
+
+### Added
+
+- `fint`, experimental, off by default: a cheap model works, a stronger one reads the finished change once and the cheap one repairs what it found. `--fint WHO` on the command line, `/fint WHO` in the chat, `fint = "WHO"` in `config.toml`; WHO is a saved provider, PROVIDER/MODEL or another model of the same provider. KaroX collects the code around the change itself, so a review is one request of 8,000 tokens on average. Its use is not proven: on 86 recorded changes it repaired 9 of 40 wrong ones and broke 1 of 46 good ones.
+
+### Fixed
+
+- On Windows `final_check` sometimes ran the tests on your change and on the original code one after the other though there was enough memory, so it took longer and the early answer in the chat did not come. It had counted the memory of other programs: Windows gives the number of an ended process to a new one, and what the ended one had started looked like its child.
+
 ## [6.0.0b15] - 2027-01-01
 
 ### Fixed

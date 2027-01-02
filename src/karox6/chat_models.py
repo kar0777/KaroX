@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import os
 from typing import TYPE_CHECKING, Any
 
 from karox6.effort import resolve_effort
@@ -42,6 +41,7 @@ class ModelChoice:
             return
         where = save_key(chat.config.home, key, chat.key_name)
         if hasattr(chat.provider, "api_key"):
+            chat.fint.key_changed(chat.provider.api_key, key)
             chat.provider.api_key = key
         if chat.bridge_env:
             chat.bridge_env = {name: key for name in chat.bridge_env}
@@ -90,6 +90,8 @@ class ModelChoice:
         )
 
     async def setup(self) -> None:
+        from karox6.credentials import env_key
+
         try:
             choice = await self._choose()
         except (EOFError, KeyboardInterrupt):
@@ -97,6 +99,7 @@ class ModelChoice:
             return
         if choice is None:
             return
+        env_key(choice.key_env)  # the agent's commands must not see it
         await self.use(choice.provider, choice.base_url, choice.model, choice.key, choice.name)
 
     async def use(
@@ -110,10 +113,12 @@ class ModelChoice:
         old = chat.provider
         chat.provider = make_provider(kind, base_url=base_url or None, api_key=key)
         chat.session.provider = chat.provider
-        switched = kind != chat.config.provider_name or base_url != getattr(
-            old, "base_url", base_url
-        )
+        here = getattr(chat.provider, "base_url", base_url)  # no address: that of the protocol
+        there = getattr(old, "base_url", here)
+        switched = kind != chat.config.provider_name or here.rstrip("/") != there.rstrip("/")
         chat.session.forget_model_state(provider_changed=switched)
+        if switched:
+            chat.fint.provider_changed()
         chat.config.model = model
         chat.config.provider_name = kind
         chat.key_name = key_name
@@ -134,7 +139,8 @@ class ModelChoice:
 
     async def provider_command(self, arg: str) -> None:
         chat = self.chat
-        from karox6.credentials import load_key
+        from karox6.cli_session import default_provider
+        from karox6.second_model import saved_key
         from karox6.settings import SettingsError, save_provider, saved_providers
 
         saved = saved_providers()
@@ -158,17 +164,10 @@ class ModelChoice:
             chat.write(chat.paint("yellow", line) + "\n")
             return
 
-        def provider_key() -> tuple[str, str | None]:
-            # A profile written by hand has no saved_key: its own name, never the unnamed key
-            # (that one belongs to whatever an older setup saved, maybe another server).
-            key_name = str(table.get("saved_key") or arg)
-            env = table.get("api_key_env")
-            key = os.environ.get(env) if isinstance(env, str) and env else None
-            return key_name, key or load_key(chat.config.home, key_name)
-
-        key_name, key = provider_key()
-        kind = str(table.get("provider") or "openai-chat")
-        await self.use(kind, str(table.get("base_url") or ""), str(table["model"]), key, key_name)
+        key_name, key = saved_key(chat.config.home, arg, table)
+        url = str(table.get("base_url") or "")
+        kind = str(table.get("provider") or default_provider(table["model"], url))
+        await self.use(kind, url, str(table["model"]), key, key_name)
         try:
             save_provider(arg, table)  # the next start uses it too
         except SettingsError as exc:

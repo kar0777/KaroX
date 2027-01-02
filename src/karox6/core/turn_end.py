@@ -23,6 +23,7 @@ class TurnEnd:
     async def finish(self, turn: Turn) -> None:
         session = self.session
         session.requests.cool_down()
+        await session.review.end()
         if not session.config.chat:  # in a chat a dev server goes on between the turns
             with contextlib.suppress(Exception):
                 await session.close()
@@ -52,7 +53,7 @@ class TurnEnd:
         finished = ev.RunFinished(
             status=turn.status,
             reason=turn.reason,
-            final_text=turn.final_text,
+            final_text=turn.final_text or turn.first_answer,
             steps=turn.steps,
             elapsed_s=round(time.monotonic() - turn.started, 2),
             usage=usage,

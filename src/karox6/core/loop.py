@@ -109,9 +109,12 @@ class Loop:
                 await self._tell_memory()
             while await self._step(turn):
                 pass
+            if turn.status != "completed":
+                await session.review.outlives(turn, turn.reason)
         except ProviderError as exc:
-            turn.end("error", str(exc))
-            emit(ev.ErrorEvent(code=exc.code, message=str(exc)))
+            if not await session.review.outlives(turn, str(exc)):
+                turn.end("error", str(exc))
+                emit(ev.ErrorEvent(code=exc.code, message=str(exc)))
         except asyncio.CancelledError:
             turn.end("cancelled", "cancelled")
             raise
@@ -134,6 +137,7 @@ class Loop:
         self, ctx: ToolContext, emit: Callable[[ev.Event], None], started: float
     ) -> Turn:
         session = self.session
+        session.review.begin()
         turn = Turn(ctx, emit, started, session.usage.to_dict(), session.cost_usd)
         with contextlib.suppress(Exception):
             turn.start_files = await asyncio.to_thread(session.ending.file_stamps, None)
@@ -197,7 +201,7 @@ class Loop:
             return turn.end("error", "the provider stopped the reply (content_filter)")
         if not message.tool_calls:
             turn.final_text = message.content
-            return await session.gate.sends_back(turn)
+            return await session.gate.sends_back(turn) or await session.review.sends_back(turn)
         results: dict[str, ev.ToolFinished] = {}
 
         def record(event: ev.Event) -> None:

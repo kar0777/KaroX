@@ -1,8 +1,10 @@
 import asyncio
 import tomllib
 
+import pytest
+
 from karox6 import cli_args, cli_session
-from karox6.credentials import load_key, save_key
+from karox6.credentials import env_key, load_key, save_key
 from karox6.providers.presets import PRESETS
 from karox6.settings import save_settings
 from karox6.setup import run_setup
@@ -217,9 +219,12 @@ def test_a_saved_server_on_this_computer_asks_no_key(tmp_path, monkeypatch):
     assert (choice.name, choice.model, choice.key) == ("ollama", "qwen3-coder", None)
 
 
-def test_a_profile_that_names_a_key_variable_keeps_using_it(tmp_path, monkeypatch):
+@pytest.mark.parametrize("taken", [False, True])
+def test_a_profile_that_names_a_key_variable_keeps_using_it(tmp_path, monkeypatch, taken):
     monkeypatch.setenv("KAROX_CONFIG", str(tmp_path / "config.toml"))
     monkeypatch.setenv("WORK_API_KEY", "sk-work")
+    if taken:  # by /provider, before /setup
+        assert env_key("WORK_API_KEY") == "sk-work"
     (tmp_path / "config.toml").write_text(
         '[profiles.work]\nmodel = "q"\nbase_url = "https://llm.work/v1"\n'
         'api_key_env = "WORK_API_KEY"\n',

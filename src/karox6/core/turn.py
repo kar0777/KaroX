@@ -88,6 +88,7 @@ class Turn:
     status: str = "completed"
     reason: str = ""
     final_text: str = ""
+    first_answer: str = ""  # before a review sent the model back: kept if no other follows
 
     def end(self, status: str, reason: str) -> bool:
         self.status, self.reason = status, reason

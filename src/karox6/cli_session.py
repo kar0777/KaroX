@@ -102,11 +102,13 @@ def default_provider(model: str | None, base_url: str | None) -> str:
 
 
 def provider(args: argparse.Namespace) -> Any:
+    from karox6.credentials import env_key
     from karox6.providers import make_provider
 
     # Read the key once, then drop it: the agent's shell commands (and their output in
     # transcripts) inherit this process's environment.
-    api_key = os.environ.pop(args.api_key_env, None) if args.api_key_env else None
+    present = args.api_key_env and os.environ.get(args.api_key_env)
+    api_key = env_key(args.api_key_env) if present else None
     if not api_key:  # the key the chat's setup saved (`/key`), if any
         from karox6.credentials import load_key
         from karox6.settings import default_home

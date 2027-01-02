@@ -8,6 +8,7 @@ from __future__ import annotations
 import contextlib
 import os
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 MB = 1024 * 1024
@@ -112,6 +113,28 @@ def _windows_available() -> int:
     return int(status.avail_phys) // MB
 
 
+def family(
+    pid: int, children: dict[int, list[int]], look: Callable[[int], tuple[int, int] | None]
+) -> int:
+    """The memory of ``pid`` and its descendants; ``look`` gives when a process started and
+    what it holds. Windows hands the number of an ended process out again within seconds, and
+    what that one left running still names it as its parent: older than it, so not its child."""
+    total, seen = 0, set[int]()
+    queue = [(pid, 0)]
+    while queue:
+        current, parent_started = queue.pop()
+        if current in seen or not current:
+            continue
+        seen.add(current)
+        found = look(current)
+        if found is None or found[0] < parent_started:
+            continue
+        started, held = found
+        total += held
+        queue += [(child, started) for child in children.get(current, [])]
+    return total
+
+
 def _windows_tree(pid: int) -> int:
     import ctypes
     from ctypes import wintypes
@@ -143,6 +166,7 @@ def _windows_tree(pid: int) -> int:
     kernel32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
     kernel32.OpenProcess.restype = wintypes.HANDLE
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE, *[ctypes.POINTER(ctypes.c_ulonglong)] * 4]
     for name in ("Process32FirstW", "Process32NextW"):
         getattr(kernel32, name).argtypes = [wintypes.HANDLE, ctypes.POINTER(Entry)]
     kernel32.K32GetProcessMemoryInfo.argtypes = [
@@ -163,21 +187,22 @@ def _windows_tree(pid: int) -> int:
             more = kernel32.Process32NextW(snapshot, ctypes.byref(entry))
     finally:
         kernel32.CloseHandle(snapshot)
-    total, seen, queue = 0, set[int](), [pid]
-    while queue:
-        current = queue.pop()
-        if current in seen or not current:
-            continue
-        seen.add(current)
-        queue += children.get(current, [])
+
+    def look(current: int) -> tuple[int, int] | None:
         handle = kernel32.OpenProcess(0x1000, False, current)  # QUERY_LIMITED_INFORMATION
         if not handle:
-            continue
+            return None
         try:
+            times = [ctypes.c_ulonglong() for _ in range(4)]
             counters = Counters()
             counters.size = ctypes.sizeof(counters)
-            if kernel32.K32GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.size):
-                total += counters.working_set
+            if not (
+                kernel32.GetProcessTimes(handle, *map(ctypes.byref, times))
+                and kernel32.K32GetProcessMemoryInfo(handle, ctypes.byref(counters), counters.size)
+            ):
+                return None
+            return times[0].value, int(counters.working_set)
         finally:
             kernel32.CloseHandle(handle)
-    return total // MB
+
+    return family(pid, children, look) // MB

@@ -8,9 +8,10 @@ from tests.finalcheck_kit import NEW as LAST
 from tests.finalcheck_kit import TESTS, fix
 from tests.finalcheck_later_kit import NEW, chat, go, quick, related, started
 from tests.fullscreen_kit import eventually, full_screen, timed
-from tests.scripted import Turn
+from tests.scripted import ScriptedProvider, Turn
 
 from karox6.chat_checks import REPAIR
+from karox6.core.review import SecondModel
 from karox6.tools.finalcheck import FinalCheckTool
 
 __all__ = ["quick"]
@@ -187,3 +188,32 @@ async def test_leaving_the_chat_ends_the_check(tmp_path):
             await asyncio.wait_for(running, 8)
             assert not app.session.later.running
             assert app.session.original.tree is None
+
+
+@pytest.mark.parametrize("how", ["good", "bad"])
+@timed
+async def test_a_second_model_reads_while_the_tests_go_on(tmp_path, how):
+    """fint repairs after the early answer: the check is run again on what it leaves."""
+    docs = {"file_path": "lib.py", "old_string": "def sub", "new_string": "# a - b\ndef sub"}
+    after = [Turn(calls=[("edit", docs)]), Turn(text="Said so."), Turn(text="It was my change.")]
+    with full_screen(tmp_path, workspace=tmp_path / "ws") as (ui, keys, _out):
+        ws, app, provider = chat(tmp_path, ui, after)
+        second = ScriptedProvider([Turn(text='{"faults": ["lib.py does not say what sub does"]}')])
+        second.turns += [Turn(text='{"faults": []}')] * 3
+        app.fint.by = SecondModel(second, "strong")
+        app.fint.attach(app.session)
+        async with ui:
+            running = asyncio.create_task(app.run())
+            await eventually(lambda: ui.mode == "prompt")
+            keys.send_text("fix sub\r")
+            await eventually(lambda: "Said so." in ui.transcript.plain_text, 10)
+            await eventually(lambda: ui.mode == "prompt")
+            go(ws, how)
+            last = "final check passed, " if how == "good" else "It was my change."
+            await eventually(lambda: last in ui.transcript.plain_text, 15)
+            await eventually(lambda: ui.mode == "prompt")
+            assert "# a - b" in (ws / "lib.py").read_text()
+            assert len(second.requests) == 1  # the turn after the failure changed nothing
+            assert len(provider.requests) == (6 if how == "good" else 7)
+            keys.send_text("\x04")
+            await asyncio.wait_for(running, 5)

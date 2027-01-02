@@ -24,6 +24,7 @@ SESSION_COMMANDS = frozenset(
         "/models",
         "/provider",
         "/effort",
+        "/fint",
         "/setup",
         "/bridge",
         "/undo",
@@ -145,6 +146,12 @@ COMMANDS: tuple[CommandSpec, ...] = (
         "show or change how hard the model reasons",
         "Model & Setup",
     ),
+    CommandSpec(
+        "/fint",
+        "/fint [NAME|MODEL|off]",
+        "a stronger model checks each finished change",
+        "Model & Setup",
+    ),
     CommandSpec("/key", "/key", "paste the API key (hidden; saved encrypted)", "Model & Setup"),
     CommandSpec("/setup", "/setup", "choose provider, model and key again", "Model & Setup"),
     CommandSpec(
@@ -210,6 +217,7 @@ ARGUMENTS: dict[str, tuple[tuple[str, str], ...]] = {
         ("max", "the most the model offers"),
         ("off", "the provider's default"),
     ),
+    "/fint": (("off", "no second model"),),
     "/reasoning": (
         ("show", "display model reasoning as it streams"),
         ("hide", "hide model reasoning output"),
