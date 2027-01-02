@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import threading
-import time
 from pathlib import Path
 
 import pytest
@@ -195,7 +194,8 @@ def test_leaving_does_not_wait_for_a_clipboard_thread_that_is_blocked(
 
     def blocked() -> None:
         seen.append("reading")
-        gate.wait(6)
+        gate.wait(20)
+        seen.append("done")
 
     monkeypatch.setattr(clipboard, "grab_text", blocked)
 
@@ -211,10 +211,9 @@ def test_leaving_does_not_wait_for_a_clipboard_thread_that_is_blocked(
                 keys.send_text("\x04")  # Ctrl+D on an empty line leaves
                 assert await asyncio.wait_for(running, 3) == 0
 
-    started = time.monotonic()
     try:
         timed(go)()
-        assert time.monotonic() - started < 3.0  # asyncio.run did not wait for the thread
+        assert seen == ["reading"]  # asyncio.run did not wait for the thread
     finally:
         gate.set()
 
