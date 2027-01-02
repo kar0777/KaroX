@@ -489,13 +489,14 @@ it only from the command line, so that nothing leaves the computer unasked.
   collects that itself. Nothing is sent after a turn that changed no file. A review ends after
   16,000 tokens of output (Claude 4.5 models: more, by what they may think) or five minutes at the latest.
 - That code goes to the second provider. Files that usually hold keys (`.env*`, `credentials.json`, `id_rsa`,
-  `*.pem`, `*.key` and the like) are left out, and so are files git does not know that KaroX did not write. Values
-  that look like a key or a password are taken out of the rest and of your messages; that is a guess and can miss one.
+  `*.pem`, `*.key` and the like) are left out, and so are files git does not know that were there before the turn and that
+  KaroX did not write. A file that appears while KaroX works counts as part of the change, whoever made it. Values that look like a key or a password are taken out of the rest and of your messages; that is a guess and can miss one.
 - KaroX shows what the review found and what it cost. For a price in dollars put `price_input` and
-  `price_output` (USD per 1M tokens) into the second provider's `[profiles.NAME]`; without them `--max-cost` does not count the
-  reviews.
+  `price_output` (USD per 1M tokens) into the second provider's `[profiles.NAME]`; without them, and for another
+  model than the one in that table, `--max-cost` does not count the reviews.
 - It needs git, and the code around a change is collected for Python only; of other files the second model sees
-  the diff. When a review fails, the answer stays as it was.
+  the diff. When a review fails, or the repair breaks off before it changed
+  anything, the turn ends as it would have without `fint`.
 
 What was measured: 30 changes that a cheap model had made on real GitHub issues, 12 of them wrong by the hidden
 tests. After the review and one repair 4 of the 12 were right, and none of the 18 good ones was broken. That

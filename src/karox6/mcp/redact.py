@@ -51,7 +51,8 @@ _TOKENS = re.compile(
 _PEM_NAME = r"(?:[A-Z0-9]{1,20} ){0,4}PRIVATE KEY(?: BLOCK)?-----"
 _BEGIN = "-----BEGIN " + _PEM_NAME
 _END = "-----END " + _PEM_NAME
-_LINE_NO = r"(?:[ \t]*[0-9]{1,7}(?::[ \t]?|\t))?"  # read, cat -n and grep -n number lines
+# read, cat -n and grep -n number lines; a fint reviewer gets "  12+ text"; "-" begins a diff's
+_LINE_NO = r"(?:[ \t]*[0-9]{1,7}(?::[ \t]?|\t|[+ ] )|-)?"
 _BREAK = r"[ \t]*(?:\r?\n|\\r\\n|\\n)"
 _B64 = r"[A-Za-z0-9+/=]+"
 # The body stops at a quote (a JSON string's end) and at the next BEGIN, so headers

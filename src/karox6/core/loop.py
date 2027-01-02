@@ -109,8 +109,10 @@ class Loop:
                 await self._tell_memory()
             while await self._step(turn):
                 pass
+            if turn.status != "completed":
+                session.review.outlives(turn, turn.reason)
         except ProviderError as exc:
-            if not session.review.outlives(turn, exc):
+            if not session.review.outlives(turn, str(exc)):
                 turn.end("error", str(exc))
                 emit(ev.ErrorEvent(code=exc.code, message=str(exc)))
         except asyncio.CancelledError:

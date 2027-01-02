@@ -63,7 +63,10 @@ def test_a_saved_provider(choose):
 
 
 def test_a_model_of_a_saved_provider(choose):
-    assert choose("strong/claude-sonnet-5-6").model == "claude-sonnet-5-6"
+    by = choose("strong/claude-sonnet-5-6")
+    assert by.model == "claude-sonnet-5-6"
+    assert by.price is None  # the profile's price is that of another model
+    assert choose("strong/claude-opus-5-6").price.output == 20
 
 
 def test_another_model_of_the_provider_in_use(choose):

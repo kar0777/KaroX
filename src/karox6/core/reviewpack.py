@@ -10,22 +10,14 @@ from __future__ import annotations
 
 import ast
 import re
-import time
 from collections import Counter, defaultdict
 from collections.abc import Container, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
-from karox6.tools.baseline import git
+from karox6.core.reviewdiff import DIFF, TEST, Change, hurry, lines_of, read_file, run_git
 
 CAP = 64_000  # characters in all
-TEST = re.compile(r"(^|/)(tests?|testing)/|(^|/)test_|_test\.py$|(^|/)conftest\.py$")
-SECRET = re.compile(  # files that go to nobody, whatever they hold
-    r"(^|/)(\.env[^/]*|id_(rsa|dsa|ecdsa|ed25519)[^/]*"
-    r"|credentials(\.(json|ya?ml|ini|toml|txt|csv))?)$|\.(pem|key|p12|pfx)$",
-    re.I,
-)
-MAX_FILE = 3_000_000
 MAX_READ = 80_000_000  # of a huge project only the first files in the order of their names
 SECTIONS = {  # the room of each, in characters
     "THE CHANGED FUNCTIONS, as they are now": 30_000,
@@ -35,11 +27,6 @@ SECTIONS = {  # the room of each, in characters
     "WHERE ELSE THE WORDS OF THE CHANGE STAND": 8_000,
 }
 CHANGED, TESTS, CALLED, USERS, WORDS = SECTIONS
-DIFF = (  # the same whatever the user's git is told to do
-    "--no-optional-locks", "-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff",
-    "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "--inter-hunk-context=0",
-)  # fmt: skip
-_HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 _WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]{3,}")
 # words of every program
 _DULL = frozenset(
@@ -70,7 +57,7 @@ class Source:
 
     def __init__(self, name: str, text: str) -> None:
         self.name, self.text = name, text
-        self.lines = _lines(text)
+        self.lines = lines_of(text)
         self._definitions: list[Definition] | None = None
 
     @property
@@ -117,83 +104,6 @@ class Source:
         return "\n".join(rows)
 
 
-@dataclass(slots=True)
-class Change:
-    """What differs from the commit ``rev``, by file."""
-
-    lines: dict[str, set[int]] = field(default_factory=dict)  # added ones, as they are now
-    near: dict[str, set[int]] = field(default_factory=dict)  # those next to a removal, too
-    removed: list[str] = field(default_factory=list)  # outside tests
-
-    @classmethod
-    def read(cls, root: Path, rev: str, new: Iterable[str], skip: Container[str] = ()) -> Change:
-        """``new``: files git does not know yet; ``skip``: not part of the change."""
-        out, name, was, number, left = cls(), "", "", 0, 0
-        for row in _git(root, *DIFF, rev, "-U0").split("\n"):
-            if left:  # inside a hunk: a line may look like a header
-                if row[:1] in "+-":
-                    left -= 1
-                if row[:1] == "+":
-                    out._note(name, number)
-                    number += 1
-                elif row[:1] == "-" and not TEST.search(was) and _told(was, skip):
-                    out.removed.append(row[1:].rstrip("\r"))
-            elif row.startswith("--- "):
-                was = _name(row)
-            elif row.startswith("+++ "):
-                name = _name(row)
-                was = was or name
-            elif found := _HUNK.match(row):
-                gone, number, added = int(found[1] or 1), int(found[2]), int(found[3] or 1)
-                left = gone + added
-                if not added:
-                    out._note(name, number, added=False)
-        for name in new:
-            for number in range(1, len(_lines(_read(root / name))) + 1):
-                out._note(name, number)
-        names = sorted((n for n in out.near if _told(n, skip)), key=lambda n: (n[-3:] != ".py", n))
-        out.near = {n: out.near[n] for n in names}
-        out.lines = {n: out.lines[n] for n in names if n in out.lines}
-        return out
-
-    def _note(self, name: str, number: int, added: bool = True) -> None:
-        if not name:  # the file is gone
-            return
-        self.near.setdefault(name, set()).add(number)
-        if added:
-            self.lines.setdefault(name, set()).add(number)
-
-
-def _told(name: str, skip: Container[str]) -> bool:
-    return name not in skip and not SECRET.search(name)
-
-
-def _name(row: str) -> str:
-    """The file of a ``---`` or ``+++`` line ("" for /dev/null); git ends odd names with a tab."""
-    name = row[4:].rstrip("\t\r").strip('"')
-    return name[2:] if name[:2] in ("a/", "b/") else ""
-
-
-def _git(root: Path, *args: str) -> str:
-    done = git(root, *args)
-    if done is None or done.returncode:
-        raise OSError(f"git {next(a for a in args if a in ('diff', 'ls-files'))} failed")
-    return done.stdout.decode("utf-8", "replace")
-
-
-def _lines(text: str) -> list[str]:
-    """As git and Python count them: ``splitlines`` ends a line at a form feed, too."""
-    lines = text.split("\n")
-    return lines[:-1] if not lines[-1] else lines
-
-
-def _read(path: Path) -> str:
-    try:
-        return path.read_text("utf-8", "replace") if path.stat().st_size < MAX_FILE else ""
-    except OSError:
-        return ""
-
-
 class Pack:
     """``until``: when to give up (``time.monotonic``), with a ``TimeoutError``. ``beside``:
     Python files git does not know which are not part of the change."""
@@ -210,7 +120,8 @@ class Pack:
     ) -> None:
         self.root, self.rev, self.new, self.until = root, rev, sorted(new), until
         self.beside = list(beside)
-        self.change = Change.read(root, rev, self.new, skip)
+        self.skip = skip
+        self.change = Change.read(root, rev, self.new, skip, until)
         self.sources: dict[str, Source] = {}  # everything in Python but the tests
         self.parts: dict[str, list[str]] = defaultdict(list)
         self.shown: dict[str, set[int]] = defaultdict(set)
@@ -218,7 +129,7 @@ class Pack:
 
     def text(self) -> str:
         """Empty when nothing was changed."""
-        if not self.change.near and not self.change.removed:
+        if not (self.change.near or self.change.removed or self.change.moved):
             return ""
         self._read_sources()
         self._changed()
@@ -233,40 +144,51 @@ class Pack:
                 out.append(f"=== {head}\n\n" + "\n\n".join(rows))
         return "\n\n\n".join(out)[:CAP]
 
-    def _hurry(self) -> None:
-        if time.monotonic() > self.until:
-            raise TimeoutError("the project is too large to pack in time")
-
     def _read_sources(self) -> None:
-        names = _git(self.root, "ls-files", "-z", "*.py").split("\0")
+        listed = run_git(self.root, "ls-files", "-z", "*.py", until=self.until).split("\0")
+        # One of the user's that git did not know may have been committed in this turn.
+        names = (n for n in [*listed, *self.new] if n.endswith(".py") and n not in self.skip)
         left = MAX_READ
-        for name in sorted({*names, *self.beside, *(n for n in self.new if n.endswith(".py"))}):
-            self._hurry()
-            if name and not TEST.search(name) and left > 0 and (text := _read(self.root / name)):
+        for name in sorted({*names, *self.beside}):
+            hurry(self.until)
+            if (
+                name
+                and not TEST.search(name)
+                and left > 0
+                and (text := read_file(self.root / name))
+            ):
                 self.sources[name] = Source(name, text)
                 left -= len(text)
 
     def _changed(self) -> None:
+        room = SECTIONS[CHANGED]
+        others = [n for n in self.change.near if n not in self.sources and not TEST.search(n)]
+        share = max(6_000, room // max(1, len(others)))
+        if moved := self.change.moved:
+            listed = "\n".join(moved[:40] + ["(more left out)"] * (len(moved) > 40))
+            self.parts[CHANGED].append(f"--- files that are gone or have another name\n{listed}")
         for name, near in self.change.near.items():
+            hurry(self.until)
             if TEST.search(name):
                 continue
             source = self.sources.get(name)
             if source is None:
-                self.parts[CHANGED].append(self._diff(8, name)[:6000])
+                if sum(map(len, self.parts[CHANGED])) <= room:  # one git call for each
+                    self.parts[CHANGED].append(_cut(self._diff(8, name), share))
                 continue
             for first, last in self._stretches(source, near):
                 self.shown[name].update(range(first, last + 1))
                 code = source.show(first, last, near)
                 self.parts[CHANGED].append(f"--- {name} lines {first}-{last} (+: changed)\n{code}")
         if self.change.removed:
-            gone = "\n".join(self.change.removed)[:5000]
+            gone = _cut("\n".join(self.change.removed), 5_000)
             self.parts[CHANGED].append("--- lines the change removed\n" + gone)
 
     def _stretches(self, source: Source, near: set[int]) -> list[tuple[int, int]]:
         """The functions around the changed lines; of a long class only the lines near them."""
         out: list[tuple[int, int]] = []
         for n in sorted(near):
-            self._hurry()
+            hurry(self.until)
             around = source.around(n)
             if around is not None:
                 self.inside.append(around.names[-1])
@@ -274,25 +196,30 @@ class Pack:
                 first, last = max(1, n - 8), min(len(source.lines), n + 8)
             else:
                 first, last = around.first, around.last
-            if out and first <= out[-1][1] + 1:
-                out[-1] = (out[-1][0], max(out[-1][1], last))
-            else:
-                out.append((first, last))
+            while out and first <= out[-1][1] + 1:  # a function around one seen before, too
+                before = out.pop()
+                first, last = min(first, before[0]), max(last, before[1])
+            out.append((first, last))
         return out
 
     def _diff(self, context: int, *names: str) -> str:
         known = [n for n in names if n not in self.new]
-        out = _git(self.root, *DIFF, self.rev, f"-U{context}", "--", *known) if known else ""
+        out = ""
+        if known:
+            args = (self.rev, f"-U{context}", "--", *known)
+            out = run_git(self.root, *DIFF, *args, until=self.until)
         for name in names:
             if name in self.new:
-                text = _read(self.root / name)[:CAP]
-                rows = ["(binary)"] if "\0" in text[:8000] else [f"+{r}" for r in _lines(text)]
+                text = read_file(self.root / name)[:CAP]
+                rows = ["(binary)"] if "\0" in text[:8000] else [f"+{r}" for r in lines_of(text)]
                 out += "\n".join([f"new file {name}", *rows, ""])
         return out
 
     def _tests(self) -> None:
         if tests := [n for n in self.change.near if TEST.search(n)]:
-            self.parts[TESTS].append(self._diff(1, *tests)[:7000])
+            self.parts[TESTS].append(_cut(self._diff(1, *tests[:60]), SECTIONS[TESTS]))
+            if len(tests) > 60:
+                self.parts[TESTS].append(f"({len(tests) - 60} more test files)")
 
     def _called(self) -> None:
         """Definitions of what the changed functions call; first what the change itself names."""
@@ -323,12 +250,15 @@ class Pack:
             for n in sorted(lines)
             if n <= len(source.lines)
         ]
-        return "\n".join([*self.change.removed, *added])
+        # a module that is gone or renamed: who still imports it?
+        gone = (n for n in self.change.lost if n.endswith(".py") and not TEST.search(n))
+        lost = (Path(name).stem for name in gone)
+        return "\n".join([*self.change.removed, *lost, *added])
 
     def _defined(self, words: set[str]) -> dict[str, list[tuple[Source, Definition]]]:
         out: dict[str, list[tuple[Source, Definition]]] = defaultdict(list)
         for source in self.sources.values():
-            self._hurry()
+            hurry(self.until)
             if words.isdisjoint(re.findall(r"\b(?:def|class)\s+(\w+)", source.text)):
                 continue  # not parsed: of a large project that is most of it
             for found in source.definitions:
@@ -341,7 +271,7 @@ class Pack:
         wanted = frozenset(words)
         out: dict[str, list[tuple[Source, int]]] = {w: [] for w in wanted}
         for source in self.sources.values():
-            self._hurry()
+            hurry(self.until)
             if wanted.isdisjoint(re.findall(r"\w+", source.text)):
                 continue
             for n, line in enumerate(source.lines, 1):
@@ -380,12 +310,17 @@ class Pack:
             self.parts[WORDS].append(f"{word}:\n" + "\n".join(rows))
 
 
+def _cut(text: str, room: int) -> str:
+    """Told, so that nobody takes what is cut off for missing in the change."""
+    return text if len(text) <= room else f"{text[:room]}\n(cut)"
+
+
 def _fit(parts: list[str], room: int) -> list[str]:
     rows = []
     for part in parts:
         if room <= 0:
             rows.append("(more left out)")
             break
-        rows.append(part[:room] + ("\n(cut)" if len(part) > room else ""))
+        rows.append(_cut(part, room))
         room -= len(part)
     return rows

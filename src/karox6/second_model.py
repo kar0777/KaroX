@@ -30,8 +30,8 @@ def saved_key(home: Path, name: str, table: dict[str, Any]) -> tuple[str, str | 
 
 def second_model(what: str, config: SessionConfig, first: Any) -> SecondModel | None:
     """``what``: NAME of a saved provider, NAME/MODEL, a MODEL of ``first`` (the provider of the
-    first model), or off. The price is the one in that provider's ``[profiles.NAME]``. Raises
-    ``ValueError`` when that table cannot be used."""
+    first model), or off. The price is the one in that provider's ``[profiles.NAME]``, known for
+    the model in it only. Raises ``ValueError`` when that table cannot be used."""
     what = what.strip()
     if what.lower() in OFF:
         return None
@@ -46,11 +46,13 @@ def second_model(what: str, config: SessionConfig, first: Any) -> SecondModel | 
         return SecondModel(None, what, effort)
     from karox6.providers import make_provider
 
-    model = model or str(table["model"])
+    usual = str(table["model"])
+    model = model or usual
     kind, url = _server(table, model)
     _, key = saved_key(config.home, name, table)
     price = None
-    if "price_input" in table and "price_output" in table:
+    # The table's price is that of its own model.
+    if model == usual and "price_input" in table and "price_output" in table:
         price = Price(table["price_input"], table["price_output"], table.get("price_cached"))
     effort = _effort(table.get("reasoning_effort"), kind, model, config, url)
     provider: Any = make_provider(kind, base_url=url, api_key=key)

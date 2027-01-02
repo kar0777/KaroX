@@ -3072,3 +3072,7 @@ Asked for: a leap that costs nothing. Looked at first: what KaroX loses in long 
   one review ended by the time limit, every run ended with an answer. In the five wrong changes the model named no real fault of its own. Still open: a cheap worker with a strong reviewer, live; that costs money.
 - A third independent review, of the repairs after the second one: nine faults, repaired with tests that fail on the code before. The gravest: a profile without an address sent the code to OpenAI although the user's other
   requests go to their own gateway; and, with fint off, `/provider NAME` followed by `/setup` lost a key that comes from an environment variable (never released).
+- A fourth review on the user's wish ("check this fint as much as possible"), a run of the real program against two servers of its own (37 kinds of trouble), every commit of six projects taken as a change, and the chat in a
+  terminal. Found and repaired with tests: a repair that broke off before it changed anything made the finished work a failure (empty or cut replies, `content_filter`, a limit); a private key cut by what is shown was masked in its
+  first line only; a user's file git did not know went out once the agent had committed it, a link was followed to an ignored file; a deleted test and a renamed module were not told; pictures were not named and cut diffs did not say
+  so; 2 GB of memory for generated files; `git status` held the interface up; the price of one model was used for another.

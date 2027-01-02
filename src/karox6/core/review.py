@@ -12,12 +12,12 @@ import contextlib
 import json
 import time
 from dataclasses import dataclass
-from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from karox6.core import events as ev
 from karox6.core.messages import Message, Price, Usage
-from karox6.core.reviewpack import SECRET, Pack
+from karox6.core.reviewdiff import SECRET
+from karox6.core.reviewpack import Pack
 from karox6.core.turn import Turn, user_turns
 from karox6.mcp.redact import redact
 from karox6.providers.base import ModelRequest, Provider, ProviderError
@@ -85,7 +85,7 @@ class Review:
         self._blind = False  # the code could not be recorded
         self._told_blind = False
         self.unpriced = 0  # reviews missing in the session's dollars
-        self._sent_at = 0  # the step after which the first model was sent back
+        self._touched = False  # a tool that can change something ran after the last review
         self._paid = ""  # for the last review, for the user
         self._said: list[str] = []  # by the user, up to now: a checkpoint may take it away
 
@@ -102,6 +102,7 @@ class Review:
             )
 
     async def before_change(self) -> None:
+        self._touched = True
         if self._recording is not None:
             self._before = await self._recording.result()
             self._recording = None
@@ -120,13 +121,13 @@ class Review:
         session, by = self.session, self.by
         if self._blind and not self._told_blind and by is not None:
             self._told_blind = True
-            why = "the project is not in git, or recording it took too long"
+            why = "the project is not in git, has no commit yet, or recording it took too long"
             turn.emit(ev.Notice(kind="review", text=f"no review by {by.model}: {why}"))
         if by is None or before is None or session.gate.halt or self._no_room(turn):
             return False
         try:
             until = time.monotonic() + min(PACK_SECONDS, self._seconds())
-            code = await asyncio.to_thread(_pack, before, self._stamps, until, self._own())
+            code = await asyncio.to_thread(_pack, before, self._stamps, until, session)
             if not code:
                 return False
             turn.emit(ev.Notice(kind="review", text=f"{by.model} reads the change"))
@@ -149,19 +150,18 @@ class Review:
         listed = "\n".join(f"- {fault}" for fault in faults)
         session.notice("review", FINDINGS.format(faults=listed), turn.emit)
         turn.first_answer, turn.final_text = turn.final_text, ""
-        self._sent_at = turn.steps
+        self._touched = False
         return True
 
-    def outlives(self, turn: Turn, exc: ProviderError) -> bool:
-        """Whether the work is as finished as before ``exc``: the repair had not begun."""
-        if not turn.first_answer or turn.steps != self._sent_at + 1:
+    def outlives(self, turn: Turn, why: str) -> bool:
+        """Whether the work is as finished as before the turn broke off: the repair had changed
+        nothing yet. Then the turn ends as it would have without a review."""
+        if not turn.first_answer or self._touched or self.session.gate.halt:
             return False
-        turn.emit(ev.Notice(kind="review", text=f"nothing was repaired: {exc}"))
+        turn.emit(ev.Notice(kind="review", text=f"nothing was repaired: {why}"))
+        turn.end("completed", "")
+        turn.final_text = ""  # what there was of another answer: the first one counts
         return True
-
-    def _own(self) -> set[Path]:
-        session = self.session
-        return {session.workspace / name for name in session.files.changed_files()}
 
     def _no_room(self, turn: Turn) -> bool:
         return bool(self.session.loop.limit_reached(turn.steps + REPAIR_STEPS - 1, turn.started))
@@ -235,13 +235,17 @@ def _stamps(before: Baseline) -> dict[str, tuple[int, int]]:
 
 
 def _pack(
-    before: Baseline, stamps: dict[str, tuple[int, int]], until: float, own: set[Path]
+    before: Baseline, stamps: dict[str, tuple[int, int]], until: float, session: Session
 ) -> str:
+    own = {session.workspace / name for name in session.files.changed_files()}
     others = ("ls-files", "-z", "-o", "--exclude-standard", *without_heavy(before.root))
     listed = git(before.root, *others, timeout=max(1.0, until - time.monotonic()))
     if listed is None or listed.returncode:
         raise OSError("git could not list the files")
     names = [n for n in listed.stdout.decode("utf-8", "replace").split("\0") if n]
+    home = session.config.home.resolve()  # inside the project it holds the conversations
+    if (top := before.root.resolve()) in home.parents:
+        names = [n for n in names if home not in (top / n).parents]
     now = _stamps(before)
     same = {n for n in before.untracked if now.get(n) == stamps.get(n)}  # not this turn's
     new = [n for n in names if n not in same and not SECRET.search(n)]
