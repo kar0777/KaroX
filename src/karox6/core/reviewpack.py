@@ -164,6 +164,7 @@ class Pack:
         room = SECTIONS[CHANGED]
         others = [n for n in self.change.near if n not in self.sources and not TEST.search(n)]
         share = max(6_000, room // max(1, len(others)))
+        unseen: list[str] = []
         if moved := self.change.moved:
             listed = "\n".join(moved[:40] + ["(more left out)"] * (len(moved) > 40))
             self.parts[CHANGED].append(f"--- files that are gone or have another name\n{listed}")
@@ -175,11 +176,16 @@ class Pack:
             if source is None:
                 if sum(map(len, self.parts[CHANGED])) <= room:  # one git call for each
                     self.parts[CHANGED].append(_cut(self._diff(8, name), share))
+                else:
+                    unseen.append(name)
                 continue
             for first, last in self._stretches(source, near):
                 self.shown[name].update(range(first, last + 1))
                 code = source.show(first, last, near)
                 self.parts[CHANGED].append(f"--- {name} lines {first}-{last} (+: changed)\n{code}")
+        if unseen:  # first: what comes last may be cut off
+            listed = ", ".join(unseen[:40]) + ", ..." * (len(unseen) > 40)
+            self.parts[CHANGED].insert(0, f"--- changed, too, but not shown here: {listed}")
         if self.change.removed:
             gone = _cut("\n".join(self.change.removed), 5_000)
             self.parts[CHANGED].append("--- lines the change removed\n" + gone)
@@ -204,6 +210,8 @@ class Pack:
 
     def _diff(self, context: int, *names: str) -> str:
         known = [n for n in names if n not in self.new]
+        # With the name it had git shows what was edited in a renamed file, not all of it.
+        known += [was for n in known if (was := self.change.before.get(n))]
         out = ""
         if known:
             args = (self.rev, f"-U{context}", "--", *known)

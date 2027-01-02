@@ -132,7 +132,7 @@ class FileTracker:
             out |= {
                 p
                 for p in now & baseline
-                if self._was_written(p) or (p in self._dirty and self._state(p) != self._dirty[p])
+                if self.was_written(p) or (p in self._dirty and self._state(p) != self._dirty[p])
             }
             # One that is clean or gone now, but not as the session found it.
             out |= {p for p in self._dirty.keys() - now if self._state(p) != self._dirty[p]}
@@ -179,7 +179,7 @@ class FileTracker:
             for p in paths
         }
 
-    def _was_written(self, rel: str) -> bool:
+    def was_written(self, rel: str) -> bool:
         target = os.path.normcase(str(self.workspace / rel))
         return any(os.path.normcase(w) == target for w in self._written)
 

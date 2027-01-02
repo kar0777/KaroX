@@ -189,3 +189,50 @@ def test_what_is_cut_says_so(packed):
     text = packed({"lib.py": OLD}, {"a.js": new, "test_b.py": new}, ["a.js", "test_b.py"])
     assert "line(1500);" in text  # one file has the room of the section
     assert text.count("\n(cut)") >= 2
+
+
+def test_a_helper_written_before_is_shown_once_git_knows_it(project):
+    helper = "def helper():\n    return 'the body'\n"
+    now = [write("from helper import helper\n\n\ndef half(n):\n    return helper()\n")]
+    first = [write(helper, "helper.py"), Turn(text="a"), *now, shell("git add helper.py")]
+    session = fint(project, [*first, Turn(text="b")], [says(), says()])
+    run(session, "a helper")
+    run(session, "use it")
+    assert "the body" in asked(session)[1].messages[0].content
+
+
+def test_what_was_taken_out_of_a_renamed_test(packed, tmp_path):
+    test = "def test_a():\n" + "    x = 1\n" * 20 + "    assert low() == 3\n"
+    packed({"tests/test_a.py": test}, {})
+    git(tmp_path, "mv", "tests/test_a.py", "tests/test_b.py")
+    put(tmp_path, {"tests/test_b.py": test.replace("    assert low() == 3\n", "")})
+    text = Pack(tmp_path, "HEAD", ()).text()
+    assert "-    assert low() == 3" in text
+
+
+def test_what_is_not_shown_is_named(packed):
+    files = {f"f{n}.js": "x = 1;\n" * 900 for n in range(10)}
+    text = packed(files, {name: "y = 22;\n" * 900 for name in files})
+    assert "changed, too, but not shown here: " in text
+    assert all(name in text for name in files)
+
+
+def test_a_repair_that_only_looked_changed_nothing(project):
+    first = [write(WRONG), Turn(text="done"), shell("cat lib.py"), *[EMPTY] * 9]
+    end = finish(run(fint(project, first, [says(FAULT)]), "halve it"))
+    assert (end.status, end.final_text) == ("completed", "done")
+
+
+def test_committed_conversations_stay_here(project):
+    (project / ".gitignore").write_text("")
+    commit = "git add -A && git -c user.name=t -c user.email=t@t commit -qm y"
+    session = fint(project, [write(WRONG), shell(commit), Turn(text="done")], [says()])
+    run(session, "halve it")
+    assert "half" in sent(session)
+    assert "session.jsonl" not in sent(session)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="no such names on Windows")
+def test_a_quote_in_a_name(packed):
+    text = packed({'we"ird.js': "1\n"}, {'we"ird.js': "22\n"})
+    assert "+22" in text

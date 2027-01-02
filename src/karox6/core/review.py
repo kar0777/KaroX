@@ -16,7 +16,7 @@ from typing import TYPE_CHECKING, Any
 
 from karox6.core import events as ev
 from karox6.core.messages import Message, Price, Usage
-from karox6.core.reviewdiff import SECRET
+from karox6.core.reviewdiff import SECRET, run_git
 from karox6.core.reviewpack import Pack
 from karox6.core.turn import Turn, user_turns
 from karox6.mcp.redact import redact
@@ -85,7 +85,7 @@ class Review:
         self._blind = False  # the code could not be recorded
         self._told_blind = False
         self.unpriced = 0  # reviews missing in the session's dollars
-        self._touched = False  # a tool that can change something ran after the last review
+        self._reviewed: dict[str, Any] = {}  # the changed files as the last review left them
         self._paid = ""  # for the last review, for the user
         self._said: list[str] = []  # by the user, up to now: a checkpoint may take it away
 
@@ -102,7 +102,6 @@ class Review:
             )
 
     async def before_change(self) -> None:
-        self._touched = True
         if self._recording is not None:
             self._before = await self._recording.result()
             self._recording = None
@@ -150,13 +149,16 @@ class Review:
         listed = "\n".join(f"- {fault}" for fault in faults)
         session.notice("review", FINDINGS.format(faults=listed), turn.emit)
         turn.first_answer, turn.final_text = turn.final_text, ""
-        self._touched = False
+        self._reviewed = await asyncio.to_thread(session.ending.file_stamps, None)
         return True
 
-    def outlives(self, turn: Turn, why: str) -> bool:
+    async def outlives(self, turn: Turn, why: str) -> bool:
         """Whether the work is as finished as before the turn broke off: the repair had changed
         nothing yet. Then the turn ends as it would have without a review."""
-        if not turn.first_answer or self._touched or self.session.gate.halt:
+        if not turn.first_answer or self.session.gate.halt:
+            return False
+        now = await asyncio.to_thread(self.session.ending.file_stamps, None)
+        if now != self._reviewed:
             return False
         turn.emit(ev.Notice(kind="review", text=f"nothing was repaired: {why}"))
         turn.end("completed", "")
@@ -243,16 +245,25 @@ def _pack(
     if listed is None or listed.returncode:
         raise OSError("git could not list the files")
     names = [n for n in listed.stdout.decode("utf-8", "replace").split("\0") if n]
-    home = session.config.home.resolve()  # inside the project it holds the conversations
-    if (top := before.root.resolve()) in home.parents:
-        names = [n for n in names if home not in (top / n).parents]
     now = _stamps(before)
     same = {n for n in before.untracked if now.get(n) == stamps.get(n)}  # not this turn's
+    home = session.config.home.resolve()  # inside the project it holds the conversations
+    if (top := before.root.resolve()) in home.parents:
+        same |= {n for n in names if home in (top / n).parents}
+        kept = run_git(before.root, "ls-files", "-z", "--", str(home.relative_to(top)))
+        same |= {n for n in kept.split("\0") if n}  # committed, if only by accident
     new = [n for n in names if n not in same and not SECRET.search(n)]
     new.sort(key=lambda n: (n[-3:] != ".py", n))
     edited = [n for n in new if n in before.untracked][:20]
-    # Of the other files git does not know only those this conversation wrote.
-    others_py = [n for n in names if n in same and n.endswith(".py") and before.root / n in own]
+    # Of the files git did not know only those this conversation wrote. Once a commit took one
+    # in, git calls it changed here whoever wrote it.
+    unknown, wrote = set(names), session.files.was_written
+    others_py = [
+        n
+        for n in same
+        if n.endswith(".py")
+        and (before.root / n in own if n in unknown else wrote(str(before.root / n)))
+    ]
     pack = Pack(
         before.root, before.rev, new[:MAX_NEW_FILES], skip=same, until=until, beside=others_py
     )

@@ -23,7 +23,7 @@ MAX_NOTED = 5_000  # lines of one file: more than any reviewer is shown
 DIFF = (  # the same whatever the user's git is told to do
     "--literal-pathspecs", "--no-optional-locks", "-c", "core.quotePath=false", "diff", "-M",
     "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/",
-    "--inter-hunk-context=0",
+    "--inter-hunk-context=0", "--submodule=short",
 )  # fmt: skip
 _HUNK = re.compile(r"@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 
@@ -37,6 +37,7 @@ class Change:
     removed: list[str] = field(default_factory=list)  # outside tests
     moved: list[str] = field(default_factory=list)  # files that are gone or have another name
     lost: list[str] = field(default_factory=list)  # the names they had
+    before: dict[str, str] = field(default_factory=dict)  # of a renamed file: now -> then
 
     @classmethod
     def read(
@@ -107,10 +108,12 @@ class _Reader:
         elif row.startswith("deleted file mode"):
             self.out.gone(self.was, "deleted", self.skip)
         elif row.startswith("rename from "):
-            self.was = row[len("rename from ") :].strip('"')
+            self.was = _unquoted(row[len("rename from ") :])
         elif row.startswith("rename to "):
-            self.name = row[len("rename to ") :].strip('"')
+            self.name = _unquoted(row[len("rename to ") :])
             self.out.gone(self.was, f"now {self.name}", self.skip)
+            if _told(self.was, self.skip):
+                self.out.before[self.name] = self.was
         elif row.startswith("Binary files "):
             self.out.note(self.name or self.was, 1, added=False)
         elif row.startswith("--- "):
@@ -136,8 +139,16 @@ def _told(name: str, skip: Container[str]) -> bool:
 
 def _name(row: str) -> str:
     """The file of a ``---`` or ``+++`` line ("" for /dev/null); git ends odd names with a tab."""
-    name = row[4:].rstrip("\t\r").strip('"')
+    name = _unquoted(row[4:])
     return name[2:] if name[:2] in ("a/", "b/") else ""
+
+
+def _unquoted(name: str) -> str:
+    """Git puts a name with a quote, a backslash or a tab in quotes and escapes these."""
+    name = name.rstrip("\t\r")
+    if name[:1] != '"':
+        return name
+    return re.sub(r"\\(.)", lambda m: {"t": "\t", "n": "\n"}.get(m[1], m[1]), name.strip('"'))
 
 
 def run_git(root: Path, *args: str, until: float = float("inf")) -> str:

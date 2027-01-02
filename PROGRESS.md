@@ -3076,3 +3076,5 @@ Asked for: a leap that costs nothing. Looked at first: what KaroX loses in long 
   terminal. Found and repaired with tests: a repair that broke off before it changed anything made the finished work a failure (empty or cut replies, `content_filter`, a limit); a private key cut by what is shown was masked in its
   first line only; a user's file git did not know went out once the agent had committed it, a link was followed to an ignored file; a deleted test and a renamed module were not told; pictures were not named and cut diffs did not say
   so; 2 GB of memory for generated files; `git status` held the interface up; the price of one model was used for another.
+- The repairs reviewed once more: six new or remaining faults, repaired with tests that fail on the commit before. A helper written earlier vanished once git knew it; of a renamed and edited file the edit was lost (a removed assert); files left
+  out were not named; a repair that had only run a command still made the work a failure (now the files are compared); conversations committed by accident were sent; a quote in a file name.
