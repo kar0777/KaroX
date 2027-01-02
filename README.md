@@ -102,7 +102,7 @@ Small models drown in what coding agents tell them before your task even begins.
 </picture>
 
 - **It works right after installing Ollama.** Ollama gives a model 4,096 tokens on most computers. Most agents do not fit their own instructions in that, and a longer conversation silently loses its beginning. KaroX asks for the window it needs. With nothing set up by hand it solved 10 of 10 small exercises, Aider 6, and Claude Code, Codex, OpenCode, pi and Qwen Code none ([numbers](docs/benchmarks.md#ollama-as-it-is-installed)).
-- **It does not make you wait.** The model loads and reads the instructions while you type. On four processor cores without a graphics card the first answer came after 8 seconds instead of 39.
+- **It does not make you wait.** The model loads and reads the instructions while you type. On four processor cores without a graphics card that takes about half a minute; once it was done, the first answer came after 6 to 8 seconds instead of 39 to 53.
 - **It leaves the memory to the model.** KaroX itself took 35 MB, six other agents 200 to 1,300. With the window set by hand for everybody, the seven came out level in what they solved with a 4B model, and pi was faster ([numbers](docs/benchmarks.md#a-small-model-on-an-ordinary-computer-seven-agents)).
 
 Details: [guide](docs/guide.md#a-model-on-this-computer).
