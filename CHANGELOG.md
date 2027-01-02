@@ -6,7 +6,7 @@
 
 ### Added
 
-- `fint`, off by default: a cheap model works, a stronger one reads the finished change once and the cheap one repairs what it found. `--fint WHO` on the command line, `/fint WHO` in the chat, `fint = "WHO"` in `config.toml`; WHO is a saved provider, PROVIDER/MODEL or another model of the same provider. KaroX collects the code around the change itself, so a review is one request of 8,000 tokens on average. Measured on 30 recorded changes: 4 of 12 wrong ones repaired, none of 18 good ones broken.
+- `fint`, experimental, off by default: a cheap model works, a stronger one reads the finished change once and the cheap one repairs what it found. `--fint WHO` on the command line, `/fint WHO` in the chat, `fint = "WHO"` in `config.toml`; WHO is a saved provider, PROVIDER/MODEL or another model of the same provider. KaroX collects the code around the change itself, so a review is one request of 8,000 tokens on average. Its use is not proven: on 86 recorded changes it repaired 9 of 40 wrong ones and broke 1 of 46 good ones.
 
 ### Fixed
 

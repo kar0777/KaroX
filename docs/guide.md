@@ -471,7 +471,7 @@ Using KaroX from ChatGPT, Claude and other web clients (Tailscale tunnel built i
 
 ## fint: a strong model checks the cheap one
 
-Off by default. A cheap model does the work; when it is done, a stronger one reads the change once and names
+Experimental, off by default. A cheap model does the work; when it is done, a stronger one reads the change once and names
 at most three faults it can show; the cheap one checks each of them and repairs what is really wrong.
 
 ```bash
@@ -498,9 +498,10 @@ it only from the command line, so that nothing leaves the computer unasked.
   the diff. When a review fails, or the repair breaks off before it changed
   anything, the turn ends as it would have without `fint`.
 
-What was measured: 30 changes that a cheap model had made on real GitHub issues, 12 of them wrong by the hidden
-tests. After the review and one repair 4 of the 12 were right, and none of the 18 good ones was broken. That
-is a small sample, and the changes came from Haiku 5.5, the reviews from Opus 5.6, the repairs from GLM-5.3-Flash.
+**Its use is not proven.** Measured on 86 changes that a cheap model had made on real GitHub issues, 40 of them wrong by the
+hidden tests. After the review and one repair 9 of the 40 were right, and 1 of the 46 good ones was broken. Most changes are
+good to begin with, so on balance that is about zero to a little better. With Opus 5.6 a review costs about $0.10, several times what
+Haiku 5.5 took for the work. The changes came from Haiku 5.5, the reviews from Opus 5.6, the repairs from GLM-5.3-Flash. Use it where a fault is dear, not for every task.
 
 Take another, stronger model for the review. A model that read its own work in eleven live runs named no real fault
 in any of the five wrong changes (it did find one in a good change). A review also takes time: 40 seconds to five minutes there.

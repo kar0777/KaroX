@@ -133,3 +133,4 @@ are marked **[user]** and are not revisited without asking the user.
   one repair round by the cheap model. Evidence (bench `data/prereg/fint1.md` to `fint3.md`, 30 to 40 recorded Haiku changes, repairs by GLM-5.3-Flash): without findings 0 of 10 repaired; a reviewer that walks through
   the project 6 of 10 and none of 9 broken, but as dear as the strong model alone; one doubt from the patch alone 5 of 19 and 1 of 20 broken (open); the packed code 4 of 12 and 0 of 18 broken (GO). Not recommended to users as better than a
   strong model alone until a real pair has been measured. Not taken: handing the work over in the middle, a reviewer with tools, more than one round.
+  Later on 2027-01-02: fint4 (56 fresh patches) did not confirm it: 5 of 28 repaired, 1 of 28 broken. It stays as an experiment, off, and is not recommended until a live pair beats the strong model alone.

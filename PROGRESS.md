@@ -3078,3 +3078,5 @@ Asked for: a leap that costs nothing. Looked at first: what KaroX loses in long 
   so; 2 GB of memory for generated files; `git status` held the interface up; the price of one model was used for another.
 - The repairs reviewed once more: six new or remaining faults, repaired with tests that fail on the commit before. A helper written earlier vanished once git knew it; of a renamed and edited file the edit was lost (a removed assert); files left
   out were not named; a repair that had only run a command still made the work a failure (now the files are compared); conversations committed by accident were sent; a quote in a file name.
+- fint4, fint3 again on 56 fresh patches with the message b16 sends: **open, not confirmed**. 5 of 28 repaired, 1 of 28 broken; with fint3 9 of 40 and 1 of 46. A review costs several times what Haiku takes for the whole task. So fint stays an
+  experiment, off, and is recommended to nobody. What would change that: a live pair measured against the strong model alone, which costs money.
