@@ -501,6 +501,9 @@ What was measured: 30 changes that a cheap model had made on real GitHub issues,
 tests. After the review and one repair 4 of the 12 were right, and none of the 18 good ones was broken. That
 is a small sample, and the changes came from Haiku 5.5, the reviews from Opus 5.6, the repairs from GLM-5.3-Flash.
 
+Take another, stronger model for the review. A model that read its own work in eleven live runs named no real fault
+in any of the five wrong changes (it did find one in a good change). A review also takes time: 40 seconds to five minutes there.
+
 ## Experimental options
 
 All are off by default and stay so until they win an A/B run on the benchmark.

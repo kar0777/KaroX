@@ -3062,3 +3062,11 @@ Asked for: a leap that costs nothing. Looked at first: what KaroX loses in long 
 - Two chat tests timed out on one Windows machine of GitHub. Not the machine and not git's index, as first thought: Windows gives a process number away again within seconds, and the memory of a check's
   process tree took in strangers that had a dead parent's number. Two small runs looked larger than 700 MB, so the run on the original code was stopped. Only processes younger than their parent count now
   (a5fb41cd; a probe on GitHub: 13 of 13 strangers counted before, 0 of 11 after). `taskkill /T` was tried for the same fault: it stopped none of 13 strangers.
+
+## 2027-01-02, night: fint, a second model reads the finished change (D-035, off by default)
+- Measured first, for nothing: fint2 5 of 19 failed patches repaired, 1 of 20 good ones broken (open by its rule); fint3 4 of 12 and 0 of 18 (go). A small sample, and not compared with the strong model working alone.
+- Two independent reviews of the code: 11 faults of the review itself (an answer lost at a limit, edits of untracked files not seen, no time limit) and 10 of choosing the model (a key sent to the wrong server,
+  a second key left in the environment). Repaired with tests.
+- The first live task showed what no test did: the reviewer thought for 32,768 tokens and 478 s and gave no answer. The work's own answer stood; a review now ends at 16,000 tokens or 5 minutes and says so.
+- Live (bench fintlive, fintlive2; GLM-5.3-Flash reviewing itself, 11 tasks, only to see that it works): one real regression found and repaired with a test, two false findings checked and turned down,
+  one review ended by the time limit, every run ended with an answer. In the five wrong changes the model named no real fault of its own. Still open: a cheap worker with a strong reviewer, live; that costs money.
