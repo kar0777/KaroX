@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from karox6.credentials import load_key, save_key
+from karox6.credentials import load_key, save_key, shown_key
 from karox6.providers.catalog import CatalogError, columns, fetch, pick
 from karox6.providers.presets import PRESETS, Preset
 from karox6.settings import save_provider, saved_providers
@@ -147,7 +147,7 @@ async def _saved(talk: _Talk, name: str, table: dict[str, Any]) -> Choice | None
     # A profile written by hand has no key name: its own name, never the unnamed key.
     key_name = str(table.get("saved_key") or name)
     key_env = str(table.get("api_key_env") or "")
-    key = os.environ.get(key_env) or None if key_env else None
+    key = shown_key(key_env)
     if key is None:
         key, key_env = load_key(home, key_name), ""
     if key is None and not table.get("api_key_env") and not _on_this_computer(base_url):

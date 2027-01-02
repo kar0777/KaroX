@@ -41,6 +41,7 @@ class ModelChoice:
             return
         where = save_key(chat.config.home, key, chat.key_name)
         if hasattr(chat.provider, "api_key"):
+            chat.fint.key_changed(chat.provider.api_key, key)
             chat.provider.api_key = key
         if chat.bridge_env:
             chat.bridge_env = {name: key for name in chat.bridge_env}
@@ -89,6 +90,8 @@ class ModelChoice:
         )
 
     async def setup(self) -> None:
+        from karox6.credentials import env_key
+
         try:
             choice = await self._choose()
         except (EOFError, KeyboardInterrupt):
@@ -96,6 +99,7 @@ class ModelChoice:
             return
         if choice is None:
             return
+        env_key(choice.key_env)  # the agent's commands must not see it
         await self.use(choice.provider, choice.base_url, choice.model, choice.key, choice.name)
 
     async def use(
@@ -109,9 +113,9 @@ class ModelChoice:
         old = chat.provider
         chat.provider = make_provider(kind, base_url=base_url or None, api_key=key)
         chat.session.provider = chat.provider
-        switched = kind != chat.config.provider_name or base_url != getattr(
-            old, "base_url", base_url
-        )
+        here = getattr(chat.provider, "base_url", base_url)  # no address: that of the protocol
+        there = getattr(old, "base_url", here)
+        switched = kind != chat.config.provider_name or here.rstrip("/") != there.rstrip("/")
         chat.session.forget_model_state(provider_changed=switched)
         if switched:
             chat.fint.provider_changed()

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import subprocess
 
@@ -188,11 +189,12 @@ def test_read_faults_refuses(text):
         read_faults(text)
 
 
-def test_an_unfinished_repair_keeps_the_first_answer(project):
+def test_a_repair_that_could_not_begin_leaves_the_work_finished(project):
     broken = Turn(error=ProviderError("auth", "key revoked"))
     session = fint(project, [write(WRONG), Turn(text="done"), broken], [says(FAULT)])
-    end = finish(run(session))
-    assert (end.status, end.final_text) == ("error", "done")
+    events = run(session)
+    assert (finish(events).status, finish(events).final_text) == ("completed", "done")
+    assert "nothing was repaired: " in told(events)[-1]
 
 
 def test_no_repair_when_the_review_took_the_last_money(project):
@@ -279,3 +281,32 @@ def test_a_review_of_unknown_price(project):
     session.review.by.price = None
     assert "price unknown" in told(run(session))[-1]
     assert session.review.unpriced == 1
+
+
+def test_a_key_in_the_users_words_stays_here(project):
+    key = "sk-ant-" + "a1B2" * 10
+    session = fint(project, [write(RIGHT), Turn(text="done")], [says()])
+    run(session, f"halve it, my key is {key}")
+    text = asked(session)[0].messages[0].content
+    assert "halve it" in text
+    assert key not in text
+
+
+class Hangs(ScriptedProvider):
+    async def complete(self, request, on_delta=None):
+        await asyncio.sleep(30)
+
+
+def test_a_review_that_took_too_long_is_missing_in_the_price(project, monkeypatch):
+    monkeypatch.setattr("karox6.core.review.MAX_SECONDS", 0.5)
+    session = fint(project, [write(RIGHT), Turn(text="done")], [], price=Price(1, 1))
+    session.review.by.provider = Hangs([])
+    assert "it took too long" in told(run(session))[-1]
+    assert session.review.unpriced == 1
+
+
+def test_a_repair_that_broke_off_is_an_error(project):
+    first = [write(WRONG), Turn(text="done"), write(RIGHT)]
+    first.append(Turn(error=ProviderError("bad_request", "no money")))
+    end = finish(run(fint(project, first, [says(FAULT)])))
+    assert (end.status, end.final_text) == ("error", "done")

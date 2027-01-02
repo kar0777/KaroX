@@ -110,8 +110,9 @@ class Loop:
             while await self._step(turn):
                 pass
         except ProviderError as exc:
-            turn.end("error", str(exc))
-            emit(ev.ErrorEvent(code=exc.code, message=str(exc)))
+            if not session.review.outlives(turn, exc):
+                turn.end("error", str(exc))
+                emit(ev.ErrorEvent(code=exc.code, message=str(exc)))
         except asyncio.CancelledError:
             turn.end("cancelled", "cancelled")
             raise

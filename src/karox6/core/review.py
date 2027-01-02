@@ -85,6 +85,7 @@ class Review:
         self._blind = False  # the code could not be recorded
         self._told_blind = False
         self.unpriced = 0  # reviews missing in the session's dollars
+        self._sent_at = 0  # the step after which the first model was sent back
         self._paid = ""  # for the last review, for the user
         self._said: list[str] = []  # by the user, up to now: a checkpoint may take it away
 
@@ -148,6 +149,14 @@ class Review:
         listed = "\n".join(f"- {fault}" for fault in faults)
         session.notice("review", FINDINGS.format(faults=listed), turn.emit)
         turn.first_answer, turn.final_text = turn.final_text, ""
+        self._sent_at = turn.steps
+        return True
+
+    def outlives(self, turn: Turn, exc: ProviderError) -> bool:
+        """Whether the work is as finished as before ``exc``: the repair had not begun."""
+        if not turn.first_answer or turn.steps != self._sent_at + 1:
+            return False
+        turn.emit(ev.Notice(kind="review", text=f"nothing was repaired: {exc}"))
         return True
 
     def _own(self) -> set[Path]:
@@ -162,10 +171,11 @@ class Review:
         return MAX_SECONDS if end is None else min(MAX_SECONDS, max(end - time.monotonic(), 0.1))
 
     async def _ask(self, by: SecondModel, code: str, turn: Turn) -> list[str]:
+        said = redact(_task(self._said))
         request = ModelRequest(
             model=by.model,
             system=REVIEWER,
-            messages=[Message("user", f"{_task(self._said)}\n\n# The code\n\n{code}")],
+            messages=[Message("user", f"{said}\n\n# The code\n\n{code}")],
             max_output_tokens=MAX_OUTPUT,
             reasoning_effort=by.effort,
         )
@@ -181,9 +191,14 @@ class Review:
         except ProviderError as exc:
             paid(0, 0.0, exc)
             raise
+        except asyncio.CancelledError:  # took too long: charged for, nobody says how much
+            self.unpriced += bool(self.session.config.price)
+            raise
         self._account(by, response.usage, turn)
         if response.finish_reason == "length":
-            raise ValueError(f"it used up {MAX_OUTPUT:,} tokens before it had an answer")
+            raise ValueError(
+                f"it used up {response.usage.output_tokens:,} tokens without an answer"
+            )
         return read_faults(response.message.content)
 
     def _account(self, by: SecondModel, usage: Usage, turn: Turn) -> None:

@@ -59,6 +59,11 @@ def env_key(name: str | None) -> str | None:
     return _taken.get(name)
 
 
+def shown_key(name: str) -> str | None:
+    """``env_key`` that leaves the variable where it is."""
+    return os.environ.get(name) or _taken.get(name)
+
+
 def load_key(home: Path, name: str = "") -> str | None:
     try:
         blob = key_path(home, name).read_bytes()

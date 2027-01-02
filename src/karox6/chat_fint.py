@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import contextlib
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from karox6.settings import saved_providers
 
@@ -59,6 +59,16 @@ class Fint:
             self.by = None
             self.attach(self.chat.session)
             self.chat.write(self.chat.paint("yellow", line) + "\n")
+
+    def key_changed(self, old: str | None, new: str) -> None:
+        """The first model's server has a new key: the second model there used the old one."""
+        from karox6.second_model import place
+
+        theirs: Any = self.by.provider if self.by else None
+        if theirs is None or place(theirs) != place(self.chat.provider):
+            return
+        if not theirs.api_key or theirs.api_key == old:
+            theirs.api_key = new
 
     async def close(self) -> None:
         await _let_go(self.by)

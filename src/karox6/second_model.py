@@ -3,6 +3,7 @@ the provider in use."""
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -12,7 +13,7 @@ from karox6.core.messages import Price
 from karox6.core.review import SecondModel
 from karox6.credentials import env_key, load_key
 from karox6.effort import resolve_effort
-from karox6.settings import load_settings, saved_providers
+from karox6.settings import ENV, load_settings, saved_providers
 
 OFF = ("", "off", "none", "no", "false")
 
@@ -45,21 +46,32 @@ def second_model(what: str, config: SessionConfig, first: Any) -> SecondModel | 
         return SecondModel(None, what, effort)
     from karox6.providers import make_provider
 
-    where = table
-    if "base_url" not in table and "provider" not in table:  # as with --profile NAME
-        where = {k: v for k, v in load_settings().items() if k in ("base_url", "provider")}
     model = model or str(table["model"])
-    url = where.get("base_url") or None
-    kind = str(where.get("provider") or default_provider(model, url))
+    kind, url = _server(table, model)
     _, key = saved_key(config.home, name, table)
     price = None
     if "price_input" in table and "price_output" in table:
         price = Price(table["price_input"], table["price_output"], table.get("price_cached"))
     effort = _effort(table.get("reasoning_effort"), kind, model, config, url)
     provider: Any = make_provider(kind, base_url=url, api_key=key)
-    if key is None and _place(provider) == _place(first):
+    if key is None and place(provider) == place(first):
         provider.api_key = getattr(first, "api_key", None)
     return SecondModel(provider, model, effort, price)
+
+
+def _server(table: dict[str, Any], model: str) -> tuple[str, str | None]:
+    """The protocol and the address. A profile without an address uses the general one, as with
+    ``--profile NAME``, unless it names another protocol than that one speaks."""
+    kind, url = table.get("provider"), table.get("base_url")
+    if not url:
+        usual = load_settings()
+        usual.update({k: value for k, env in ENV.items() if (value := os.environ.get(env))})
+        general = usual.get("base_url")
+        speaks = usual.get("provider") or default_provider(usual.get("model"), general)
+        if kind in (None, "", speaks):
+            kind, url = kind or usual.get("provider"), general
+    url = str(url) if url else None
+    return str(kind or default_provider(model, url)), url
 
 
 def unknown_name(what: str, by: SecondModel | None, first: Any) -> str:
@@ -70,7 +82,7 @@ def unknown_name(what: str, by: SecondModel | None, first: Any) -> str:
     return f"fint: no saved provider has that name, so {what} is taken as a model of {where}"
 
 
-def _place(provider: Any) -> tuple[type, str]:
+def place(provider: Any) -> tuple[type, str]:
     return type(provider), str(getattr(provider, "base_url", "")).rstrip("/")
 
 

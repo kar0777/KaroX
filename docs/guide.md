@@ -487,10 +487,10 @@ it only from the command line, so that nothing leaves the computer unasked.
 - The second model gets one request a turn, without tools: your messages, the changed functions in full, what
   they call, who uses them and where else the words of the change stand (8,000 tokens on average). KaroX
   collects that itself. Nothing is sent after a turn that changed no file. A review ends after
-  16,000 tokens of output or five minutes at the latest.
+  16,000 tokens of output (Claude 4.5 models: more, by what they may think) or five minutes at the latest.
 - That code goes to the second provider. Files that usually hold keys (`.env*`, `credentials.json`, `id_rsa`,
   `*.pem`, `*.key` and the like) are left out, and so are files git does not know that KaroX did not write. Values
-  that look like a key or a password are taken out of the rest; that is a guess and can miss one.
+  that look like a key or a password are taken out of the rest and of your messages; that is a guess and can miss one.
 - KaroX shows what the review found and what it cost. For a price in dollars put `price_input` and
   `price_output` (USD per 1M tokens) into the second provider's `[profiles.NAME]`; without them `--max-cost` does not count the
   reviews.

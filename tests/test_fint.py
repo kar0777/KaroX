@@ -159,3 +159,50 @@ def test_from_the_command_line(tmp_path):
     events = [json.loads(line) for line in done.stdout.splitlines()]
     assert events[-1]["final_text"] == "it should", done.stderr
     assert any("a.txt says two" in e.get("text", "") for e in events if e["type"] == "notice")
+
+
+def add_profiles(tmp_path, general, profiles):
+    (tmp_path / "config.toml").write_text(general + PROFILES + profiles)
+
+
+def test_a_profile_without_an_address_goes_where_the_others_go(tmp_path, choose, monkeypatch):
+    plain = (
+        '[profiles.plain]\nmodel = "m"\n[profiles.chat]\nprovider = "openai-chat"\nmodel = "m"\n'
+    )
+    add_profiles(tmp_path, 'base_url = "https://gateway.example/v1"\nmodel = "x"\n', plain)
+    for name in ("plain", "chat"):
+        assert choose(name).provider.base_url == "https://gateway.example/v1"
+    assert "anthropic.com" in choose("twin").provider.base_url  # it speaks another protocol
+    monkeypatch.setenv("KAROX_BASE_URL", "https://other.example/v1")
+    for name in ("plain", "chat"):
+        assert choose(name).provider.base_url == "https://other.example/v1"
+
+
+def test_karox_local_keeps_the_key_for_the_second_model(choose, monkeypatch):
+    from karox6 import cli, local_models
+
+    monkeypatch.setenv("FINT_TEST_KEY", "k-local")
+    server = local_models.LocalServer("Ollama", "http://127.0.0.1:1/v1", ("m",))
+    monkeypatch.setattr(local_models, "choose", lambda *_: (server, "m"))
+    _, settings = cli._local(["local"], {"model": "x", "api_key_env": "FINT_TEST_KEY"})
+    assert settings["api_key_env"] == ""  # not for the local server
+    assert "FINT_TEST_KEY" not in os.environ
+    assert choose("bare").provider.api_key == "k-local"
+
+
+def test_a_key_typed_later_is_for_the_same_server_only(tmp_path, choose):
+    app, _, _, _ = chat(tmp_path, [], ["/fint strong"])
+    app.provider = make_provider("openai-chat", base_url="https://first.example/v1", api_key="old")
+    app.fint.key_changed("old", "new")
+    assert app.fint.by.provider.api_key != "new"
+    app.fint.choose("same")
+    app.fint.key_changed("old", "new")
+    assert app.fint.by.provider.api_key == "new"
+
+
+def test_the_same_server_without_its_address_keeps_the_second_model(tmp_path, choose):
+    openai = '[profiles.openai]\nprovider = "openai-chat"\nmodel = "m"\n'
+    add_profiles(tmp_path, "", openai)
+    app, _, term, _ = chat(tmp_path, [], ["/provider openai", "/fint big", "/provider openai"])
+    assert "fint is off" not in term.text
+    assert app.session.review.by.model == "big"

@@ -287,6 +287,7 @@ class ChatStart:
             raise asyncio.CancelledError from None
         if typed:
             save_key(self.home, typed, app.key_name)
+            app.fint.key_changed(None, typed)
             app.provider.api_key = typed
             self._give_bridge(app, typed)
             app.write("key saved (encrypted for your user); /key changes it\n")
@@ -298,6 +299,8 @@ class ChatStart:
         args.saved_key = choice.name
         if choice.key_env:
             args.api_key_env = choice.key_env
+            if choice.key:  # /provider may have taken it; provider() takes it out again
+                os.environ[choice.key_env] = choice.key
         elif choice.key or own_server(choice.base_url):
             # What was just typed, or none: not a variable set for another server, which
             # the agent's commands must not see either.

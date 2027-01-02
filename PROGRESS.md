@@ -3070,3 +3070,5 @@ Asked for: a leap that costs nothing. Looked at first: what KaroX loses in long 
 - The first live task showed what no test did: the reviewer thought for 32,768 tokens and 478 s and gave no answer. The work's own answer stood; a review now ends at 16,000 tokens or 5 minutes and says so.
 - Live (bench fintlive, fintlive2; GLM-5.3-Flash reviewing itself, 11 tasks, only to see that it works): one real regression found and repaired with a test, two false findings checked and turned down,
   one review ended by the time limit, every run ended with an answer. In the five wrong changes the model named no real fault of its own. Still open: a cheap worker with a strong reviewer, live; that costs money.
+- A third independent review, of the repairs after the second one: nine faults, repaired with tests that fail on the code before. The gravest: a profile without an address sent the code to OpenAI although the user's other
+  requests go to their own gateway; and, with fint off, `/provider NAME` followed by `/setup` lost a key that comes from an environment variable (never released).
