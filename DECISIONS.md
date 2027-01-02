@@ -129,3 +129,7 @@ are marked **[user]** and are not revisited without asking the user.
     and `ease1` took longer at low effort. The edits (43 % and 22 %) are where quality is made. Not built for that gain alone.
   * A strong and a cheap model together (working name "fint"): the two-agent form (the strong one plans and reviews, the cheap one works in a lasting conversation of its own). Handing over only reading and
     tests reaches at most 35 % of the Sonnet price before the cost of the hand-over; the rest sits in the edits (62 %). So the cheap model has to write the code, and quality decides.
+- **D-035** [agent, 2027-01-02, on the user's order of 2027-01-01] fint is built as an optional mode, off by default: one review request with the code packed by the harness (`core/reviewpack.py`, `core/review.py`),
+  one repair round by the cheap model. Evidence (bench `data/prereg/fint1.md` to `fint3.md`, 30 to 40 recorded Haiku changes, repairs by GLM-5.3-Flash): without findings 0 of 10 repaired; a reviewer that walks through
+  the project 6 of 10 and none of 9 broken, but as dear as the strong model alone; one doubt from the patch alone 5 of 19 and 1 of 20 broken (open); the packed code 4 of 12 and 0 of 18 broken (GO). Not recommended to users as better than a
+  strong model alone until a real pair has been measured. Not taken: handing the work over in the middle, a reviewer with tools, more than one round.

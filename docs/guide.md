@@ -208,6 +208,7 @@ window the symbols are limited to what its fonts draw.
 | `/reasoning` | show or hide the model's reasoning |
 | `/export [FILE]` | save the conversation as Markdown (default `karox-<session>.md` in the project) |
 | `/effort [LEVEL]` | how hard the model reasons: a level `/effort` lists, or off (from its next request) |
+| `/fint [NAME\|MODEL\|off]` | a second, stronger model reads each finished change (see "fint") |
 | `/update [check\|force]` | install the newest KaroX (see "Staying up to date") |
 | `/help`, `/quit` | help; leave (Ctrl+D works too) |
 
@@ -467,6 +468,33 @@ their commands stopped; a request the client cancels gets no answer, while its r
 until `karox_cancel`.
 
 Using KaroX from ChatGPT, Claude and other web clients (Tailscale tunnel built in): [chatgpt.md](chatgpt.md).
+
+## fint: a strong model checks the cheap one
+
+Off by default. A cheap model does the work; when it is done, a stronger one reads the change once and names
+at most three faults it can show; the cheap one checks each of them and repairs what is really wrong.
+
+```bash
+karox --fint strong                        # a saved provider (/setup saves them, /provider lists them)
+karox run --fint strong/claude-opus-5-6 "fix the failing test"   # a certain model of it
+karox --fint some/bigger-model             # another model of the provider in use
+```
+
+In the chat: `/fint`, `/fint NAME`, `/fint off`. To have it always: `fint = "strong"` in `config.toml`.
+
+- The second model gets one request a turn, without tools: your messages, the changed functions in full, what
+  they call, who uses them and where else the words of the change stand (8,000 tokens on average). KaroX
+  collects that itself. Nothing is sent after a turn that changed no file.
+- That code goes to the second provider. Files named `.env*`, `credentials*`, `id_*`, `*.pem` and `*.key` are
+  left out, and so are files that git did not know before the turn, unless it changed them.
+- KaroX shows what the review found and what it cost. For a price in dollars put `price_input` and
+  `price_output` (USD per 1M tokens) into the second provider's `[profiles.NAME]`.
+- It needs git, and the code around a change is collected for Python only; of other files the second model sees
+  the diff. When a review fails, the answer stays as it was.
+
+What was measured: 30 changes that a cheap model had made on real GitHub issues, 12 of them wrong by the hidden
+tests. After the review and one repair 4 of the 12 were right, and none of the 18 good ones was broken. That
+is a small sample, and the changes came from Haiku 5.5, the reviews from Opus 5.6, the repairs from GLM-5.3-Flash.
 
 ## Experimental options
 
