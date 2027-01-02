@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 
@@ -12,6 +13,8 @@ from tests.fake_model import FakeModel, Reply
 from tests.scripted import Turn
 
 from karox6.core.config import SessionConfig
+from karox6.credentials import env_key
+from karox6.providers import make_provider
 from karox6.second_model import second_model
 
 PROFILES = """
@@ -24,14 +27,22 @@ price_output = 20
 reasoning_effort = "high"
 
 [profiles.same]
-base_url = "https://first.example/v1"
+base_url = "https://first.example/v1/"
 model = "big"
+
+[profiles.bare]
+model = "claude-opus-5-6"
+api_key_env = "FINT_TEST_KEY"
+
+[profiles.twin]
+provider = "anthropic"
+model = "claude-opus-5-6"
+api_key_env = "FINT_TEST_KEY"
+
+[profiles.odd]
+provider = "pigeon"
+model = "m"
 """
-
-
-class First:
-    base_url = "https://first.example/v1"
-    api_key = "k1"
 
 
 @pytest.fixture
@@ -40,7 +51,8 @@ def choose(tmp_path, monkeypatch):
     path.write_text(PROFILES)
     monkeypatch.setenv("KAROX_CONFIG", str(path))
     config = SessionConfig(model="small", workspace=tmp_path, home=tmp_path)
-    return lambda what: second_model(what, config, First())
+    first = make_provider("openai-chat", base_url="https://first.example/v1", api_key="k1")
+    return lambda what: second_model(what, config, first)
 
 
 def test_a_saved_provider(choose):
@@ -61,6 +73,46 @@ def test_another_model_of_the_provider_in_use(choose):
 
 def test_the_same_server_has_the_same_key(choose):
     assert choose("same").provider.api_key == "k1"
+
+
+def test_a_claude_profile_without_a_provider_goes_to_anthropic(choose, monkeypatch):
+    monkeypatch.setenv("FINT_TEST_KEY", "k-ant")
+    by = choose("bare")
+    assert by.provider.name == "anthropic"
+    assert "anthropic.com" in by.provider.base_url
+    assert by.provider.api_key == "k-ant"
+    assert "FINT_TEST_KEY" not in os.environ  # the agent's commands inherit it
+
+
+def test_two_models_with_one_key_variable(choose, monkeypatch):
+    monkeypatch.setenv("FINT_TEST_KEY", "k-ant")
+    assert env_key("FINT_TEST_KEY") == "k-ant"  # the first model took it
+    assert choose("twin").provider.api_key == "k-ant"
+
+
+@pytest.mark.parametrize("what", ["off", "OFF", "none", ""])
+def test_off(choose, what):
+    assert choose(what) is None
+
+
+def test_a_provider_that_does_not_exist(choose):
+    with pytest.raises(ValueError, match="pigeon"):
+        choose("odd")
+
+
+def test_a_choice_that_cannot_be_used_ends_nothing(tmp_path, choose):
+    lines = ["/fint big", "/fint odd", "/fint", "hello"]
+    app, provider, term, _ = chat(tmp_path, [Turn(text="hi")], lines)
+    assert "fint: odd cannot be used" in term.text
+    assert "is taken as a model of" in term.text
+    assert app.session.review.by.model == "big"
+    assert len(provider.requests) == 1
+
+
+def test_another_provider_has_not_that_model(tmp_path, choose):
+    app, _, term, _ = chat(tmp_path, [], ["/fint big", "/provider strong", "/fint"])
+    assert "fint is off: big was a model of the provider before" in term.text
+    assert app.session.review.by is None
 
 
 def test_in_the_chat(tmp_path):

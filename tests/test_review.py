@@ -246,3 +246,35 @@ def test_an_empty_reply_that_was_paid_for(project):
     empty = Turn(error=ProviderError("empty_response", "nothing", usage=spent))
     session = fint(project, [write(RIGHT), Turn(text="done")], [empty, says()])
     assert finish(run(session)).usage["input_tokens"] == 1100 + 1200 + 5000 + 8000
+
+
+def test_secrets_stay_here(project):
+    """Beside the change stand a key in the code and a file git does not know."""
+    key = "sk-ant-" + "a1B2" * 10
+    (project / "conf.py").write_text(f'def setting():\n    return "{key}"\n')
+    subprocess.run(["git", "add", "conf.py"], cwd=project, check=True)
+    (project / "private.py").write_text("def private_thing():\n    return 42\n")
+    now = RIGHT + "\n\nV = setting() + private_thing()\n"
+    session = fint(project, [write(now), Turn(text="done")], [says()])
+    run(session)
+    text = asked(session)[0].messages[0].content
+    assert "def setting" in text
+    assert "[secret removed: " in text
+    assert key not in text
+    assert "return 42" not in text
+
+
+def test_what_this_conversation_wrote_is_shown_beside(project):
+    first = [write("def helper():\n    return 42\n", "b.py"), Turn(text="1")]
+    first += [write(RIGHT + "\n\nV = helper()\n"), Turn(text="2")]
+    session = fint(project, first, [says(), says()])
+    run(session)
+    run(session)
+    assert "b.py lines 1-2: helper" in asked(session)[1].messages[0].content
+
+
+def test_a_review_of_unknown_price(project):
+    session = fint(project, [write(RIGHT), Turn(text="done")], [says()], price=Price(1, 1))
+    session.review.by.price = None
+    assert "price unknown" in told(run(session))[-1]
+    assert session.review.unpriced == 1

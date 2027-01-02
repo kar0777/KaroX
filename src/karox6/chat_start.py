@@ -211,7 +211,6 @@ class ChatStart:
         if ui is not None:
             ui.attach_app(app)
             app.picker = ui.dialogs.pick
-        app.fint.wanted = args.fint or ""
         app.replay_on_start = bool(args.resume)
         app.key_name = getattr(args, "saved_key", None) or ""
         return app
@@ -241,6 +240,9 @@ class ChatStart:
                 app.bridge_agent_args += ["--base-url", args.base_url]
             if key := getattr(app.provider, "api_key", None):
                 self._give_bridge(app, key)
+        if args.fint:  # before an MCP server could inherit its key
+            app.fint.choose(args.fint)
+            args.fint = None
         if self.mcp_handles is None:
             await self._start_mcp(app)
         return session

@@ -480,15 +480,19 @@ karox run --fint strong/claude-opus-5-6 "fix the failing test"   # a certain mod
 karox --fint some/bigger-model             # another model of the provider in use
 ```
 
-In the chat: `/fint`, `/fint NAME`, `/fint off`. To have it always: `fint = "strong"` in `config.toml`.
+In the chat: `/fint`, `/fint NAME`, `/fint off`. To have it always: `fint = "strong"` in `config.toml`
+(`--fint off` for one run without it). It works in the chat and in `karox run`, not in `karox mcp`; `karox local` takes
+it only from the command line, so that nothing leaves the computer unasked.
 
 - The second model gets one request a turn, without tools: your messages, the changed functions in full, what
   they call, who uses them and where else the words of the change stand (8,000 tokens on average). KaroX
   collects that itself. Nothing is sent after a turn that changed no file.
-- That code goes to the second provider. Files named `.env*`, `credentials*`, `id_*`, `*.pem` and `*.key` are
-  left out, and so are files that git did not know before the turn, unless it changed them.
+- That code goes to the second provider. Files that usually hold keys (`.env*`, `credentials.json`, `id_rsa`,
+  `*.pem`, `*.key` and the like) are left out, and so are files git does not know that KaroX did not write. Values
+  that look like a key or a password are taken out of the rest; that is a guess and can miss one.
 - KaroX shows what the review found and what it cost. For a price in dollars put `price_input` and
-  `price_output` (USD per 1M tokens) into the second provider's `[profiles.NAME]`.
+  `price_output` (USD per 1M tokens) into the second provider's `[profiles.NAME]`; without them `--max-cost` does not count the
+  reviews.
 - It needs git, and the code around a change is collected for Python only; of other files the second model sees
   the diff. When a review fails, the answer stays as it was.
 

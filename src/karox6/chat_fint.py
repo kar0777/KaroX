@@ -12,22 +12,29 @@ if TYPE_CHECKING:
     from karox6.core.session import Session
     from karox6.tui import ChatApp
 
-OFF = ("off", "none", "stop")
-
 
 class Fint:
     def __init__(self, chat: ChatApp) -> None:
         self.chat = chat
         self.by: SecondModel | None = None
-        self.wanted = ""  # --fint: looked up when the session starts
+
+    def choose(self, what: str) -> bool:
+        """``what`` from now on. A choice that cannot be used changes nothing but is told."""
+        from karox6.second_model import second_model, unknown_name
+
+        chat = self.chat
+        try:
+            by = second_model(what, chat.config, chat.provider)
+        except ValueError as exc:
+            chat.write(chat.paint("yellow", f"fint: {what} cannot be used: {exc}") + "\n")
+            return False
+        self.by = by
+        if note := unknown_name(what, by, chat.provider):
+            chat.write(chat.paint("yellow", note) + "\n")
+        return True
 
     def attach(self, session: Session) -> None:
         """A session begins (the first one, /new, /resume): the choice goes with it."""
-        if self.wanted:
-            from karox6.second_model import second_model
-
-            wanted, self.wanted = self.wanted, ""
-            self.by = second_model(wanted, self.chat.config, self.chat.provider)
         session.review.by = self.by
 
     async def command(self, arg: str) -> None:
@@ -40,10 +47,18 @@ class Fint:
             arg = labels.get(picked, picked)
         if arg:
             old = self.by
-            self.by, self.wanted = None, "" if arg.lower() in OFF else arg
-            self.attach(chat.session)
-            await _let_go(old)
+            if self.choose(arg):
+                self.attach(chat.session)
+                await _let_go(old)
         self._show()
+
+    def provider_changed(self) -> None:
+        """The first model's server is another one now: a model of the old one is not there."""
+        if self.by is not None and self.by.provider is None:
+            line = f"fint is off: {self.by.model} was a model of the provider before"
+            self.by = None
+            self.attach(self.chat.session)
+            self.chat.write(self.chat.paint("yellow", line) + "\n")
 
     async def close(self) -> None:
         await _let_go(self.by)

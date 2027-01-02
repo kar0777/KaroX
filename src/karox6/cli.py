@@ -155,7 +155,7 @@ def _local(argv: list[str], settings: dict[str, Any]) -> tuple[list[str], dict[s
         settings = {**settings, "api_key_env": ""}
     if not saved_providers() and not settings.get("model"):  # the first start: `karox` from now on
         save_provider(server.key, values)
-    theirs = {*PROVIDER_KEYS, "context_window", "max_cost"} - {"api_key_env"}
+    theirs = {*PROVIDER_KEYS, "context_window", "max_cost", "fint"} - {"api_key_env"}
     kept = {k: v for k, v in settings.items() if k not in theirs and k[:6] != "price_"}
     return (rest if rest[:1] in (["run"], ["chat"]) else ["chat", *rest]), {**kept, **values}
 
@@ -277,6 +277,20 @@ def _run(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         return 2
 
 
+def _second(args: argparse.Namespace, config: Any, provider: Any) -> Any:
+    """The model of --fint. Before any MCP server starts: its key leaves the environment."""
+    if not args.fint:
+        return None
+    from karox6.second_model import second_model, unknown_name
+
+    second = second_model(args.fint, config, provider)
+    if note := unknown_name(args.fint, second, provider):
+        sys.stderr.write(f"karox: {note}\n")
+    if second is not None and config.max_cost_usd and second.price is None:
+        sys.stderr.write("karox: --max-cost does not count the review: its price is unknown\n")
+    return second
+
+
 async def _run_async(args: argparse.Namespace, task: str) -> int:
     from karox6.core.session import Session
     from karox6.core.store import resume_kwargs
@@ -295,6 +309,7 @@ async def _run_async(args: argparse.Namespace, task: str) -> int:
     second = None
     status = "error"
     try:
+        second = _second(args, config, provider)
         mcp_tools, mcp_handles = await cli_session.mcp_tools(args, home)
         approver = cli_output.approver(args.approve_dangerous, json_mode=args.json)
         session_kwargs = (
@@ -303,10 +318,7 @@ async def _run_async(args: argparse.Namespace, task: str) -> int:
         session = Session(
             config, provider, approver=approver, extra_tools=mcp_tools, **session_kwargs
         )
-        if args.fint:
-            from karox6.second_model import second_model
-
-            session.review.by = second = second_model(args.fint, config, provider)
+        session.review.by = second
         render = cli_output.JsonRenderer() if args.json else cli_output.TextRenderer()
         async with contextlib.aclosing(session.run(task)) as events:
             async for event in events:

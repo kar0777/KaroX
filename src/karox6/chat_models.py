@@ -113,6 +113,8 @@ class ModelChoice:
             old, "base_url", base_url
         )
         chat.session.forget_model_state(provider_changed=switched)
+        if switched:
+            chat.fint.provider_changed()
         chat.config.model = model
         chat.config.provider_name = kind
         chat.key_name = key_name
@@ -133,6 +135,7 @@ class ModelChoice:
 
     async def provider_command(self, arg: str) -> None:
         chat = self.chat
+        from karox6.cli_session import default_provider
         from karox6.second_model import saved_key
         from karox6.settings import SettingsError, save_provider, saved_providers
 
@@ -158,8 +161,9 @@ class ModelChoice:
             return
 
         key_name, key = saved_key(chat.config.home, arg, table)
-        kind = str(table.get("provider") or "openai-chat")
-        await self.use(kind, str(table.get("base_url") or ""), str(table["model"]), key, key_name)
+        url = str(table.get("base_url") or "")
+        kind = str(table.get("provider") or default_provider(table["model"], url))
+        await self.use(kind, url, str(table["model"]), key, key_name)
         try:
             save_provider(arg, table)  # the next start uses it too
         except SettingsError as exc:

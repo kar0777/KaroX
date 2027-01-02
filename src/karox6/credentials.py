@@ -46,6 +46,19 @@ def save_key(home: Path, key: str, name: str = "") -> Path:
     return path
 
 
+_taken: dict[str, str] = {}  # variable -> the key that stood in it
+
+
+def env_key(name: str | None) -> str | None:
+    """The key in an environment variable. It leaves the environment, which the agent's shell
+    commands inherit, and is kept here for another provider that names the same variable."""
+    if not name:
+        return None
+    if key := os.environ.pop(name, None):
+        _taken[name] = key
+    return _taken.get(name)
+
+
 def load_key(home: Path, name: str = "") -> str | None:
     try:
         blob = key_path(home, name).read_bytes()

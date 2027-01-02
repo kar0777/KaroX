@@ -217,6 +217,7 @@ ARGUMENTS: dict[str, tuple[tuple[str, str], ...]] = {
         ("max", "the most the model offers"),
         ("off", "the provider's default"),
     ),
+    "/fint": (("off", "no second model"),),
     "/reasoning": (
         ("show", "display model reasoning as it streams"),
         ("hide", "hide model reasoning output"),

@@ -20,7 +20,11 @@ from karox6.tools.baseline import git
 
 CAP = 64_000  # characters in all
 TEST = re.compile(r"(^|/)(tests?|testing)/|(^|/)test_|_test\.py$|(^|/)conftest\.py$")
-SECRET = re.compile(r"(^|/)(\.env[^/]*|id_[a-z0-9]+|credentials[^/]*)$|\.(pem|key|p12|pfx)$", re.I)
+SECRET = re.compile(  # files that go to nobody, whatever they hold
+    r"(^|/)(\.env[^/]*|id_(rsa|dsa|ecdsa|ed25519)[^/]*"
+    r"|credentials(\.(json|ya?ml|ini|toml|txt|csv))?)$|\.(pem|key|p12|pfx)$",
+    re.I,
+)
 MAX_FILE = 3_000_000
 MAX_READ = 80_000_000  # of a huge project only the first files in the order of their names
 SECTIONS = {  # the room of each, in characters
