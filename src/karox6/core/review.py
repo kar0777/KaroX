@@ -31,7 +31,10 @@ if TYPE_CHECKING:
 MAX_FAULTS = 3
 MAX_FAULT_CHARS = 1_500
 MAX_TASK_CHARS = 24_000  # the user's words the reviewer gets
-MAX_SECONDS = 600.0
+MAX_SECONDS = 300.0
+# Thinking included. A review needs a few thousand; GLM-5.3-Flash once thought through 32,768 in
+# eight minutes and said nothing, which a dear model would have charged for.
+MAX_OUTPUT = 16_000
 MAX_NEW_FILES = 200
 PACK_SECONDS = 30.0
 REPAIR_STEPS = 3  # fewer left: a repair would end in the middle
@@ -130,6 +133,8 @@ class Review:
                 faults = await self._ask(by, code, turn)
         except Exception as exc:  # a help, not a condition
             why = str(exc) or type(exc).__name__
+            if isinstance(exc, TimeoutError) and not str(exc):
+                why = "it took too long"
             turn.emit(ev.Notice(kind="review", text=f"no review by {by.model}: {why[:300]}"))
             return False
         if not faults:
@@ -161,6 +166,7 @@ class Review:
             model=by.model,
             system=REVIEWER,
             messages=[Message("user", f"{_task(self._said)}\n\n# The code\n\n{code}")],
+            max_output_tokens=MAX_OUTPUT,
             reasoning_effort=by.effort,
         )
 
@@ -176,6 +182,8 @@ class Review:
             paid(0, 0.0, exc)
             raise
         self._account(by, response.usage, turn)
+        if response.finish_reason == "length":
+            raise ValueError(f"it used up {MAX_OUTPUT:,} tokens before it had an answer")
         return read_faults(response.message.content)
 
     def _account(self, by: SecondModel, usage: Usage, turn: Turn) -> None:

@@ -104,6 +104,7 @@ def test_a_failed_review_changes_nothing(project, answer):
     end = finish(events)
     assert (end.status, end.final_text) == ("completed", "done")
     assert told(events)[-1].startswith("no review by strong: ")
+    assert asked(session)[0].max_output_tokens == 16_000
 
 
 @pytest.mark.parametrize("calls", [[], [("read", {"file_path": "lib.py"})], [("write", None)]])
