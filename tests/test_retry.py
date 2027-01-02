@@ -78,6 +78,8 @@ def run_with_recorded_sleeps(provider, policy, monkeypatch, messages=None):
         ({}, "Too many requests, retry after 20 seconds", 20.0),
         ({}, "busy: try again in 3 minutes", 180.0),
         ({}, '{"error": {"details": [{"@type": "RetryInfo", "retryDelay": "23s"}]}}', 23.0),
+        ({}, '{"error": {"code": "rate_limited", "retry_after_s": 19}}', 19.0),
+        ({}, '{"retry_after_seconds": 7}', 7.0),
         ({}, '{"error": "slow down", "retry_after": 30}', 30.0),
     ],
 )

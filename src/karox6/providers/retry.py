@@ -33,7 +33,10 @@ _BODY_WAIT = (
         re.I,
     ),
     # Gemini's RetryInfo ("retryDelay": "23s") and JSON bodies with retry_after: 30
-    re.compile(r'"retry[_-]?(?:delay|after)"\s*:\s*"?(\d+(?:\.\d+)?)(ms|s|m|h)?', re.I),
+    re.compile(
+        r'"retry[_-]?(?:delay|after)(?:_s(?:ec(?:ond)?s?)?)?"\s*:\s*"?(\d+(?:\.\d+)?)(ms|s|m|h)?',
+        re.I,
+    ),
 )
 MAX_SERVER_WAIT_S = 86_400.0  # a longer "wait" is a parsing accident, not advice
 
