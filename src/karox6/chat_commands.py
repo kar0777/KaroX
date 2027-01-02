@@ -149,7 +149,7 @@ COMMANDS: tuple[CommandSpec, ...] = (
     CommandSpec(
         "/fint",
         "/fint [NAME|MODEL|off]",
-        "a second, stronger model reads each finished change",
+        "a stronger model checks each finished change",
         "Model & Setup",
     ),
     CommandSpec("/key", "/key", "paste the API key (hidden; saved encrypted)", "Model & Setup"),
